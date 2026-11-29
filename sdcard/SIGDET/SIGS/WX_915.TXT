@@ -1,0 +1,27 @@
+# Signature Detect signature class: 915 MHz weather stations and sensors
+# (FSK frames with a checked CRC). Format: /SIGDET/README.TXT. ALL RULES
+# valid=doc, NOT YET TESTED ON THE DEVICE. Framing from the rtl_433 decoders
+# fineoffset, ambientweather_wh31e, lacrosse_tx35 and from DavisRFM69 /
+# rtldavis (read 2026-11-27). The centre frequencies (915.0 MHz) and the
+# deviations are NOT verified: if a sensor you own is not found, capture it
+# and check where it sits.
+#
+# Fine Offset / Ecowitt / Ambient Weather outdoor array (WH24, WH65B, the
+# WS-2902 class): 17.24 kb/s, preamble AA.., sync 2DD4, type byte 24, 16 more
+# bytes; CRC-8 poly 31 over the type byte and the next 14 (42 = the CRC of
+# 24), then a sum byte. One frame every ~16 s.
+FSK,label=Ecowitt WH24/65,kind=sensor,valid=doc,f=915.000,bw=500,rate=17241,pre=AA,sync=2DD424,len=16,check=crc8,poly=31,seed=42,cto=13,cpos=14
+# Ambient Weather WH31E temperature / humidity sensor: 17.86 kb/s, type 30,
+# 6 more bytes, CRC-8 poly 31 over the type and the next 4 (C5 = CRC of 30).
+FSK,label=Ambient WH31E,kind=sensor,valid=doc,f=915.000,bw=500,rate=17857,pre=AA,sync=2DD430,len=6,check=crc8,poly=31,seed=C5,cto=3,cpos=4
+# LaCrosse TX29-IT / TX35-IT / TX25U (IT+): 18.2 kb/s, a short preamble, sync
+# 2DD4, 5 bytes (the first nibble is 9), CRC-8 poly 31 in the last.
+FSK,label=LaCrosse IT+,kind=sensor,valid=doc,f=915.000,bw=500,rate=18182,pre=AA,pre_min=1,sync=2DD4,len=5,check=crc8,poly=31
+# Davis Vantage Pro2 / Vue outdoor unit: 19.2 kb/s, preamble AA.., sync CB89,
+# data bytes LSB first, CRC-16 CCITT over bytes 0-5 in bytes 6-7. It hops
+# over 51 channels (902.4-927.5 MHz), one frame every ~2.6 s: on this one
+# channel (number 25) it passes about every 2 minutes.
+FSK,label=Davis ISS,kind=sensor,valid=doc,f=914.963,bw=100,dev=4-5,rate=19200,order=lsb_first,pre=AA,pre_min=4,sync=CB89,len=8,check=crc16,poly=1021
+# Not here: Govee leak / temperature sensors (10 kb/s, sync 2C4C4A, a length
+# byte, CRC-16 poly 1021 init 1D0F; frequency somewhere in 912-915 MHz, not
+# known), AcuRite and Oregon (433.92 MHz OOK: energy only, class SUBGHZ).

@@ -34,7 +34,7 @@
  *   BLE,label=Apple Find My,kind=tracker,cid=004C,mfr=12,valid=real
  *     label=   up to 19 characters (required)
  *     kind=    tracker light beacon phone audio sensor home mesh meter radio
- *              noise drone other (default other)
+ *              noise drone sat other (default other)
  *     cid=     company ID of the manufacturer data, hex as the Bluetooth SIG
  *              lists it (004C = Apple)
  *     uuid=    16 bit service UUID, hex: in a UUID list or as service data
@@ -139,6 +139,7 @@ enum SigKind : uint8_t {
     SK_RADIO,
     SK_NOISE,
     SK_DRONE,
+    SK_SAT,
     SK_COUNT
 };
 const char* sig_kind_name(uint8_t kind); /* "tracker" ... */

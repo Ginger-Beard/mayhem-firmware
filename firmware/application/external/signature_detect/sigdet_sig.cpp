@@ -28,9 +28,9 @@ namespace ui::external_app::signature_detect {
 namespace {
 
 constexpr const char* kKindNames[SK_COUNT] = {"other", "tracker", "light", "beacon", "phone", "audio", "sensor",
-                                              "home", "mesh", "meter", "radio", "noise", "drone"};
+                                              "home", "mesh", "meter", "radio", "noise", "drone", "sat"};
 constexpr const char kKindTags[SK_COUNT][5] = {"OTHR", "TRKR", "LITE", "BCN", "PHON", "AUD", "SENS",
-                                               "HOME", "MESH", "METR", "RAD", "NOIS", "DRON"};
+                                               "HOME", "MESH", "METR", "RAD", "NOIS", "DRON", "SAT"};
 constexpr const char* kValidNames[3] = {"doc", "standin", "real"};
 
 bool is_space(char c) {

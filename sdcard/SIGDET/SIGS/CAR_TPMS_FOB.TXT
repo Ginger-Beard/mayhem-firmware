@@ -1,0 +1,27 @@
+# Signature Detect signature class: car tyre pressure sensors (TPMS) and key
+# fobs that use FSK. Format: /SIGDET/README.TXT. ALL RULES valid=doc, NOT YET
+# TESTED ON THE DEVICE. Framing from the rtl_433 decoders tpms_ford,
+# tpms_jeep and continental_car_remote (read 2026-11-27).
+#
+# Only FSK families with a sync the receiver can express are here. Most US
+# cars (Schrader: GM, many Hyundai / Kia, aftermarket) send OOK: those show
+# only as "315 burst" in the SUBGHZ class. Chrysler (TRW), Honda and Hyundai
+# TPMS mark the frame start with a deliberate Manchester error, which a rule
+# cannot describe.
+# TPMS sensors transmit only while the wheel turns, about once a minute, 4-6
+# frames at a time, and the four rules take turns (2.5 s each): expect to
+# need several minutes next to moving traffic. The frame holds the sensor's
+# ID: it stays in your own log.
+# bw=500 leaves room for the +-50 kHz these transmitters can be off.
+#
+# Ford (315 MHz US): 19.2 k chips/s Manchester, preamble 55 55 55 56 on air
+# (= bits 0...01), 8 bytes, the last one the sum of the first 7.
+FSK,label=Ford TPMS,kind=sensor,valid=doc,f=315.000,bw=500,rate=9600,code=manchester,pre=00,pre_min=2,sync=0001,len=8,check=sum8
+# Jeep (Continental) / Citroen family, 433.92 MHz: the same start, 10 bytes,
+# XOR of bytes 1-9 is 0 (byte 0 not covered).
+FSK,label=Jeep/PSA TPMS,kind=sensor,valid=doc,f=433.920,bw=500,rate=9600,code=manchester,pre=00,pre_min=2,sync=0001,len=10,check=xor8,cfrom=1
+# Honda key fob KR5V2X (313.55 / 314.15 MHz; KR5V1X: 433.66 / 434.18):
+# Manchester, 120 us a bit, sync EC0F62, 14 more bytes, CRC-8 poly 2F over
+# the 62 and the next 13 (so the CRC starts at CB = the CRC of 62).
+FSK,label=Honda fob 313.55,kind=other,valid=doc,f=313.550,bw=200,rate=8333,code=manchester,sync=EC0F62,len=14,check=crc8,poly=2F,seed=CB
+FSK,label=Honda fob 314.15,kind=other,valid=doc,f=314.150,bw=200,rate=8333,code=manchester,sync=EC0F62,len=14,check=crc8,poly=2F,seed=CB

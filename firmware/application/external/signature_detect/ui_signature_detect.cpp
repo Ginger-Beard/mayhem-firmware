@@ -217,7 +217,7 @@ constexpr uint32_t kHeartbeatSeconds = 60;
  * nothing is written there (sd_root()). */
 constexpr const char* kSdRoot = "/SIGDET";
 constexpr const char* kSdRootOld = "/DRONEDET";
-constexpr size_t kMaxClasses = 12; /* files listed on the wheel */
+constexpr size_t kMaxClasses = 24; /* files listed on the wheel (28 B each on the M0 heap) */
 /* Z-Wave dwell in a class with other receivers: a door operation is 0.6-1.3 s
  * of frames ~70 ms apart, so 1.5 s holds several of them whenever the dwell
  * overlaps it; alone in a class the dwells run back to back (100 %). */
@@ -2439,6 +2439,7 @@ void SignatureDetectView::scan_classes() {
     char sig_dir[24];
     Fmt{sig_dir, sizeof(sig_dir)}.s(sd_root()).s("/SIGS");
     OptionsField::options_t opts;
+    opts.reserve(kMaxClasses + 1); /* one allocation: no growth peaks while the card is read */
     opts.emplace_back("Drones", 0);
     size_t sel = 0;
     scan_root_files(std::filesystem::path{sig_dir, sig_dir + strlen(sig_dir)}, u"*.TXT", [&](const std::filesystem::path& path) {

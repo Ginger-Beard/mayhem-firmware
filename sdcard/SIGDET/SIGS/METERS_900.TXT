@@ -1,0 +1,21 @@
+# Signature Detect signature class: utility smart meters and mesh radios in
+# 902-928 MHz. Format: /SIGDET/README.TXT. ALL RULES valid=doc, NOT YET
+# TESTED ON THE DEVICE. Sync words from the IEEE 802.15.4g SUN FSK format and
+# the rtl_433 decoders (read 2026-11-27).
+#
+# These networks hop over the whole band, so a rule on one frequency sees
+# only the hops that land there; near a meter that is still several a
+# minute. The FSK rules are sync-only (scrambled payloads, CRC-32): low
+# confidence ('?'). The channel centres are NOT verified.
+#
+# Energy: short FSK bursts on a new frequency each time (electric meters,
+# and the OOK bursts of ERT gas / water meters), as in ISM_900.
+BAND,name=915
+NB,label=Meter hop 910-920,kind=meter,f=915,bw=10000,db=12,duty=1-60,valid=doc
+#
+# Wi-SUN / 802.15.4g SUN FSK, 50 kb/s, 200 kHz channels (902.2 + 0.2 n):
+# preamble 55.., start of frame 904E. Most new US electric meters; Amazon
+# Sidewalk's FSK link (Echo, Ring) is said to follow the same format.
+FSK,label=SUN FSK 50k,kind=meter,valid=doc,f=915.000,bw=250,dev=10-30,rate=50000,pre=55,pre_min=2,sync=904E,len=2,check=none
+# Silver Spring (Itron) mesh: 100 kb/s, preamble AA.., start of frame F3A0.
+FSK,label=SilverSpring 100k,kind=meter,valid=doc,f=915.000,bw=500,rate=100000,pre=AA,pre_min=2,sync=F3A0,len=3,check=none

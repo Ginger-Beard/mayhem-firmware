@@ -1,0 +1,26 @@
+# Signature Detect signature class: pagers (POCSAG, FLEX), US bands.
+# Format: /SIGDET/README.TXT. ALL RULES valid=doc, NOT YET TESTED ON THE
+# DEVICE. Sync words from multimon-ng (checked 2026-11-27).
+#
+# The FSK rules are sync-only (check=none: pager codewords carry a BCH code
+# the receiver cannot check), so they are low confidence ('?') and need 3
+# frames. The polarity is found automatically.
+# THE FREQUENCIES ARE EXAMPLES: which paging carriers are still on the air
+# differs from town to town. Find a local carrier first (the NB rule below,
+# Looking Glass with the PAGERS preset, or Survey), then set f= to it
+# (3 decimals: 929.6125 -> 929.613).
+#
+# Energy: the 929-932 MHz paging band, carriers 25 kHz apart, nearly always
+# transmitting where paging is still in use.
+BAND,name=PGR,lo=925,hi=939,points=320,dwell=300
+NB,label=Paging 929-932,kind=radio,f=930.500,bw=3000,db=9,duty=30-100,valid=doc
+#
+# POCSAG: 2-FSK +-4.5 kHz, sync 7CD215D8, then 16 codewords. 512 b/s POCSAG
+# is below the receiver's 600 b/s minimum.
+FSK,label=POCSAG 1200,kind=radio,valid=doc,f=931.938,bw=40,dev=4-5,rate=1200,sync=7CD215D8,len=4,check=none
+FSK,label=POCSAG 2400,kind=radio,valid=doc,f=931.938,bw=40,dev=4-5,rate=2400,sync=7CD215D8,len=4,check=none
+# FLEX: the frame sync is always 1600 b/s 2-FSK (A6C6AAAA in the middle of
+# it), whatever the speed of the data that follows.
+FSK,label=FLEX sync,kind=radio,valid=doc,f=931.938,bw=40,dev=4-5,rate=1600,sync=A6C6AAAA,len=2,check=none
+# VHF hospital / on-site paging (152.0075 MHz is a common one).
+FSK,label=POCSAG 1200 VHF,kind=radio,valid=doc,f=152.008,bw=40,dev=4-5,rate=1200,sync=7CD215D8,len=4,check=none

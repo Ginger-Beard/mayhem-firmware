@@ -1,0 +1,29 @@
+# Signature Detect signature class: shortwave time stations, energy only
+# (NB rules, low confidence '?'). Format: /SIGDET/README.TXT. ALL RULES
+# valid=doc, NOT YET TESTED ON THE DEVICE. Needs an HF antenna (a long wire
+# or loop); a whip hears nothing here.
+#
+# WWV (Colorado) 2.5 / 5 / 10 / 15 / 20 / 25 MHz, WWVH (Hawaii) 2.5 / 5 / 10 /
+# 15, CHU (Ottawa) 3.330 / 7.850 / 14.670 MHz: carriers that are always on.
+# A class has two custom bands, so this file holds the daytime pair; for the
+# night swap in the lines at the end. 2 MHz bands (6.3 kHz points) sweep at
+# 5 Msps, a rate no other shipped class uses.
+# NOT 10 and 20 MHz: the receiver's own clock puts a line on multiples of
+# 10 MHz, so a rule there would always match. Check 5 and 15 MHz once with
+# no antenna (a 50 ohm load): if they list, they are the receiver too.
+BAND,name=H5,lo=4,hi=6,points=320,dwell=300
+NB,label=WWV 5.000,kind=radio,f=5.000,bw=10,db=8,duty=80-100,valid=doc
+BAND,name=H15,lo=14,hi=16,points=320,dwell=300
+NB,label=WWV 15.000,kind=radio,f=15.000,bw=10,db=8,duty=80-100,valid=doc
+NB,label=CHU 14.670,kind=radio,f=14.670,bw=10,db=8,duty=80-100,valid=doc
+# The 20 m FT8 frequency (14.074 MHz dial, signals up to 3 kHz above): busy
+# whenever the band is open.
+NB,label=FT8 20m 14.074,kind=radio,f=14.076,bw=4,db=8,duty=30-100,valid=doc
+#
+# Night pair (replace the two BAND lines and their rules):
+#   BAND,name=H3,lo=2,hi=4,points=320,dwell=300
+#   NB,label=WWV 2.500,kind=radio,f=2.500,bw=10,db=8,duty=80-100,valid=doc
+#   NB,label=CHU 3.330,kind=radio,f=3.330,bw=10,db=8,duty=80-100,valid=doc
+#   BAND,name=H7,lo=7,hi=8,points=320,dwell=300
+#   NB,label=CHU 7.850,kind=radio,f=7.850,bw=10,db=8,duty=80-100,valid=doc
+#   NB,label=FT8 40m 7.074,kind=radio,f=7.076,bw=4,db=8,duty=30-100,valid=doc

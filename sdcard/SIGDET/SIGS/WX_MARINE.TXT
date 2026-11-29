@@ -1,0 +1,25 @@
+# Signature Detect signature class: NOAA Weather Radio and marine VHF,
+# energy only (NB rules, low confidence '?'). Format: /SIGDET/README.TXT.
+# ALL RULES valid=doc, NOT YET TESTED ON THE DEVICE. VHF antenna.
+# Two 1 MHz bands (3.1 kHz points), so the 25 kHz channels are told apart.
+#
+# NOAA Weather Radio: seven channels, narrow FM, on the air all day. The one
+# or two your area uses should list within seconds: the easiest rules in the
+# whole set to confirm.
+BAND,name=NWR,lo=162,hi=163,points=320,dwell=300
+NB,label=NOAA WX 162.400,kind=radio,f=162.400,bw=12,db=8,duty=80-100,valid=doc
+NB,label=NOAA WX 162.425,kind=radio,f=162.425,bw=12,db=8,duty=80-100,valid=doc
+NB,label=NOAA WX 162.450,kind=radio,f=162.450,bw=12,db=8,duty=80-100,valid=doc
+NB,label=NOAA WX 162.475,kind=radio,f=162.475,bw=12,db=8,duty=80-100,valid=doc
+NB,label=NOAA WX 162.500,kind=radio,f=162.500,bw=12,db=8,duty=80-100,valid=doc
+NB,label=NOAA WX 162.525,kind=radio,f=162.525,bw=12,db=8,duty=80-100,valid=doc
+NB,label=NOAA WX 162.550,kind=radio,f=162.550,bw=12,db=8,duty=80-100,valid=doc
+# AIS channel B (ship positions): 26.7 ms bursts, GMSK 9600 b/s. Channel A
+# (161.975) is just below this band.
+NB,label=AIS 162.025,kind=radio,f=162.025,bw=16,db=8,duty=1-60,valid=doc
+#
+# Marine VHF: channel 16 (distress and calling) and channel 70 (digital
+# selective calling bursts).
+BAND,name=MAR,lo=156,hi=157,points=320,dwell=300
+NB,label=Marine ch16,kind=radio,f=156.800,bw=16,db=8,valid=doc
+NB,label=Marine DSC ch70,kind=radio,f=156.525,bw=16,db=8,duty=1-60,valid=doc

@@ -1,0 +1,21 @@
+# Signature Detect signature class: aircraft signals, energy only (NB rules,
+# low confidence '?'). Format: /SIGDET/README.TXT. ALL RULES valid=doc, NOT
+# YET TESTED ON THE DEVICE; frequencies are the usual US ones, from memory.
+# None of these is FSK: the app cannot decode them (use the ADS-B, ACARS
+# and VDL2 apps for that). Two antennas: 1090 MHz and VHF.
+#
+# ADS-B / Mode S replies on 1090 MHz: 64 and 120 us bursts, ~2 MHz wide.
+BAND,name=ADS,lo=1083,hi=1097,points=320,dwell=250
+NB,label=ADS-B 1090,kind=radio,f=1090.000,bw=2000,db=8,duty=1-60,valid=doc
+#
+# VHF air band (60 kHz points: a rule also hears the neighbouring 25 kHz
+# channels). ACARS: 2400 b/s bursts of 0.3-1 s, AM.
+BAND,name=AIR,lo=118,hi=137,points=320,dwell=300
+NB,label=ACARS 131.550,kind=radio,f=131.550,bw=25,db=8,duty=1-60,valid=doc
+NB,label=ACARS 130.025,kind=radio,f=130.025,bw=25,db=8,duty=1-60,valid=doc
+NB,label=ACARS 129.125,kind=radio,f=129.125,bw=25,db=8,duty=1-60,valid=doc
+NB,label=ACARS 131.725,kind=radio,f=131.725,bw=25,db=8,duty=1-60,valid=doc
+# VDL mode 2 common signalling channel.
+NB,label=VDL2 136.975,kind=radio,f=136.975,bw=25,db=8,duty=1-60,valid=doc
+# Emergency / guard frequency (any carrier there: voice or a beacon).
+NB,label=Guard 121.5,kind=radio,f=121.500,bw=25,db=8,valid=doc

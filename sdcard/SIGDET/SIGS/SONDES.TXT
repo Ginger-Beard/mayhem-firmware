@@ -1,0 +1,23 @@
+# Signature Detect signature class: weather balloons (radiosondes),
+# 400-406 MHz. Format: /SIGDET/README.TXT. ALL RULES valid=doc, NOT YET
+# TESTED ON THE DEVICE. Headers from the rs1729 decoders rs41mod.c and
+# dfm09mod.c (read 2026-11-27).
+#
+# The US weather service flies GRAW DFM-17 and Vaisala RS41 sondes from about
+# 90 sites, launched around 11:00 and 23:00 UTC; one is in range for an hour
+# or two if a site is within ~200 km. Each site uses its own frequency in
+# 400-406 MHz. THE FSK FREQUENCIES ARE EXAMPLES: find the carrier first (the
+# NB rule, or Looking Glass with the RADIOSONDES preset) and set f= to it.
+# The rules are sync-only (the frames are scrambled / Hamming coded), so they
+# are low confidence ('?').
+#
+# Energy: any steady carrier in the band. Also matches a local spur.
+BAND,name=SND,lo=396,hi=410,points=320,dwell=300
+NB,label=400-406 carrier,kind=sensor,f=403.000,bw=5800,db=9,duty=60-100,valid=doc
+#
+# Vaisala RS41: GFSK 4800 b/s, one frame a second; the first 48 bits of the
+# header as sent (08 6D 53 88 44 69).
+FSK,label=Sonde RS41,kind=sensor,valid=doc,f=404.000,bw=40,rate=4800,pre=086D,pre_min=2,sync=53884469,len=2,check=none
+# GRAW DFM-17: 2500 b/s Manchester; its header as raw chips (9A995A55) at
+# 5000 chips/s, because a 16 bit sync alone would match noise.
+FSK,label=Sonde DFM-17,kind=sensor,valid=doc,f=404.000,bw=40,rate=5000,sync=9A995A55,len=4,check=none
