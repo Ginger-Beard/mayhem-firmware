@@ -101,6 +101,25 @@ void LinesWidget::getAccessibilityText(std::string& result) {
     }
 }
 
+void LevelPanel::getAccessibilityText(std::string& result) {
+    char b[48];
+    Fmt f{b, sizeof(b)};
+    auto v = [&f](int32_t x) {
+        if (x == kNoLevel)
+            f.c('-');
+        else
+            f.d(x / 100);
+    };
+    f.s("level ");
+    v(stale ? kNoLevel : level);
+    f.s(" pk ");
+    v(hold);
+    f.s(" mx ");
+    v(max);
+    f.s(" range ").d(range > 9 ? 9 : range);
+    result.assign(b, f.len());
+}
+
 void LevelPanel::paint(Painter& painter) {
     const auto r = screen_rect();
     const auto& st = style();
@@ -211,7 +230,7 @@ RfiHuntView::RfiHuntView(NavigationView& nav)
           app_settings::Mode::RX,
           {{"bw"sv, &bw_},
            {"tone"sv, &tone_},
-           {"squelch"sv, &squelch_},
+           {"sq_db"sv, &squelch_}, /* not "squelch": that key is the receiver model's (app_settings RX keys) */
            {"det"sv, &det_},
            {"auto"sv, &auto_},
            {"region"sv, &region_},

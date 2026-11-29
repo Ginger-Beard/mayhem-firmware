@@ -124,6 +124,10 @@ Emission     a run of points over the threshold in at least 1 sweep in 20,
              and at least twice. Judged on max-hold.
 INT          marked when max - min is 10 dB or more: an intermittent source.
 Occ          occupancy in %: how often the point was over the threshold.
+Width        in kHz, or in MHz from 10 MHz up (18.2M).
+Grey row     an emission not found in the last sweep: its last values and how
+             long ago (s, m, h). The age always shows; INT is left out when
+             the line has no room for both.
 Target       picks the selected emission as the target, with the narrowest
              meter bandwidth that still holds it. The Hunt view takes over.
 

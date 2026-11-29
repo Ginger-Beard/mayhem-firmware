@@ -174,6 +174,9 @@ class LevelPanel : public Widget {
     explicit LevelPanel(Rect r)
         : Widget{r} {}
     void paint(Painter& painter) override;
+    /* "level -45 pk -40 mx -38 range 3" ('-' for none), for the shell's ui_tree. */
+    void getAccessibilityText(std::string& result) override;
+    void getWidgetName(std::string& result) override { result = "LevelPanel"; }
     int32_t level{kNoLevel}; /* cdB, gain compensated */
     int32_t hold{kNoLevel};
     int32_t max{kNoLevel};
@@ -423,6 +426,13 @@ class RfiHuntView : public View {
     MessageHandlerRegistration message_handler_frame_sync{
         Message::ID::DisplayFrameSync,
         [this](const Message* const) { this->on_frame_sync(); }};
+    /* The shell's setfreq sets the target, as in the stock receivers. */
+    MessageHandlerRegistration message_handler_freqchg{
+        Message::ID::FreqChangeCommand,
+        [this](const Message* const p) {
+            const auto f = static_cast<const FreqChangeCommandMessage*>(p)->freq;
+            if (f > 0 && f <= 7250000000LL) this->field_freq_.set_value(static_cast<rf::Frequency>(f));
+        }};
     MessageHandlerRegistration message_handler_gps{
         Message::ID::GPSPosData,
         [this](const Message* const p) { this->pos_.on_gps(*static_cast<const GPSPosDataMessage*>(p), this->now_ms()); }};
@@ -679,8 +689,8 @@ class BearingsView : public View, public Screen {
     VGAGainField field_vga_{{UI_POS_X(11), UI_POS_Y(0)}};
     RFAmpField field_amp_{{UI_POS_X(18), UI_POS_Y(0)}};
     NumberField field_hdg_{{UI_POS_X(4), UI_POS_Y(1)}, 3, {0, 359}, 1, ' ', true};
-    NumberField field_e_{{UI_POS_X(6), UI_POS_Y(2)}, 5, {-9999, 9999}, 5, ' '};
-    NumberField field_n_{{UI_POS_X(13), UI_POS_Y(2)}, 5, {-9999, 9999}, 5, ' '};
+    NumberField field_e_{{UI_POS_X(6), UI_POS_Y(2)}, 5, {-9995, 9995}, 5, ' '};
+    NumberField field_n_{{UI_POS_X(13), UI_POS_Y(2)}, 5, {-9995, 9995}, 5, ' '};
     Line head_lines_[1]{};
     LinesWidget text_head_{{UI_POS_X(8), UI_POS_Y(1), UI_POS_WIDTH(22), UI_POS_HEIGHT(1)}, head_lines_, 1};
     Line src_lines_[1]{};

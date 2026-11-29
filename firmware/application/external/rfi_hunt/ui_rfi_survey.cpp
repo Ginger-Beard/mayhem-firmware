@@ -117,18 +117,27 @@ uint32_t EmissionList::row_text(size_t k, char* b, size_t size, uint32_t now) {
         f.d(static_cast<int32_t>(khz / 1000)).c('.').d2(static_cast<int32_t>((khz % 1000) / 10)).c(static_cast<char>('0' + khz % 10));
         f.s(" +").d(e->snr_cdb / 100).s("dB ");
         const uint64_t w = owner_.point_hz(e->last) - owner_.point_hz(e->first) + (owner_.point_hz(1) - owner_.point_hz(0));
-        f.d(static_cast<int32_t>(w / 1000)).s("k ").d(e->occ_pct).c('%');
-        if (e->swing_cdb >= kIntermittentCdb) f.s(" INT");
+        const uint32_t wk = static_cast<uint32_t>(w / 1000);
+        if (wk >= 10000) /* 10 MHz and wider in MHz ("18.2M"): one column less */
+            f.d(static_cast<int32_t>(wk / 1000)).c('.').d(static_cast<int32_t>((wk / 100) % 10)).c('M');
+        else
+            f.d(static_cast<int32_t>(wk)).c('k');
+        f.c(' ').d(e->occ_pct).c('%');
+        /* a grey row's age always shows; INT only where the line has room for it */
+        char age_txt[6] = {0};
         if (!row->live) {
             const uint32_t age = (now - row->seen_ms) / 1000;
-            f.c(' ');
+            Fmt a{age_txt, sizeof(age_txt)};
             if (age < 100)
-                f.d(static_cast<int32_t>(age)).c('s');
+                a.d(static_cast<int32_t>(age)).c('s');
             else if (age < 6000)
-                f.d(static_cast<int32_t>(age / 60)).c('m');
+                a.d(static_cast<int32_t>(age / 60)).c('m');
             else
-                f.d(static_cast<int32_t>(age < 356400 ? age / 3600 : 99)).c('h');
+                a.d(static_cast<int32_t>(age < 356400 ? age / 3600 : 99)).c('h');
         }
+        const size_t age_len = age_txt[0] ? strlen(age_txt) + 1 : 0;
+        if (e->swing_cdb >= kIntermittentCdb && f.len() + 4 + age_len <= Line::kCols) f.s(" INT");
+        if (age_txt[0]) f.c(' ').s(age_txt);
         const bool sel = row->id == er->order().selected();
         state = (sel ? (has_focus() ? 1 : 2) : 0) | (row->live ? 0 : 4) | (e->swing_cdb >= kIntermittentCdb ? 32 : 0);
     }
