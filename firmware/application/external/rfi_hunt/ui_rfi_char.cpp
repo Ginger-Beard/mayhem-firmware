@@ -441,10 +441,10 @@ void CharView::refresh() {
             lines_[1].color = Theme::getInstance()->fg_medium->foreground;
         } else {
             const uint32_t period_ms10 = main_.region_ == 50 ? 200 : 167;
-            f.s("Fold ").d(shape_.peaks).s(" pk ").d1(shape_.contrast_cdb / 10).s("dB");
+            f.s("Fold ").d(shape_.peaks).s("pk ").d1(shape_.contrast_cdb / 10).s("dB");
             if (main_.ref_fold_set_) {
-                f.s(" A/B ").d(match_ / 10).c('%');
-                f.c(' ').d1(match_lag_ * static_cast<int32_t>(period_ms10) / 64).s("ms");
+                f.s(" AB ").d(match_ / 10).c('%');
+                f.c(' ').d1(match_lag_ * static_cast<int32_t>(period_ms10) / 64);
                 lines_[1].color = match_ >= 800 ? Color::green() : (match_ >= 500 ? Color::yellow() : Color::white());
             }
         }
@@ -511,17 +511,11 @@ void CharView::refresh() {
             const HintClass& h = s->hints[best_[0]];
             f.s("Hint: ").s(h.label).s(h.legit ? " (legit)" : "");
             lines_[6].color = Color::cyan();
-            /* the confirm step over two lines */
-            const size_t n = strlen(h.confirm);
-            Fmt c1{lines_[7].text, sizeof(lines_[7].text)};
-            Fmt c2{lines_[8].text, sizeof(lines_[8].text)};
-            char part[Line::kCols + 1];
-            const size_t a = n > Line::kCols ? Line::kCols : n;
-            memcpy(part, h.confirm, a);
-            part[a] = 0;
-            c1.s(part);
-            if (n > Line::kCols) c2.s(h.confirm + Line::kCols);
-            if (best_[1] >= 0 && n <= Line::kCols) c2.s("or ").s(s->hints[best_[1]].label);
+            /* the confirm step, word wrapped over the last two lines (the
+             * runner-up on the second when the step fits on one) */
+            static_assert(sizeof(lines_[0]) == sizeof(Line), "rows are Line structs");
+            const size_t used = wrap_words(h.confirm, lines_[7].text, sizeof(Line), 2, Line::kCols);
+            if (used < 2 && best_[1] >= 0) Fmt{lines_[8].text, sizeof(lines_[8].text)}.s("or ").s(s->hints[best_[1]].label);
             lines_[7].color = lines_[8].color = Theme::getInstance()->fg_light->foreground;
         }
     }

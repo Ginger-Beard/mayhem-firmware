@@ -36,6 +36,7 @@
 #include "signal.hpp"
 
 #include "sigdet_model.hpp"
+#include "sigdet_rows.hpp"
 #include "sigdet_esp.hpp"
 #include "sigdet_demo.hpp"
 #include "sigdet_rf.hpp"
@@ -87,6 +88,50 @@ class TextLines : public Widget {
    private:
     Line* lines_;
     size_t rows_;
+};
+
+/* The detection list: the columns' names, then a row per listed entity, live
+ * or gone (Tracker ghosts: grey, last values, age since last heard), in a
+ * stable order (RowOrder: the newest on top, a row keeps its place, the
+ * cursor is an entity key; no rows come in while the wheel or a touch was on
+ * the list within RowOrder::kBusyMs). set_dirty() draws only the rows whose
+ * text or state changed; a parent's paint, invalidate() or a new parent draw
+ * everything. */
+class DetectionList : public Widget {
+   public:
+    DetectionList(Tracker& tracker, RecentEntriesColumns& columns);
+    DetectionList(const DetectionList&) = delete;
+    DetectionList& operator=(const DetectionList&) = delete;
+
+    std::function<void(Entity::Key)> on_select{};
+
+    void paint(Painter& painter) override;
+    bool on_encoder(EncoderEvent delta) override;
+    bool on_key(KeyEvent key) override;
+    bool on_touch(TouchEvent event) override;
+    void on_focus() override { set_dirty(); }
+    void on_blur() override { set_dirty(); }
+    void invalidate() {
+        full_ = true;
+        set_dirty();
+    }
+    bool empty() {
+        sync();
+        return rows_.empty();
+    }
+
+   private:
+    static constexpr size_t kMaxRows = 16;
+    static constexpr Dim kHeaderH = 16;
+    Tracker& tracker_;
+    RecentEntriesColumns& columns_;
+    RowOrder<Tracker::kSlots> rows_{};
+    uint16_t drawn_[kMaxRows]{}; /* row_hash16 of what each screen row shows, 0: nothing */
+    bool full_{true};
+
+    size_t visible_rows() const;
+    void sync();
+    void moved();
 };
 
 /* Persistent options (SettingsManager, "rx_sig_detect"). The first 8
@@ -441,7 +486,7 @@ class SignatureDetectView : public View {
          {"dB", 4},
          {"Dist", 4}, /* list format: 999m 9.9k 999k */
          {"Age", 3}}};
-    RecentEntriesView<Tracker> list_{columns_, tracker_};
+    DetectionList list_{tracker_, columns_};
     Button button_map_{
         {UI_POS_X_TABLE(4, 0), UI_POS_Y_BOTTOM(3), UI_POS_WIDTH_PERCENT(25), UI_POS_HEIGHT(2)},
         "Map"};

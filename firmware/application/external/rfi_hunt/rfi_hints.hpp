@@ -298,6 +298,41 @@ inline int32_t hint_score(const HintClass& h, const Observed& o) {
     return s;
 }
 
+/* Word wrap `text` into `nlines` rows of `cols` characters (row i at
+ * rows + i * stride, NUL terminated; cols < stride, cols >= 3). Breaks at
+ * spaces; a word longer than a row is cut. Returns the rows used; when the
+ * text does not fit, the last row ends in ".." so the cut is visible. */
+inline size_t wrap_words(const char* text, char* rows, size_t stride, size_t nlines, size_t cols) {
+    size_t used = 0;
+    const char* p = text;
+    for (size_t i = 0; i < nlines; i++) rows[i * stride] = 0;
+    while (*p == ' ') p++;
+    while (*p && used < nlines) {
+        char* out = rows + used * stride;
+        const size_t n = strlen(p);
+        size_t take = n;
+        if (n > cols) {
+            take = cols;
+            while (take > 0 && p[take] != ' ') take--;
+            if (take == 0) take = cols; /* one word longer than the row: cut it */
+        }
+        size_t k = take;
+        while (k > 0 && p[k - 1] == ' ') k--;
+        memcpy(out, p, k);
+        out[k] = 0;
+        used++;
+        p += take;
+        while (*p == ' ') p++;
+        if (*p && used == nlines) {
+            size_t m = k > cols - 2 ? cols - 2 : k;
+            out[m] = '.';
+            out[m + 1] = '.';
+            out[m + 2] = 0;
+        }
+    }
+    return used;
+}
+
 } /* namespace ui::external_app::rfi_hunt */
 
 #endif /*__RFI_HINTS_HPP__*/

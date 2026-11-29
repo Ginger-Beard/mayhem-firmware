@@ -158,6 +158,13 @@ class Tracker {
    public:
     static constexpr size_t kMaxEntities = 12;
     static constexpr size_t kMaxRid = 8;
+    /* Listed entities: the kMaxEntities live ones, then the gone ones
+     * (ghosts): dropped (DROP logged as before, the iteration below no
+     * longer has them) but still listed, grey, with their last values,
+     * until their slot is wanted (the oldest goes, never the kept one, see
+     * set_keep) or the class changes. The one slot over kMaxEntities holds
+     * a kept ghost without taking a live entity's place. */
+    static constexpr size_t kSlots = kMaxEntities + 1;
 
     static constexpr size_t kRecent = 16; /* recently evicted addresses remembered (Tracker::create) */
 
@@ -178,8 +185,8 @@ class Tracker {
     DropWhy drop_why() const { return drop_why_; }
     using Notify = void (*)(void* ctx, Event ev, const Entity& e);
 
-    /* Container interface for RecentEntriesView: entities in display order,
-     * newest first. Pointers stay valid only until the next ingest/tick. */
+    /* Container interface: the live entities, newest first (ghosts not
+     * included). Pointers stay valid only until the next ingest/tick. */
     using value_type = Entity;
     using reference = Entity&;
     using const_reference = const Entity&;
@@ -193,6 +200,13 @@ class Tracker {
     size_t size() const { return count_; }
     Entity& front() { return items_[0]; }
     Entity& back() { return items_[count_ ? count_ - 1 : 0]; }
+    /* Everything listed: the live entities, then the ghosts. */
+    const Entity* all_begin() const { return items_; }
+    const Entity* all_end() const { return items_ + count_ + ghosts_; }
+    bool gone(const Entity& e) const { return &e >= items_ + count_ && &e < all_end(); }
+    size_t ghosts() const { return ghosts_; }
+    /* The list's cursor: a ghost with this key is not given up for a slot. */
+    void set_keep(Entity::Key key) { keep_ = key; }
 
     void set_notify(Notify fn, void* ctx) {
         notify_ = fn;
@@ -233,13 +247,14 @@ class Tracker {
     /* Once a second: ageing, RSSI history, distances, delayed announcements. */
     void tick(uint32_t now, bool own_valid, int32_t own_lat, int32_t own_lon);
 
+    /* Live or ghost. */
     Entity* find_key(Entity::Key key);
     const Entity* find_addr(const uint8_t* mac) {
         return find_mac(mac);
     }
     /* Every entity of this kind goes now, with EV_DROPPED for confirmed ones
      * (a signature class change: their rows must name the class they came
-     * from). */
+     * from). DROP_CLASS: unlisted, ghosts of the kind too; else ghosts. */
     void drop_kind(Kind kind, DropWhy why = DROP_CLASS);
     /* Evictions so far, and how many of them came back within
      * kExpireSeconds (listed again without a NEW). */
@@ -259,14 +274,16 @@ class Tracker {
         bool used;
         uint32_t evicted_s, first_s;
     };
-    Entity items_[kMaxEntities]{};
+    Entity items_[kSlots]{};
     Recent recent_[kRecent]{};
     DropWhy drop_why_{DROP_EXPIRED};
     uint32_t evictions_{0}, requeues_{0};
     RidRecord rids_[kMaxRid]{};
     size_t count_{0};
+    size_t ghosts_{0};     // items_[count_ .. count_ + ghosts_)
     uint8_t rid_used_{0};  // bit n: rids_[n] in use
     Entity::Key next_key_{1};
+    Entity::Key keep_{Entity::invalid_key};
     Notify notify_{nullptr};
     void* notify_ctx_{nullptr};
 
@@ -274,7 +291,11 @@ class Tracker {
     Entity* find_uas(const char* uas_id, const Entity* except);
     Entity* create(Kind kind, const uint8_t* mac, uint32_t now);
     bool attach_rid(Entity& e);
-    void remove(size_t index, bool report, DropWhy why = DROP_EXPIRED);
+    /* ghost: listed on as a ghost (else unlisted). */
+    void remove(size_t index, bool report, DropWhy why = DROP_EXPIRED, bool ghost = false);
+    /* A ghost unlisted: the given one, or the oldest that is not kept. */
+    void unlist(size_t index);
+    bool unlist_oldest_ghost();
     bool evict_oldest(bool rid_only, uint32_t now, bool for_rid);
     void touch(Entity& e, uint8_t source, int8_t rssi, bool rssi_dbm, uint32_t now);
     Entity* merge(Entity* a, Entity* b, uint8_t fresh);

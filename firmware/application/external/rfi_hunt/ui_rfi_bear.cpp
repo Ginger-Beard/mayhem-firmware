@@ -319,7 +319,7 @@ void BearingsView::frame(uint32_t now) {
     plot_.heading_d10 = h;
     if (sweeping_) plot_.set_dirty();
     Fmt f{head_lines_[0].text, sizeof(head_lines_[0].text)};
-    f.s(compass_follow_ && main_.pos().heading(now) ? "compass" : "wheel").s(" lvl ");
+    f.s(compass_follow_ && main_.pos().heading(now) ? "cmp" : "whl").s(" lvl ");
     if (level_ != kNoLevel) f.d(level_ / 100);
     if (sweeping_) f.s(" TURN ").d(static_cast<int32_t>((now - sweep_t0_) / 1000)).c('s');
     head_lines_[0].color = sweeping_ ? Color::yellow() : Color::white();
@@ -376,7 +376,7 @@ void BearingsView::refresh() {
             const int64_t dx = x - hx, dy = y - hy;
             const uint32_t d = isqrt64(static_cast<uint64_t>(dx * dx + dy * dy));
             f.s("Fix ").dist(d).s(" @").d(bearing_d10(dx, dy) / 10).s(gps ? " from you" : " from last");
-            g.s("spread ").dist(static_cast<uint32_t>(fx.rms_m)).c(' ').d1(fx.rms_d10).s("deg used ").d(fx.used).c('/').d(main_.nbearings_);
+            g.s("spread ").dist(static_cast<uint32_t>(fx.rms_m)).c(' ').d1(fx.rms_d10).s("deg ").d(fx.used).c('/').d(main_.nbearings_);
             lines_[2].color = fx.rms_d10 <= 50 ? Color::green() : Color::yellow();
             lines_[3].color = Color::white();
         }

@@ -93,17 +93,10 @@ bool usb_send(void*, const uint8_t* data, size_t len) {
 }  // namespace
 }  // namespace ui::external_app::signature_detect
 
-namespace ui {
+namespace ui::external_app::signature_detect {
 
-template <>
-void RecentEntriesTable<external_app::signature_detect::Tracker>::draw(
-    const Entry& entry,
-    const Rect& target_rect,
-    Painter& painter,
-    const Style& style,
-    RecentEntriesColumns& columns) {
-    using namespace external_app::signature_detect;
-
+/* One row of the detection list, padded to `width` characters. */
+static void format_row(const Entity& entry, RecentEntriesColumns& columns, size_t width, char* line, size_t cap) {
     /* A signature hit has no source letters or distance to show: its label
      * takes the Src column too, its kind tag (TRKR ...) the Dist column. */
     const bool sig = entry.kind == Kind::Sig || entry.kind == Kind::Zwave || entry.kind == Kind::Fsk || entry.kind == Kind::Scan;
@@ -113,8 +106,7 @@ void RecentEntriesTable<external_app::signature_detect::Tracker>::draw(
     const size_t name_w = sig ? col + 1 + columns.at(1).second : col;
     if (name_w < sizeof(name)) name[name_w] = 0;
 
-    char line[Line::kCols + 1];
-    Fmt f{line, sizeof(line)};
+    Fmt f{line, cap};
     f.s(name).pad(col + 1);
     col += 1 + columns.at(1).second;
     const bool rf = entry.kind == Kind::Rf;
@@ -152,14 +144,143 @@ void RecentEntriesTable<external_app::signature_detect::Tracker>::draw(
     else
         f.c('-');
     f.pad(col + 1);
-    f.d(clock_s() - entry.last_s).c('s');
-    f.pad(target_rect.width() / UI_POS_DEFAULT_WIDTH);
-
-    const Style dim{style.font, style.background, Theme::getInstance()->fg_medium->foreground};
-    painter.draw_string(target_rect.location(), entry.stale ? dim : style, line);
+    /* Since last heard, in 3 characters: a live entity is under 60 s; a ghost
+     * goes on to minutes and hours. */
+    const uint32_t age = clock_s() - entry.last_s;
+    if (age < 100)
+        f.d(age).c('s');
+    else if (age < 6000)
+        f.d(age / 60).c('m');
+    else
+        f.d(age < 356400 ? age / 3600 : 99).c('h');
+    f.pad(width);
 }
 
-}  // namespace ui
+/* A zero width column takes what the others leave of the screen width (as
+ * RecentEntriesView does). */
+DetectionList::DetectionList(Tracker& tracker, RecentEntriesColumns& columns)
+    : tracker_{tracker}, columns_{columns} {
+    size_t used = columns.size() - 1; /* the spaces between */
+    for (const auto& c : columns) used += c.second;
+    const size_t chars = screen_width / UI_POS_DEFAULT_WIDTH;
+    for (size_t i = 0; i < columns.size(); i++)
+        if (columns.at(i).second == 0) {
+            columns.set(i, columns.at(i).first, chars > used ? chars - used : 0);
+            break;
+        }
+}
+
+size_t DetectionList::visible_rows() const {
+    const Dim h = screen_rect().height();
+    const size_t n = h > kHeaderH ? (h - kHeaderH) / style().font.line_height() : 0;
+    return n < kMaxRows ? n : kMaxRows;
+}
+
+/* The rows as the Tracker lists them now (no new ones while the user is at
+ * the list); the Tracker keeps the cursor's ghost. */
+void DetectionList::sync() {
+    rows_.set_window(visible_rows());
+    rows_.sync_front(tracker_.all_begin(), tracker_.all_end(), [](const Entity& e) { return e.id; }, rows_.busy(chTimeNow()));
+    tracker_.set_keep(rows_.selected());
+    set_focusable(!rows_.empty());
+}
+
+/* The cursor moved (the user: no rows come in for a while). */
+void DetectionList::moved() {
+    rows_.input(chTimeNow());
+    tracker_.set_keep(rows_.selected());
+    set_dirty();
+}
+
+void DetectionList::paint(Painter& painter) {
+    sync();
+    const auto r = screen_rect();
+    const auto& s = style();
+    const Dim lh = s.font.line_height();
+    const bool full = full_ || parent_painting<Widget>(*this);
+    full_ = false;
+    char line[Line::kCols + 1];
+
+    if (full) {
+        /* the header, as RecentEntriesHeader draws it */
+        const Style hs{s.font, *Theme::getInstance()->bg_table_header, s.foreground};
+        Point p = r.location();
+        for (const auto& column : columns_) {
+            Fmt f{line, sizeof(line)};
+            f.s(column.first.c_str()).pad(column.second);
+            painter.draw_string(p, hs, std::string_view{line, f.len()});
+            p += {static_cast<Coord>(column.second * 8 + 8), 0};
+        }
+    }
+
+    const size_t n = visible_rows();
+    const size_t width = r.width() / UI_POS_DEFAULT_WIDTH;
+    for (size_t k = 0; k < n; k++) {
+        const Point at{r.left(), static_cast<Coord>(r.top() + kHeaderH + k * lh)};
+        const Entity* e = tracker_.find_key(rows_.key(rows_.top() + k));
+        line[0] = 0;
+        uint32_t state = 4; /* empty row */
+        if (e) {
+            format_row(*e, columns_, width, line, sizeof(line));
+            state = (e->id == rows_.selected() && has_focus() ? 1 : 0) | (e->stale ? 2 : 0);
+        }
+        const uint16_t h = row_hash16(line, state);
+        if (!full && drawn_[k] == h) continue;
+        drawn_[k] = h;
+        if (!e) {
+            painter.fill_rectangle({at.x(), at.y(), r.width(), lh}, s.background);
+            continue;
+        }
+        const Style item = (state & 1) ? s.invert() : s;
+        const Style dim{item.font, item.background, Theme::getInstance()->fg_medium->foreground};
+        painter.draw_string(at, (state & 2) ? dim : item, std::string_view{line});
+    }
+    if (full) {
+        const Coord y = r.top() + kHeaderH + n * lh;
+        if (y < r.bottom()) painter.fill_rectangle({r.left(), y, r.width(), static_cast<Dim>(r.bottom() - y)}, s.background);
+    }
+}
+
+bool DetectionList::on_encoder(EncoderEvent delta) {
+    sync();
+    if (rows_.move(delta))
+        moved();
+    else
+        rows_.input(chTimeNow());
+    return true;
+}
+
+bool DetectionList::on_key(KeyEvent key) {
+    sync();
+    if (key == KeyEvent::Select) {
+        const Entity::Key k = rows_.selected();
+        if (k != Entity::invalid_key && on_select) {
+            on_select(k);
+            return true;
+        }
+        return false;
+    }
+    if (key == KeyEvent::Up || key == KeyEvent::Down) {
+        if (!rows_.move(key == KeyEvent::Up ? -1 : 1)) return false; /* an end: focus moves on */
+        moved();
+        return true;
+    }
+    return false;
+}
+
+bool DetectionList::on_touch(TouchEvent event) {
+    if (event.type != TouchEvent::Type::Start) return true;
+    sync();
+    const Coord y = event.point.y() - screen_rect().top() - kHeaderH;
+    if (y >= 0 && rows_.select_screen_row(static_cast<size_t>(y / style().font.line_height())))
+        moved();
+    else
+        rows_.input(chTimeNow());
+    focus();
+    return true;
+}
+
+}  // namespace ui::external_app::signature_detect
 
 namespace ui::external_app::signature_detect {
 
@@ -381,8 +502,8 @@ SignatureDetectView::SignatureDetectView(NavigationView& nav)
         sig_pick_pending_ = true;
     };
 
-    list_.on_select = [this](const Entity& e) {
-        detail_ = nav_.push<DetailView>(*this, e.key());
+    list_.on_select = [this](Entity::Key key) {
+        detail_ = nav_.push<DetailView>(*this, key);
     };
     button_map_.on_select = [this](Button&) {
         open_map(Entity::invalid_key);
@@ -465,7 +586,7 @@ void SignatureDetectView::usb_release() {
 }
 
 void SignatureDetectView::focus() {
-    if (tracker_.empty())
+    if (list_.empty())
         button_setup_.focus();
     else
         list_.focus();
@@ -584,7 +705,7 @@ void SignatureDetectView::update_columns() {
     auto it = columns_.begin() + 3;
     if (it->first == name) return;
     columns_.set(3, name, 4);
-    list_.set_dirty();
+    list_.invalidate();
 }
 
 /* CSV log, format 2 (sdcard/SIGDET/README.TXT): a new file per session,
@@ -3354,6 +3475,8 @@ void DetailView::refresh() {
             line(4).s("valid: ").s(sig_valid_name(r.valid));
         }
         line(8).s("frames ").d(e->frames).s(" first ").d(main_.now_s() - e->first_s).s("s ago");
+    } else if (e->kind == Kind::RemoteId) {
+        line(1).s("Remote ID (lost: record freed)"); /* a ghost keeps the name only */
     } else {
         line(1).s("Drone maker WiFi (ESP32)");
     }
@@ -3367,6 +3490,7 @@ void DetailView::refresh() {
             f.c('-');
         }
         f.s(" age ").d(main_.now_s() - e->last_s).c('s');
+        if (main_.tracker_.gone(*e)) f.s(" lost");
         if (e->stale) lines_[10].color = Theme::getInstance()->fg_medium->foreground;
     }
     {

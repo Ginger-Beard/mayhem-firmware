@@ -75,6 +75,7 @@
 #include "rfi_gain.hpp"
 #include "rfi_trend.hpp"
 #include "rfi_floor.hpp"
+#include "rfi_emis.hpp"
 #include "rfi_geo.hpp"
 #include "rfi_verify.hpp"
 #include "rfi_hints.hpp"
@@ -105,6 +106,10 @@ class LinesWidget : public Widget {
     LinesWidget(const LinesWidget&) = delete;
     LinesWidget& operator=(const LinesWidget&) = delete;
     void paint(Painter& painter) override;
+    /* The rows as painted (cut to the width), joined by '\n', for the shell's
+     * accessibility / ui_tree commands. */
+    void getAccessibilityText(std::string& result) override;
+    void getWidgetName(std::string& result) override { result = "Lines"; }
 
    private:
     Line* lines_;
@@ -124,12 +129,17 @@ class Screen {
     virtual void second() {}
 };
 
+/* Bottom button rows: each button this much narrower than its column, so
+ * neighbouring labels never run together (as in the stock button rows). */
+constexpr Dim kButtonGap = 4;
+
 constexpr size_t kTrackMax = 256;
 constexpr size_t kHintsMax = 28;
 constexpr size_t kPolarRawMax = 600; /* 60 s at 10 a second */
 constexpr size_t kMarksMax = 16;
 constexpr size_t kBearingsMax = 10;
-constexpr size_t kEmissionsMax = 8;
+constexpr size_t kEmissionsMax = 8; /* rows of the Survey list */
+constexpr size_t kEmisFound = 16;   /* emissions found per sweep: a row stays live while among these */
 
 struct MarkRec {
     uint32_t t_s;
@@ -143,8 +153,9 @@ struct MarkRec {
 struct Scratch {
     spec_an::Sweep sweep{};
     SurveyTraces survey{};
-    Emission emis[kEmissionsMax]{};
+    Emission emis[kEmisFound]{};
     uint8_t nemis{0};
+    EmissionRows<kEmissionsMax> erows{};
     TrackSample track[kTrackMax]{};
     uint16_t ntrack{0};
     GridEstimator grid{};
@@ -382,12 +393,12 @@ class RfiHuntView : public View {
     Line guide_lines_[3]{};
     LinesWidget text_guide_{{0, UI_POS_Y(5) + 142, UI_POS_WIDTH(25), UI_POS_HEIGHT(3)}, guide_lines_, 3};
     ArrowWidget arrow_{{UI_POS_X(25), UI_POS_Y(5) + 142, UI_POS_WIDTH(5), UI_POS_HEIGHT(3)}};
-    Button button_char_{{UI_POS_X_TABLE(6, 0), UI_POS_Y_BOTTOM(2), UI_POS_WIDTH(5), UI_POS_HEIGHT(2)}, "Char"};
-    Button button_survey_{{UI_POS_X_TABLE(6, 1), UI_POS_Y_BOTTOM(2), UI_POS_WIDTH(5), UI_POS_HEIGHT(2)}, "Surv"};
-    Button button_bear_{{UI_POS_X_TABLE(6, 2), UI_POS_Y_BOTTOM(2), UI_POS_WIDTH(5), UI_POS_HEIGHT(2)}, "Brg"};
-    Button button_log_{{UI_POS_X_TABLE(6, 3), UI_POS_Y_BOTTOM(2), UI_POS_WIDTH(5), UI_POS_HEIGHT(2)}, "Log"};
-    Button button_hist_{{UI_POS_X_TABLE(6, 4), UI_POS_Y_BOTTOM(2), UI_POS_WIDTH(5), UI_POS_HEIGHT(2)}, "Pk0"};
-    Button button_listen_{{UI_POS_X_TABLE(6, 5), UI_POS_Y_BOTTOM(2), UI_POS_WIDTH(5), UI_POS_HEIGHT(2)}, "AM"};
+    Button button_char_{{UI_POS_X_TABLE(6, 0), UI_POS_Y_BOTTOM(3), (Dim)(UI_POS_WIDTH(5) - kButtonGap), UI_POS_HEIGHT(2)}, "Char"};
+    Button button_survey_{{UI_POS_X_TABLE(6, 1), UI_POS_Y_BOTTOM(3), (Dim)(UI_POS_WIDTH(5) - kButtonGap), UI_POS_HEIGHT(2)}, "Surv"};
+    Button button_bear_{{UI_POS_X_TABLE(6, 2), UI_POS_Y_BOTTOM(3), (Dim)(UI_POS_WIDTH(5) - kButtonGap), UI_POS_HEIGHT(2)}, "Brg"};
+    Button button_log_{{UI_POS_X_TABLE(6, 3), UI_POS_Y_BOTTOM(3), (Dim)(UI_POS_WIDTH(5) - kButtonGap), UI_POS_HEIGHT(2)}, "Log"};
+    Button button_hist_{{UI_POS_X_TABLE(6, 4), UI_POS_Y_BOTTOM(3), (Dim)(UI_POS_WIDTH(5) - kButtonGap), UI_POS_HEIGHT(2)}, "Pk0"};
+    Button button_listen_{{UI_POS_X_TABLE(6, 5), UI_POS_Y_BOTTOM(3), (Dim)(UI_POS_WIDTH(5) - kButtonGap), UI_POS_HEIGHT(2)}, "AM"};
 
     MessageHandlerRegistration message_handler_stats{
         Message::ID::SignatureDetectStats,
@@ -447,7 +458,7 @@ class CharView : public View, public Screen {
     CharView(NavigationView& nav, RfiHuntView& main);
     ~CharView();
     void focus() override;
-    std::string title() const override { return "RFI Characterise"; };
+    std::string title() const override { return "RFI Char"; };
     void on_meter(const SignatureDetectMeterMessage& m) override;
     void on_hum(const SignatureDetectHumMessage& m) override;
     void on_fold(const SignatureDetectFoldMessage& m) override;
@@ -517,14 +528,14 @@ class CharView : public View, public Screen {
     RFAmpField field_amp_{{UI_POS_X(18), UI_POS_Y(0)}};
     OptionsField field_region_{{UI_POS_X(6), UI_POS_Y(1)}, 5, {{"60 Hz", 60}, {"50 Hz", 50}}};
     OptionsField field_bw_{{UI_POS_X(15), UI_POS_Y(1)}, 4, {{"890k", 0}, {"220k", 1}, {" 55k", 2}, {" 14k", 3}}};
-    HumBars bars_{{0, UI_POS_Y(2), UI_POS_MAXWIDTH, 52}};
-    FoldScope scope_{{0, UI_POS_Y(2) + 54, UI_POS_MAXWIDTH, 74}};
+    HumBars bars_{{0, UI_POS_Y(2), UI_POS_MAXWIDTH, 34}};
+    FoldScope scope_{{0, UI_POS_Y(2) + 36, UI_POS_MAXWIDTH, 56}};
     Line lines_[9]{};
-    LinesWidget text_{{0, UI_POS_Y(2) + 130, UI_POS_MAXWIDTH, UI_POS_HEIGHT(9)}, lines_, 9};
-    Button button_store_{{UI_POS_X_TABLE(4, 0), UI_POS_Y_BOTTOM(2), UI_POS_WIDTH_PERCENT(25), UI_POS_HEIGHT(2)}, "Store A"};
-    Button button_clear_{{UI_POS_X_TABLE(4, 1), UI_POS_Y_BOTTOM(2), UI_POS_WIDTH_PERCENT(25), UI_POS_HEIGHT(2)}, "Clear A"};
-    Button button_verify_{{UI_POS_X_TABLE(4, 2), UI_POS_Y_BOTTOM(2), UI_POS_WIDTH_PERCENT(25), UI_POS_HEIGHT(2)}, "Verify"};
-    Button button_back_{{UI_POS_X_TABLE(4, 3), UI_POS_Y_BOTTOM(2), UI_POS_WIDTH_PERCENT(25), UI_POS_HEIGHT(2)}, "Back"};
+    LinesWidget text_{{0, UI_POS_Y(2) + 94, UI_POS_MAXWIDTH, UI_POS_HEIGHT(9)}, lines_, 9};
+    Button button_store_{{UI_POS_X_TABLE(4, 0), UI_POS_Y_BOTTOM(3), (Dim)(UI_POS_WIDTH_PERCENT(25) - kButtonGap), UI_POS_HEIGHT(2)}, "Set A"};
+    Button button_clear_{{UI_POS_X_TABLE(4, 1), UI_POS_Y_BOTTOM(3), (Dim)(UI_POS_WIDTH_PERCENT(25) - kButtonGap), UI_POS_HEIGHT(2)}, "Clr A"};
+    Button button_verify_{{UI_POS_X_TABLE(4, 2), UI_POS_Y_BOTTOM(3), (Dim)(UI_POS_WIDTH_PERCENT(25) - kButtonGap), UI_POS_HEIGHT(2)}, "Verify"};
+    Button button_back_{{UI_POS_X_TABLE(4, 3), UI_POS_Y_BOTTOM(3), (Dim)(UI_POS_WIDTH_PERCENT(25) - kButtonGap), UI_POS_HEIGHT(2)}, "Back"};
 };
 
 /* ---- Survey ---- */
@@ -552,10 +563,22 @@ class EmissionList : public Widget {
     bool on_touch(TouchEvent event) override;
     void on_focus() override { set_dirty(); }
     void on_blur() override { set_dirty(); }
-    uint8_t sel{0};
+    /* The visible rows, one per line with state flags (see the .cpp). */
+    void getAccessibilityText(std::string& result) override;
+    void getWidgetName(std::string& result) override { result = "EmissionList"; }
+    /* Everything drawn again. */
+    void invalidate() {
+        full_ = true;
+        set_dirty();
+    }
 
    private:
+    static constexpr size_t kMaxRows = 8;
     SurveyView& owner_;
+    uint16_t drawn_[kMaxRows]{}; /* row_hash16 of each screen row, 0: nothing */
+    bool full_{true};
+    size_t visible_rows() const;
+    uint32_t row_text(size_t k, char* b, size_t size, uint32_t now);
 };
 
 class SurveyView : public View, public Screen {
@@ -567,8 +590,8 @@ class SurveyView : public View, public Screen {
     void on_sweep(const int16_t* pts, uint16_t n) override;
     void frame(uint32_t now) override;
     void pick();
-    const Emission* emission(size_t i) const;
-    size_t emissions() const;
+    EmissionRows<kEmissionsMax>* rows();
+    const Emission* selected_emission();
     uint64_t point_hz(size_t x) const;
     void selection_changed();
 
@@ -594,10 +617,10 @@ class SurveyView : public View, public Screen {
     SpectrumPlot plot_{{0, UI_POS_Y(2), UI_POS_MAXWIDTH, 132}};
     Line lines_[1]{};
     LinesWidget text_{{0, UI_POS_Y(2) + 134, UI_POS_MAXWIDTH, UI_POS_HEIGHT(1)}, lines_, 1};
-    EmissionList list_{{0, UI_POS_Y(2) + 152, UI_POS_MAXWIDTH, UI_POS_Y_BOTTOM(2) - UI_POS_Y(2) - 154}, *this};
-    Button button_target_{{UI_POS_X_TABLE(3, 0), UI_POS_Y_BOTTOM(2), UI_POS_WIDTH_PERCENT(33), UI_POS_HEIGHT(2)}, "Target"};
-    Button button_reset_{{UI_POS_X_TABLE(3, 1), UI_POS_Y_BOTTOM(2), UI_POS_WIDTH_PERCENT(33), UI_POS_HEIGHT(2)}, "Reset"};
-    Button button_back_{{UI_POS_X_TABLE(3, 2), UI_POS_Y_BOTTOM(2), UI_POS_WIDTH_PERCENT(33), UI_POS_HEIGHT(2)}, "Back"};
+    EmissionList list_{{0, UI_POS_Y(2) + 152, UI_POS_MAXWIDTH, UI_POS_Y_BOTTOM(3) - UI_POS_Y(2) - 154}, *this};
+    Button button_target_{{UI_POS_X_TABLE(3, 0), UI_POS_Y_BOTTOM(3), (Dim)(UI_POS_WIDTH_PERCENT(33) - kButtonGap), UI_POS_HEIGHT(2)}, "Target"};
+    Button button_reset_{{UI_POS_X_TABLE(3, 1), UI_POS_Y_BOTTOM(3), (Dim)(UI_POS_WIDTH_PERCENT(33) - kButtonGap), UI_POS_HEIGHT(2)}, "Reset"};
+    Button button_back_{{UI_POS_X_TABLE(3, 2), UI_POS_Y_BOTTOM(3), (Dim)(UI_POS_WIDTH_PERCENT(33) - kButtonGap), UI_POS_HEIGHT(2)}, "Back"};
 };
 
 /* ---- Bearings ---- */
@@ -651,24 +674,24 @@ class BearingsView : public View, public Screen {
     Labels labels_{
         {{UI_POS_X(0), UI_POS_Y(0)}, "LNA:   VGA:   AMP:", Theme::getInstance()->fg_light->foreground},
         {{UI_POS_X(0), UI_POS_Y(1)}, "Hdg", Theme::getInstance()->fg_light->foreground},
-        {{UI_POS_X(0), UI_POS_Y(2)}, "Pos E     N     m", Theme::getInstance()->fg_light->foreground}};
+        {{UI_POS_X(0), UI_POS_Y(2)}, "Pos E      N      m", Theme::getInstance()->fg_light->foreground}};
     LNAGainField field_lna_{{UI_POS_X(4), UI_POS_Y(0)}};
     VGAGainField field_vga_{{UI_POS_X(11), UI_POS_Y(0)}};
     RFAmpField field_amp_{{UI_POS_X(18), UI_POS_Y(0)}};
     NumberField field_hdg_{{UI_POS_X(4), UI_POS_Y(1)}, 3, {0, 359}, 1, ' ', true};
     NumberField field_e_{{UI_POS_X(6), UI_POS_Y(2)}, 5, {-9999, 9999}, 5, ' '};
-    NumberField field_n_{{UI_POS_X(12), UI_POS_Y(2)}, 5, {-9999, 9999}, 5, ' '};
+    NumberField field_n_{{UI_POS_X(13), UI_POS_Y(2)}, 5, {-9999, 9999}, 5, ' '};
     Line head_lines_[1]{};
     LinesWidget text_head_{{UI_POS_X(8), UI_POS_Y(1), UI_POS_WIDTH(22), UI_POS_HEIGHT(1)}, head_lines_, 1};
     Line src_lines_[1]{};
-    LinesWidget text_src_{{UI_POS_X(19), UI_POS_Y(2), UI_POS_WIDTH(11), UI_POS_HEIGHT(1)}, src_lines_, 1};
+    LinesWidget text_src_{{UI_POS_X(20), UI_POS_Y(2), UI_POS_WIDTH(10), UI_POS_HEIGHT(1)}, src_lines_, 1};
     BearingPlot plot_{{0, UI_POS_Y(3), UI_POS_MAXWIDTH, 138}, main_};
     Line lines_[5]{};
     LinesWidget text_{{0, UI_POS_Y(3) + 140, UI_POS_MAXWIDTH, UI_POS_HEIGHT(5)}, lines_, 5};
-    Button button_save_{{UI_POS_X_TABLE(4, 0), UI_POS_Y_BOTTOM(2), UI_POS_WIDTH_PERCENT(25), UI_POS_HEIGHT(2)}, "Save"};
-    Button button_sweep_{{UI_POS_X_TABLE(4, 1), UI_POS_Y_BOTTOM(2), UI_POS_WIDTH_PERCENT(25), UI_POS_HEIGHT(2)}, "Turn"};
-    Button button_undo_{{UI_POS_X_TABLE(4, 2), UI_POS_Y_BOTTOM(2), UI_POS_WIDTH_PERCENT(25), UI_POS_HEIGHT(2)}, "Undo"};
-    Button button_back_{{UI_POS_X_TABLE(4, 3), UI_POS_Y_BOTTOM(2), UI_POS_WIDTH_PERCENT(25), UI_POS_HEIGHT(2)}, "Back"};
+    Button button_save_{{UI_POS_X_TABLE(4, 0), UI_POS_Y_BOTTOM(3), (Dim)(UI_POS_WIDTH_PERCENT(25) - kButtonGap), UI_POS_HEIGHT(2)}, "Save"};
+    Button button_sweep_{{UI_POS_X_TABLE(4, 1), UI_POS_Y_BOTTOM(3), (Dim)(UI_POS_WIDTH_PERCENT(25) - kButtonGap), UI_POS_HEIGHT(2)}, "Turn"};
+    Button button_undo_{{UI_POS_X_TABLE(4, 2), UI_POS_Y_BOTTOM(3), (Dim)(UI_POS_WIDTH_PERCENT(25) - kButtonGap), UI_POS_HEIGHT(2)}, "Undo"};
+    Button button_back_{{UI_POS_X_TABLE(4, 3), UI_POS_Y_BOTTOM(3), (Dim)(UI_POS_WIDTH_PERCENT(25) - kButtonGap), UI_POS_HEIGHT(2)}, "Back"};
 };
 
 /* ---- Log, marks, export, setup ---- */
@@ -711,7 +734,7 @@ class LogView : public View, public Screen {
     Checkbox check_trend_{{UI_POS_X(0), UI_POS_Y(12)}, 16, "Trend beeps", true};
     Line msg_[2]{};
     LinesWidget text_msg_{{0, UI_POS_Y(14), UI_POS_MAXWIDTH, UI_POS_HEIGHT(2)}, msg_, 2};
-    Button button_back_{{UI_POS_X_CENTER(10), UI_POS_Y_BOTTOM(2), UI_POS_WIDTH(10), UI_POS_HEIGHT(2)}, "Back"};
+    Button button_back_{{UI_POS_X_CENTER(10), UI_POS_Y_BOTTOM(3), UI_POS_WIDTH(10), UI_POS_HEIGHT(2)}, "Back"};
 };
 
 #else

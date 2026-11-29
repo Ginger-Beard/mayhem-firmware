@@ -91,6 +91,16 @@ void LinesWidget::paint(Painter& painter) {
     }
 }
 
+void LinesWidget::getAccessibilityText(std::string& result) {
+    const size_t cols = screen_rect().width() / UI_POS_DEFAULT_WIDTH;
+    result.clear();
+    for (size_t i = 0; i < rows_; i++) {
+        if (i) result += '\n';
+        size_t n = strlen(lines_[i].text);
+        result.append(lines_[i].text, n > cols ? cols : n);
+    }
+}
+
 void LevelPanel::paint(Painter& painter) {
     const auto r = screen_rect();
     const auto& st = style();
@@ -752,7 +762,7 @@ void RfiHuntView::refresh_lines() {
             f.s("LOG! ").s(log_err_);
             l.color = Color::red();
         } else {
-            f.s("M4 ").d(stats_.cpu_pct).s("% gain ").d(gain_db(g)).s(" ref ").d(comp_ref_db_);
+            f.s("M4 ").d(stats_.cpu_pct).s("% g").d(gain_db(g)).s(" ref").d(comp_ref_db_);
             if (log_) f.s(" LOG");
             if (now - meter_ms_ > 1500 && radio_ != Radio::Sweep) f.s(" no meter");
             l.color = Color::white();
@@ -802,7 +812,7 @@ void RfiHuntView::refresh_lines() {
             const int64_t dx = est_.x - x, dy = est_.y - y;
             const uint32_t d = isqrt64(static_cast<uint64_t>(dx * dx + dy * dy));
             e.s("Est ").dist(d).s(" @").d(bearing_d10(dx, dy) / 10).s(" +-").dist(static_cast<uint32_t>(est_.radius_m));
-            e2.s("sd ").d1(est_.sigma_cdb / 10).s("dB n").d(est_.samples).s(" n=").d1(n10_).s(est_.edge ? " edge" : "").s(est_.collinear ? " LINE?" : "");
+            e2.s("sd ").d1(est_.sigma_cdb / 10).s("dB n").d(est_.samples).s(" n=").d1(n10_).s(est_.edge ? " E" : "").s(est_.collinear ? " L?" : "");
             if (est_.collinear) guide_lines_[2].color = Color::yellow();
         } else if (fix) {
             e.s("Est: ").d(scr_ ? scr_->ntrack : 0).s(" samples").s(est_running_ ? " ..." : "");

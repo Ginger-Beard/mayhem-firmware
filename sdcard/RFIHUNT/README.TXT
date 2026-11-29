@@ -15,7 +15,7 @@ other board the app opens and shows "Requires HackRF Pro".
                           the log, a new file each time the app starts with
                           Log ticked
 /SETTINGS/rx_rfi_hunt.ini the app's settings, including the stored reference
-                          fold (Store A on the Characterise screen)
+                          fold (Set A on the Characterise screen)
 /SETTINGS/position.ini    the position shared by all apps; on Bearings it is
                           the origin when there is no GPS
 
@@ -90,8 +90,8 @@ Verdict      the line under the ladder: none, line (at the mains frequency),
              or gate (bursts at twice the mains frequency, even harmonics).
 Fold scope   one mains cycle in 64 phase bins, averaged over the windows. The
              number of peaks per cycle is shown with its contrast.
-Store A      keeps the current fold as the reference signature (saved in the
-             settings file). Clear A drops it. While A is stored the scope
+Set A        keeps the current fold as the reference signature (saved in the
+             settings file). Clr A drops it. While A is stored the scope
              draws it over the live fold and shows the A/B match in %, the
              circular correlation at the best lag.
 Mains        the mains frequency estimate, and the burst period, width and
