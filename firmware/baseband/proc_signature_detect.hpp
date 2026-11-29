@@ -76,7 +76,10 @@
  *   SignatureDetectHumMessage per ~1 s window, no meter reports. The dwell
  *   starts only once both slots are empty (until then nothing is fed, the
  *   request stays pending: hum_deferred_), and any next configuration ends
- *   it first, leaving the slots zeroed and empty.
+ *   it first, leaving the slots zeroed and empty. With FLAG_FOLD the block
+ *   powers also go into a mains-synchronous fold (rfi_fold.hpp, for the RFI
+ *   Hunt app), one SignatureDetectFoldMessage per ~1 s window, and the meter
+ *   reports go on (with FLAG_HUM too).
  * - Sweep: entered with SpecAnConfig and served by spec_an::Engine exactly as
  *   in proc_wideband_spectrum, so the M0 drives it with spec_an::Sweep. Left
  *   with any SignatureDetectConfig.
@@ -265,6 +268,11 @@ class SignatureDetectProcessor : public BasebandProcessor {
     uint16_t hum_wait_{0};     /* ... buffers so far (then sent with its windows) */
     uint16_t hum_deferred_{0}; /* hum dwells that had to wait */
     uint16_t hum_windows_{0};  /* ladder windows ended */
+    /* Fold (FLAG_FOLD), baseband thread. */
+    rfi::FoldAccumulator fold_{};
+    SignatureDetectFoldMessage fold_message{};
+    uint32_t req_fold_ns_{0};
+    bool fold_on_{false};
 #endif
     bool target_on_{false};
     uint8_t target_[6]{};
@@ -274,6 +282,8 @@ class SignatureDetectProcessor : public BasebandProcessor {
     void execute_meter(const buffer_c8_t& buffer);
     bool hum_request() const;
     void send_hum(const sigdet::HumLevels& levels);
+    void send_meter(const sigdet::MeterReport& r);
+    void send_fold();
     /* FSK frame rules (MODE_FSK; Z-Wave R1 is one). */
     sigdet::FskRx fsk_{};
     sigdet::FskDwell req_fsk_{};

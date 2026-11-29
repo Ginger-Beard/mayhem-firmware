@@ -124,6 +124,7 @@ MEMORY
     ram_external_app_horus_rx              (rwx) : org = 0xAE130000, len = 32k
     ram_external_app_gps                   (rwx) : org = 0xAE140000, len = 32k
     ram_external_app_signature_detect      (rwx) : org = 0xAE150000, len = 32k
+    ram_external_app_rfi_hunt              (rwx) : org = 0xAE160000, len = 32k
 }
 
 SECTIONS
@@ -733,4 +734,10 @@ SECTIONS
         KEEP(*(.external_app.app_signature_detect.application_information));
         */external/signature_detect/*(*ui*external_app*signature_detect*);
     } > ram_external_app_signature_detect
+
+    .external_app_rfi_hunt : ALIGN(4) SUBALIGN(4)
+    {
+        KEEP(*(.external_app.app_rfi_hunt.application_information));
+        */external/rfi_hunt/*(*ui*external_app*rfi_hunt*);
+    } > ram_external_app_rfi_hunt
 }

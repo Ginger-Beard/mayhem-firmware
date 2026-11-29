@@ -1,0 +1,303 @@
+/*
+ * Copyright (C) 2026 PortaPack Mayhem contributors
+ *
+ * This file is part of PortaPack.
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2, or (at your option)
+ * any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program; see the file COPYING.  If not, write to
+ * the Free Software Foundation, Inc., 51 Franklin Street,
+ * Boston, MA 02110-1301, USA.
+ */
+
+/* Class hints of the RFI Hunt app (/RFIHUNT/HINTS.TXT, sdcard/RFIHUNT/
+ * README.TXT): device types, each with what it looks like and the step that
+ * confirms it. A hint is never a verdict: the screen shows the best matches
+ * and their confirm step. Parsing and matching only, no files (host tested).
+ *
+ * One class per line: HINT,key=value,... ('#' starts a comment; lines up to
+ * 200 characters). Keys:
+ *   label=    up to 23 characters
+ *   mains=    50 | 60 | any: the region the line is for (the other region's
+ *             lines are skipped)
+ *   hum=      none | gate | line | any: the envelope's mains pattern (gate:
+ *             bursts at twice the mains frequency, even harmonics; line: at
+ *             the mains frequency; any: either)
+ *   peaks=    lo-hi bursts per mains cycle in the fold
+ *   period=   lo-hi ms between bursts (track meter)
+ *   width=    lo-hi ms of one burst
+ *   duty=     lo-hi % on
+ *   band=     lo-hi MHz where it is usually found
+ *   comb=     lo-hi kHz spacing of its spectral lines
+ *   legit=1   probably a legitimate service, not a fault
+ *   confirm=  the confirmation step, up to 63 characters, last on the line
+ *             (may contain commas)
+ * Ranges are "lo-hi" or one value. */
+
+#ifndef __RFI_HINTS_HPP__
+#define __RFI_HINTS_HPP__
+
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+
+#include "sigdet_hum.hpp"
+
+namespace ui::external_app::rfi_hunt {
+
+enum HumKind : uint8_t {
+    HUM_UNSET = 0,
+    HUM_NONE,
+    HUM_GATE,
+    HUM_LINE,
+    HUM_ANY,
+};
+
+struct HintClass {
+    char label[24];
+    char confirm[64];
+    uint8_t mains; /* 0 any, 50, 60 */
+    uint8_t hum;   /* HumKind */
+    uint8_t peaks_lo, peaks_hi;
+    uint16_t period_lo, period_hi; /* 0.1 ms; 0/0 unset */
+    uint16_t width_lo, width_hi;   /* 0.1 ms */
+    uint8_t duty_lo, duty_hi;      /* % (0/0 unset) */
+    uint32_t band_lo, band_hi;     /* kHz */
+    uint16_t comb_lo, comb_hi;     /* kHz */
+    uint8_t legit;
+    bool has_peaks;
+};
+
+/* What the Characterise screen has measured so far. */
+struct Observed {
+    bool hum_known;
+    uint8_t hum; /* HumKind: NONE, GATE or LINE */
+    bool fold_known;
+    uint8_t peaks; /* fold peaks per mains cycle */
+    bool pulse_known;
+    uint32_t period_us, width_us;
+    uint32_t f_khz;
+    bool comb_known;
+    uint32_t comb_hz;
+};
+
+namespace hints_detail {
+inline const char* field_end(const char* p) {
+    while (*p && *p != ',') p++;
+    return p;
+}
+/* Unsigned decimal with up to `dec` decimals, scaled by 10^dec. */
+inline bool parse_num(const char*& p, const char* end, uint32_t& v, int dec) {
+    uint32_t x = 0;
+    int d = -1;
+    bool any = false;
+    while (p < end && ((*p >= '0' && *p <= '9') || *p == '.')) {
+        if (*p == '.') {
+            if (d >= 0) return false;
+            d = 0;
+        } else {
+            if (d >= 0) {
+                if (d >= dec) {
+                    p++;
+                    continue;
+                }
+                d++;
+            }
+            if (x > 400000000u) return false;
+            x = x * 10 + static_cast<uint32_t>(*p - '0');
+            any = true;
+        }
+        p++;
+    }
+    if (!any) return false;
+    for (int k = d < 0 ? 0 : d; k < dec; k++) x *= 10;
+    v = x;
+    return true;
+}
+inline bool parse_range(const char* p, const char* end, uint32_t& lo, uint32_t& hi, int dec) {
+    if (!parse_num(p, end, lo, dec)) return false;
+    hi = lo;
+    if (p < end && *p == '-') {
+        p++;
+        if (!parse_num(p, end, hi, dec)) return false;
+    }
+    return p == end && hi >= lo;
+}
+inline bool key_is(const char* p, const char* key, const char*& val) {
+    const size_t n = strlen(key);
+    if (strncmp(p, key, n) != 0 || p[n] != '=') return false;
+    val = p + n + 1;
+    return true;
+}
+inline void copy_text(char* dst, size_t cap, const char* a, const char* b) {
+    size_t n = static_cast<size_t>(b - a);
+    while (n && (a[n - 1] == '\r' || a[n - 1] == '\n' || a[n - 1] == ' ')) n--;
+    if (n >= cap) n = cap - 1;
+    memcpy(dst, a, n);
+    dst[n] = 0;
+}
+}  // namespace hints_detail
+
+enum class HintParse : uint8_t {
+    Ok,
+    Skip, /* comment, blank, another type, or the other region */
+    Bad,
+};
+
+/* region: 50 or 60 (mains frequency of the user's region). */
+inline HintParse parse_hint(const char* line, uint8_t region, HintClass& h) {
+    using namespace hints_detail;
+    while (*line == ' ' || *line == '\t') line++;
+    if (!*line || *line == '#' || *line == '\r' || *line == '\n') return HintParse::Skip;
+    if (strncmp(line, "HINT,", 5) != 0) return HintParse::Skip;
+    memset(&h, 0, sizeof(h));
+    const char* p = line + 5;
+    bool have_label = false;
+    while (*p) {
+        const char* val;
+        const char* end = field_end(p);
+        uint32_t lo, hi;
+        if (key_is(p, "confirm", val)) {
+            copy_text(h.confirm, sizeof(h.confirm), val, val + strlen(val));
+            break;
+        } else if (key_is(p, "label", val)) {
+            copy_text(h.label, sizeof(h.label), val, end);
+            have_label = h.label[0] != 0;
+        } else if (key_is(p, "mains", val)) {
+            if (!strncmp(val, "any", 3))
+                h.mains = 0;
+            else if (parse_range(val, end, lo, hi, 0) && (lo == 50 || lo == 60) && hi == lo)
+                h.mains = static_cast<uint8_t>(lo);
+            else
+                return HintParse::Bad;
+        } else if (key_is(p, "hum", val)) {
+            const size_t n = static_cast<size_t>(end - val);
+            if (n == 4 && !strncmp(val, "none", 4))
+                h.hum = HUM_NONE;
+            else if (n == 4 && !strncmp(val, "gate", 4))
+                h.hum = HUM_GATE;
+            else if (n == 4 && !strncmp(val, "line", 4))
+                h.hum = HUM_LINE;
+            else if (n == 3 && !strncmp(val, "any", 3))
+                h.hum = HUM_ANY;
+            else
+                return HintParse::Bad;
+        } else if (key_is(p, "peaks", val)) {
+            if (!parse_range(val, end, lo, hi, 0) || hi > 32) return HintParse::Bad;
+            h.peaks_lo = static_cast<uint8_t>(lo);
+            h.peaks_hi = static_cast<uint8_t>(hi);
+            h.has_peaks = true;
+        } else if (key_is(p, "period", val) || key_is(p, "width", val)) {
+            const bool per = p[0] == 'p';
+            if (!parse_range(val, end, lo, hi, 1) || hi > 65535) return HintParse::Bad;
+            (per ? h.period_lo : h.width_lo) = static_cast<uint16_t>(lo);
+            (per ? h.period_hi : h.width_hi) = static_cast<uint16_t>(hi ? hi : 1);
+        } else if (key_is(p, "duty", val)) {
+            if (!parse_range(val, end, lo, hi, 0) || hi > 100) return HintParse::Bad;
+            h.duty_lo = static_cast<uint8_t>(lo);
+            h.duty_hi = static_cast<uint8_t>(hi ? hi : 1);
+        } else if (key_is(p, "band", val)) {
+            if (!parse_range(val, end, lo, hi, 3)) return HintParse::Bad;
+            h.band_lo = lo;
+            h.band_hi = hi;
+        } else if (key_is(p, "comb", val)) {
+            if (!parse_range(val, end, lo, hi, 0) || hi > 65535) return HintParse::Bad;
+            h.comb_lo = static_cast<uint16_t>(lo);
+            h.comb_hi = static_cast<uint16_t>(hi ? hi : 1);
+        } else if (key_is(p, "legit", val)) {
+            h.legit = *val == '1';
+        } else if (key_is(p, "valid", val)) {
+            /* how the line was validated (doc / standin / real): informative */
+        } else {
+            return HintParse::Bad;
+        }
+        p = *end ? end + 1 : end;
+    }
+    if (!have_label) return HintParse::Bad;
+    if (h.mains && h.mains != region) return HintParse::Skip;
+    return HintParse::Ok;
+}
+
+/* Gate (bursts at twice the mains, even harmonics) or line (the fundamental's
+ * odd harmonics as strong) from a hum window of the region's family: the
+ * mean of harmonics 2, 4, 8 against 3, 7, 9 (5, 6, 10, 12 are shared with
+ * the other family or left out). */
+inline uint8_t hum_kind(const sigdet::HumLevels& l, uint8_t region) {
+    const sigdet::HumVerdict v = sigdet::hum_verdict(l);
+    if (!v.family) return HUM_NONE;
+    const int8_t* h = v.family == 60 ? l.h60 : l.h50;
+    (void)region;
+    const int32_t even = (h[1] + h[3] + h[7]) / 3;
+    const int32_t odd = (h[2] + h[6] + h[8]) / 3;
+    return even - odd >= 6 ? HUM_GATE : HUM_LINE;
+}
+
+/* Score of a class against what was measured: +2 per matching measured
+ * feature, -1000 on a contradiction (the class is out), 0 for features not
+ * measured or not in the class. */
+inline int32_t hint_score(const HintClass& h, const Observed& o) {
+    int32_t s = 0;
+    auto in = [](uint32_t v, uint32_t lo, uint32_t hi) { return v >= lo && v <= hi; };
+    if (h.hum && h.hum != HUM_ANY && o.hum_known) {
+        if (h.hum == o.hum)
+            s += 3;
+        else
+            return -1000;
+    } else if (h.hum == HUM_ANY && o.hum_known) {
+        if (o.hum == HUM_NONE) return -1000;
+        s += 2;
+    }
+    if (h.has_peaks && o.fold_known) {
+        if (in(o.peaks, h.peaks_lo, h.peaks_hi))
+            s += 2;
+        else
+            return -1000;
+    }
+    if (o.pulse_known) {
+        if (h.period_hi) {
+            if (in(o.period_us / 100, h.period_lo, h.period_hi))
+                s += 2;
+            else
+                return -1000;
+        }
+        if (h.width_hi) {
+            if (in(o.width_us / 100, h.width_lo, h.width_hi))
+                s += 1;
+            else
+                s -= 1;
+        }
+        if (h.duty_hi && o.period_us) {
+            const uint32_t duty = o.width_us * 100 / o.period_us;
+            if (in(duty, h.duty_lo, h.duty_hi))
+                s += 1;
+            else
+                s -= 1;
+        }
+    }
+    if (h.band_hi && o.f_khz) {
+        if (in(o.f_khz, h.band_lo, h.band_hi))
+            s += 1;
+        else
+            s -= 2;
+    }
+    if (h.comb_hi && o.comb_known) {
+        if (in(o.comb_hz / 1000, h.comb_lo, h.comb_hi))
+            s += 2;
+        else
+            s -= 2;
+    }
+    return s;
+}
+
+} /* namespace ui::external_app::rfi_hunt */
+
+#endif /*__RFI_HINTS_HPP__*/

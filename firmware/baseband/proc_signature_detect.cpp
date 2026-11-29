@@ -590,6 +590,13 @@ void SignatureDetectProcessor::apply_config() {
                 hum_deferred_++;
             }
         }
+        /* Fold: a fresh one, its phase from this block on. */
+        fold_on_ = (flags & SignatureDetectConfigMessage::FLAG_FOLD) && req_fold_ns_;
+        if (fold_on_) {
+            fold_.configure(req_fold_ns_, sigdet::kHumWindowBlocks);
+            meter_.set_fold(&fold_);
+            fold_message.window = 0;
+        }
         settle_left_ = hop_settle_buffers;
         since_hop_ = 0;
         mode_ = mode;
@@ -647,16 +654,25 @@ bool SignatureDetectProcessor::hum_request() const {
 }
 
 /* Track meter (MODE_METER): every buffer through the boxcar; a report about
- * every 50 ms. Hum dwell: the ladder's windows instead (about 1 s each). */
+ * every 50 ms. Hum dwell: the ladder's windows instead (about 1 s each), and
+ * with FLAG_FOLD the reports as well. Fold: its windows (about 1 s each). */
 void SignatureDetectProcessor::execute_meter(const buffer_c8_t& buffer) {
     meter_.feed(reinterpret_cast<const int8_t*>(buffer.p), buffer.count);
+    if (fold_on_ && fold_.ready()) send_fold();
+    sigdet::MeterReport r;
     if (wifi_handoff.lent()) {
+        if (fold_on_ && meter_.take(r)) {
+            hum_.add_clip(r.clip);
+            send_meter(r);
+        }
         sigdet::HumLevels lv;
         if (hum_.poll(wifi_handoff, meter_, lv)) send_hum(lv);
         return;
     }
-    sigdet::MeterReport r;
-    if (!meter_.take(r)) return;
+    if (meter_.take(r)) send_meter(r);
+}
+
+void SignatureDetectProcessor::send_meter(const sigdet::MeterReport& r) {
     meter_message.t_ms = t_ms_;
     meter_message.peak_cdb = sigdet::PowerMeter::to_cdb(r.peak);
     meter_message.mean_cdb = sigdet::PowerMeter::to_cdb(r.mean);
@@ -668,6 +684,19 @@ void SignatureDetectProcessor::execute_meter(const buffer_c8_t& buffer) {
     meter_message.width_us = r.width_us;
     meter_message.log2d = meter_.log2d();
     push(meter_message);
+}
+
+/* One fold window to the M0, then the next window starts (the phase runs on). */
+void SignatureDetectProcessor::send_fold() {
+    auto& m = fold_message;
+    m.t_ms = t_ms_;
+    m.period_ns = req_fold_ns_;
+    for (size_t i = 0; i < rfi::kFoldBins; i++) m.bins_cdb[i] = sigdet::PowerMeter::to_cdb(fold_.mean(i));
+    m.blocks = static_cast<uint16_t>(fold_.blocks());
+    if (m.window < 0xFF) m.window++;
+    m.log2d = meter_.log2d();
+    fold_.restart();
+    push(m);
 }
 
 /* One ladder window to the M0 (by value, from the stack). */
@@ -1086,6 +1115,9 @@ void SignatureDetectProcessor::on_message(const Message* const message) {
             req_slice_ = m.slice_mhz;
             req_target_hi_ = m.sync_hi;
             req_target_lo_ = m.sync_lo;
+#ifdef PRALINE
+            req_fold_ns_ = m.fold_period_ns;
+#endif
             if (m.mode == SignatureDetectConfigMessage::MODE_GFSK_PATTERN) {
                 req_pattern_.sync = (static_cast<uint64_t>(m.sync_hi) << 32) | m.sync_lo;
                 req_pattern_.sync_bits = m.sync_bits;

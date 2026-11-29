@@ -46,7 +46,10 @@
  *
  * Hum check (set_hum): every block's power also goes into a mains ladder
  * (sigdet_hum.hpp), which lives in memory lent by the Wi-Fi hand-off
- * (sigdet_wifi_slots.hpp). configure() disconnects it. */
+ * (sigdet_wifi_slots.hpp). configure() disconnects it.
+ *
+ * Fold (set_fold): every block's power also goes into a mains-synchronous
+ * fold (rfi_fold.hpp, RFI Hunt). configure() disconnects it too. */
 
 #ifndef __SIGDET_METER_HPP__
 #define __SIGDET_METER_HPP__
@@ -56,6 +59,7 @@
 #include <cstring>
 
 #include "sigdet_hum.hpp"
+#include "rfi_fold.hpp"
 
 namespace sigdet {
 
@@ -92,11 +96,14 @@ class PowerMeter {
         blk_ = 0;
         last_period_us_ = width_us_ = 0;
         hum_ = nullptr;
+        fold_ = nullptr;
         start_interval();
     }
     uint8_t log2d() const { return log2d_; }
     /* Block powers also into h (nullptr: none). */
     void set_hum(HumLadder* h) { hum_ = h; }
+    /* Block powers also into f (nullptr: none). */
+    void set_fold(rfi::FoldAccumulator* f) { fold_ = f; }
 
     /* count complex samples (interleaved I, Q), a multiple of 4: the shift's
      * phase restarts with every buffer, which stays continuous as long as
@@ -163,8 +170,9 @@ class PowerMeter {
     }
 
     /* Power re full scale -> centi-dB (a tone of |x| = 128 reads 0 dB;
-     * floor -12000). */
-    static int16_t to_cdb(float p) {
+     * floor -12000). Out of line: called a few times a second from five
+     * places, inlined it cost ~0.7 KB of the image's 64 KB. */
+    __attribute__((noinline)) static int16_t to_cdb(float p) {
         if (!(p > 1e-12f)) return -12000;
         const float db = 1000.0f * 0.30103f * fast_log2(p);
         return static_cast<int16_t>(db < -12000.0f ? -12000.0f : (db > 3000.0f ? 3000.0f : db));
@@ -223,6 +231,7 @@ class PowerMeter {
     uint32_t iblocks_{0};
     uint16_t ipulses_{0};
     HumLadder* hum_{nullptr};
+    rfi::FoldAccumulator* fold_{nullptr};
 
     void start_interval() {
         ipeak_ = 0.0f;
@@ -267,6 +276,7 @@ class PowerMeter {
             width_us_ = (blk_ - on_blk_) * kBlockUs;
         }
         if (hum_) hum_->add(b);
+        if (fold_) fold_->add(b);
     }
 
     uint32_t median_period() const {

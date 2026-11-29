@@ -1,0 +1,197 @@
+RFI HUNT - SD CARD FILES AND HOW THE APP WORKS
+==============================================
+
+RFI Hunt finds radio interference: a power-line spark, a bad LED driver, a
+charger, a solar inverter. It measures the level of one target frequency,
+tells you which way it gets stronger, and helps you name the type of source.
+
+It needs a HackRF Pro (it runs on the Signature Detect baseband). On any
+other board the app opens and shows "Requires HackRF Pro".
+
+/RFIHUNT/HINTS.TXT        class hints: types of device and how to confirm them
+/RFIHUNT/RFI_<date><time>.KML and .GPX
+                          exports of the track, bearings, fix, estimate, marks
+/LOGS/RFIHUNT_<date><time>.CSV
+                          the log, a new file each time the app starts with
+                          Log ticked
+/SETTINGS/rx_rfi_hunt.ini the app's settings, including the stored reference
+                          fold (Store A on the Characterise screen)
+/SETTINGS/position.ini    the position shared by all apps; on Bearings it is
+                          the origin when there is no GPS
+
+Nothing is uploaded anywhere. Everything stays on the SD card. The app never
+switches the antenna bias power; it is yours to switch.
+
+
+ONE TARGET, FIVE SCREENS
+------------------------
+The target is one frequency plus one meter bandwidth (890, 220, 55 or 14 kHz).
+All five screens share it, so what you pick on one is what the next one uses.
+
+Hunt        the main screen: level bar, history graph, tone, gain, guidance.
+Characterise  what is the target? Mains hum, fold scope, bursts, Verify, hints.
+Survey      a swept spectrum with a noise floor; pick an emission as target.
+Bearings    save compass bearings, or turn on the spot; least squares fix.
+Log         log state, marks, KML / GPX export, setup values.
+
+
+HUNT
+----
+The level is gain-compensated: it is shown in dB relative to the gain at app
+start (the "ref" on the status line). Because of that the history stays
+continuous when the gain steps up or down while you walk toward the source.
+
+RANGE digit  the gain removed so far, in steps of about 8 dB.
+Gain field   man, down or auto. Man keeps your gains. Down only steps down.
+             Auto also steps back up after 5 s of quiet. It never turns the
+             RF amp on.
+Tone         pitch (300 Hz at the base, 9 dB per octave, so equal dB steps are
+             equal musical intervals) or Geiger clicks, or off.
+Sq           squelch: the tone is silent below this level.
+Det          detector: peak or mean.
+History      tap the graph to switch between 20 s and 4 min.
+Pk0          resets the peak hold.
+AM           hands over to the stock Audio app in AM at the target. RFI Hunt
+             closes; reopen it to continue.
+
+Cue beeps:
+  double high beep   the gain stepped down
+  low beep           the gain stepped up
+  triple beep        overload: add an attenuator ahead of the HackRF
+  high-low           the tone re-ranged (the pitch window moved two octaves)
+
+
+GPS AND COMPASS
+---------------
+Position and heading come from the ESP32 add-on module when it is fitted. The
+app looks for it while running (nothing to switch on) and polls it once a
+second. The Pos / Hdg line shows the state ("GPS 7 sats", "GPS no fix", "no
+GPS" and so on). The module may only give a new fix every few seconds.
+
+Without a GPS there is no guidance and no estimate. The Bearings screen then
+uses metres east / north that you type.
+
+"Go this way" needs your track to span the "Move before guide" distance
+(default 15 m, Log > Setup) before it says anything. GPS wanders a few metres
+even when you stand still, and this rejects that.
+
+The estimate is a path-loss grid search (exponent n from Log > Setup, default
+2.5). It shows a +- radius, the approximate 95 % region. "LINE?" means the
+walk was along one line, so the mirror position on the other side of the line
+is equally likely: walk across the line to settle it.
+
+
+CHARACTERISE
+------------
+Hum ladder   bars for harmonics 1 to 12 of the mains frequency of your region
+             (bright) and of the other one (dim), in dB over their reference
+             bins, over windows of about 1 s.
+Verdict      the line under the ladder: none, line (at the mains frequency),
+             or gate (bursts at twice the mains frequency, even harmonics).
+Fold scope   one mains cycle in 64 phase bins, averaged over the windows. The
+             number of peaks per cycle is shown with its contrast.
+Store A      keeps the current fold as the reference signature (saved in the
+             settings file). Clear A drops it. While A is stored the scope
+             draws it over the live fold and shows the A/B match in %, the
+             circular correlation at the best lag.
+Mains        the mains frequency estimate, and the burst period, width and
+             duty from the meter's pulse timing (one block is 0.256 ms).
+Verify       a short sequence that guards against false emitters: two narrow
+             sweeps with the target at different places in the tuned slice
+             (the LO shift), then an 8 dB LNA step on the meter (down, or up
+             when the LNA is at 0; restored afterwards). A real signal keeps
+             its frequency and level when the LO moves ("stays: real") and
+             follows the LNA step one for one ("1.0x: real"). About 3x means
+             intermodulation in the front end, about 0x a spur made after the
+             LNA (clock lines, the ADC). Under 6 dB over the floor there is no
+             verdict. Clipping during the test makes it invalid: use less gain.
+Hints        the two best classes from /RFIHUNT/HINTS.TXT for what has been
+             measured so far, each with its confirm step. A hint is not a
+             verdict: do the confirm step.
+
+The mains region (60 Hz or 50 Hz) is set on the Characterise screen and in
+Log > Setup. It decides which harmonic ladder is bright, the fold period, and
+which lines of HINTS.TXT apply.
+
+
+SURVEY
+------
+Set the range (start and end). The app sweeps it and shows live, max-hold and
+min-hold traces, the noise floor, and the emissions over it.
+
+Floor        FCME at 1 % or 0.1 %, or the ITU 80 % method.
+Emission     a run of points over the threshold in at least 1 sweep in 20,
+             and at least twice. Judged on max-hold.
+INT          marked when max - min is 10 dB or more: an intermittent source.
+Occ          occupancy in %: how often the point was over the threshold.
+Target       picks the selected emission as the target, with the narrowest
+             meter bandwidth that still holds it. The Hunt view takes over.
+
+Wheel to choose an emission, then press the wheel or tap it.
+
+
+BEARINGS
+--------
+Point a directional antenna at the strongest level and press the wheel on Hdg
+(or press Save) to save the bearing.
+
+Heading      the module's compass plus the declination from Log > Setup when
+             it has a compass and the wheel has not been touched; else the
+             wheel.
+Position     the GPS fix; without one, metres E / N typed with the wheel from
+             the origin (position.ini if present, else the first bearing).
+Turn         press Turn, turn once clockwise at an even pace, press Stop. The
+             levels against heading are drawn on a polar plot and the
+             estimated bearing goes into the heading field.
+Fix          from 2 to 10 bearings: a least squares crossing with outlier
+             rejection, drawn with the lines. The spread figure is the rms
+             miss distance (m) of the bearings that were used.
+
+
+LOG
+---
+The Log box on the main view starts a CSV log. Format 2, the same 14 columns
+as Signature Detect:
+
+  uptime_ms,time,event,src,id,label,kind,freq_khz,bw_khz,level,unit,lat,lon,
+  detail
+
+src is M (measurement), S (survey), G (GPS) or U (you). The detail column is
+key=value pairs separated by ';'. Events:
+
+  START     log opened: app, gain, ref gain, region, detector
+  STOP      the hunt stopped
+  LVL       once a second: the strongest level, gain, range, trend, M4 load
+  GAIN      the gain ladder stepped (amp, lna, vga, range) or saturated
+  TUNE      the target changed
+  EST       location estimate: x, y, r95 radius, sigma, samples, edge, line
+  HUM       hum verdict: gate, line or none, harmonics, best dB, clip count
+  FOLD_REF  a reference fold was stored: peaks and contrast
+  VERIFY    gain-step and LO-shift verdicts, ratio, SNR, clip
+  EMIS      a Survey emission picked: SNR, width, occupancy, swing
+  BRG       a bearing saved: bearing, x, y, position and heading source
+  FIX       the bearing fix: x, y, rms, bearings used
+  POLAR     a Turn result: best, peak, width, front / back, peak over median
+  MARK      a note, with the level at the time
+  EXPORT    a KML or GPX file was written
+
+Marks: on Log choose breaker off / on, device off / on or here, a number, and
+press Mark; or Note to type your own (23 characters). Marks go into the log, a
+tick in the history graph, and the export. Use them for the breaker test: mark
+each breaker you switch and watch the level.
+
+Exports: KML and GPX buttons write /RFIHUNT/RFI_<date><time>.KML or .GPX with
+the track (level at each point), bearings, fix, estimate and marks. They need
+a position origin (a GPS fix, or position.ini).
+
+Setup values: Move before guide (m), path-loss exponent, declination, mains
+region, and the Trend beeps box.
+
+
+LIMITS
+------
+The levels are uncalibrated (dBFS based): use them to compare, not as dBm or
+field strength. The hint thresholds are untuned, from documents only. The GPS
+module may only deliver a fix every few seconds, so a fast walk gives a thin
+track. Nothing is uploaded anywhere. The app never switches antenna bias
+power.

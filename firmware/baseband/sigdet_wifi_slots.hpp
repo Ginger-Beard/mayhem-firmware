@@ -206,6 +206,9 @@ class HumDwell {
         meter.set_hum(nullptr);
         slots.return_hum();
     }
+    /* A meter report the caller took itself (FLAG_FOLD: the reports go on
+     * during the dwell): its clip count still counts for the window. */
+    void add_clip(uint32_t clip) { clip_sum_ += clip; }
     uint8_t window() const { return window_; } /* windows ended, 1-based */
     float mean() const { return mean_; }       /* the last window's mean block power */
     uint32_t clip() const { return clip_; }    /* raw samples at |x| >= 120 in about the last window */

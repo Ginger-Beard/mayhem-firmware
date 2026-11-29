@@ -47,6 +47,7 @@
 #include "sigdet_wifi_rid.hpp"
 #include "sigdet_fsk.hpp"
 #include "sigdet_hum.hpp"
+#include "rfi_fold.hpp"
 
 #include "utility.hpp"
 
@@ -198,6 +199,7 @@ class Message {
         GpsRxConfig = 136,
         GpsRxStatus = 137,
         SignatureDetectHum = 138,
+        SignatureDetectFold = 139,
         MAX
     };
 
@@ -2228,6 +2230,7 @@ struct SignatureDetectConfigMessage : public Message {
     static constexpr uint8_t FLAG_TARGET = 0x80;       // MODE_GFSK_BLE: forward every advert of AdvA = sync_hi:sync_lo (low 48 bits, MSB first) and nothing else (track view)
     static constexpr uint8_t FLAG_FWD_ADV = 0x40;      // MODE_GFSK_BLE: also forward other CRC valid adverts with AdvData (SOURCE_BLE_OTHER; deduplicated per address and payload for 1 s, rate capped)
     static constexpr uint8_t FLAG_HUM = 0x10;          // MODE_METER (HackRF Pro): the mains hum check on the block powers (sigdet_hum.hpp; its ladder in the idle Wi-Fi slots), SignatureDetectHumMessage per ~1 s window, no meter reports
+    static constexpr uint8_t FLAG_FOLD = 0x20;         // MODE_METER (HackRF Pro): also fold the block powers modulo fold_period_ns (rfi_fold.hpp), SignatureDetectFoldMessage per ~1 s window; meter reports go on (also with FLAG_HUM)
     static constexpr uint8_t SEARCH_SHIFT = 4;         // MODE_DSSS flags bits 4-5: search phases - 1 (1..3 = 2..4), 0 = the image's default (bring-up)
     static constexpr uint8_t SEARCH_MASK = 0x30;
     static constexpr uint8_t PAT_INVERT = 0x01;   // pat_flags: bit 1 = negative deviation
@@ -2260,6 +2263,8 @@ struct SignatureDetectConfigMessage : public Message {
     /* MODE_FSK only: the dwell's front end and rules, copied by the M4 while it handles this message
      * (the M0 waits for it): no lifetime beyond the call. */
     const sigdet::FskDwell* fsk{nullptr};
+    /* MODE_METER with FLAG_FOLD only: the fold's period (the mains period, 16,666,667 ns for 60 Hz). */
+    uint32_t fold_period_ns{0};
 };
 
 // One Remote ID frame (or, with FLAG_PASS_ALL, any CRC valid BLE advert), by value. M4 -> M0.
@@ -2455,6 +2460,19 @@ struct SignatureDetectHumMessage : public Message {
     uint16_t wait_buffers{0};    // DMA buffers the dwell's start waited for the Wi-Fi slots (0: none)
     uint8_t window{0};           // 1, 2, ... since the dwell started (the first one's DC removal is rougher)
     uint8_t log2d{0};            // boxcar 2^log2d of 4 Msps
+};
+
+// Mains-synchronous fold (MODE_METER with FLAG_FOLD, rfi_fold.hpp): one ~1 s window, every ~1 s. M4 -> M0.
+struct SignatureDetectFoldMessage : public Message {
+    constexpr SignatureDetectFoldMessage()
+        : Message{ID::SignatureDetectFold} {}
+
+    uint32_t t_ms{0};
+    uint32_t period_ns{0};               // the period folded over
+    int16_t bins_cdb[rfi::kFoldBins]{};  // mean channel power per phase bin, centi-dB re full scale (|x| = 128)
+    uint16_t blocks{0};                  // 256 us blocks in the window
+    uint8_t window{0};                   // 1, 2, ... since the dwell started (saturates at 255)
+    uint8_t log2d{0};                    // boxcar 2^log2d of 4 Msps
 };
 
 // One FSK frame (MODE_FSK): a rule's frame whose check passed (or, for a rule without a check, sync and length

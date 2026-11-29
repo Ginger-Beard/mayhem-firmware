@@ -480,6 +480,14 @@ set(EXTCPPSRC
 	external/horus_rx/main.cpp
 	external/horus_rx/ui_horus_rx.cpp
 	external/horus_rx/horus_v3.cpp
+	#rfi_hunt (HackRF Pro)
+	external/rfi_hunt/main.cpp
+	external/rfi_hunt/ui_rfi_hunt.cpp
+	external/rfi_hunt/ui_rfi_char.cpp
+	external/rfi_hunt/ui_rfi_survey.cpp
+	external/rfi_hunt/ui_rfi_bear.cpp
+	external/rfi_hunt/ui_rfi_log.cpp
+	external/rfi_hunt/rfi_pos.cpp
 )
 
 set(EXTAPPLIST
@@ -590,6 +598,7 @@ set(EXTAPPLIST
 	signature_detect
 	gps
 	horus_rx
+	rfi_hunt
 )
 
 

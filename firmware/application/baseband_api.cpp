@@ -482,6 +482,12 @@ void set_signature_detect(uint32_t sampling_rate, uint8_t mode, uint8_t channel,
     send_message(&message);
 }
 
+void set_signature_detect_meter(uint8_t log2d, uint8_t flags, uint32_t fold_period_ns) {
+    SignatureDetectConfigMessage message{4000000, SignatureDetectConfigMessage::MODE_METER, log2d, flags};
+    message.fold_period_ns = fold_period_ns;
+    send_message(&message);
+}
+
 void set_signature_detect_pattern(uint32_t sampling_rate, uint8_t tag, uint8_t flags, uint64_t sync, uint8_t sync_bits, uint8_t max_errors, uint8_t payload_bits, uint8_t pat_flags) {
     SignatureDetectConfigMessage message{sampling_rate, SignatureDetectConfigMessage::MODE_GFSK_PATTERN, tag, flags};
     message.sync_hi = static_cast<uint32_t>(sync >> 32);
