@@ -79,9 +79,49 @@ char Entity::trend() const {
 }
 
 Entity* Tracker::find_key(Entity::Key key) {
-    for (size_t i = 0; i < count_ + ghosts_; i++)
-        if (items_[i].id == key) return &items_[i];
+    for (size_t hop = 0; key != Entity::invalid_key && hop <= kRenames; hop++) {
+        for (size_t i = 0; i < count_ + ghosts_; i++)
+            if (items_[i].id == key) return &items_[i];
+        /* folded into another: a key goes once (it is never handed out
+         * again), so at most one rename has it as from */
+        Entity::Key to = Entity::invalid_key;
+        for (const auto& r : renames_)
+            if (r.from == key) to = r.to;
+        key = to;
+    }
     return nullptr;
+}
+
+bool Tracker::rename(uint32_t n, Entity::Key& from, Entity::Key& to) const {
+    if (n >= rename_n_ || rename_n_ - n > kRenames) return false;
+    const Rename& r = renames_[n % kRenames];
+    from = r.from;
+    to = r.to;
+    return from != Entity::invalid_key;
+}
+
+void Tracker::renamed(Entity::Key from, Entity::Key to) {
+    renames_[rename_n_ % kRenames] = Rename{from, to};
+    rename_n_++;
+    if (keep_ == from) keep_ = to;
+}
+
+/* Only the key and the listing change: no event, the live entities as before. */
+void Tracker::take_ghost_key(Entity& e) {
+    if (!e.rid || !has_id(*e.rid) || !ghosts_) return;
+    char name[sizeof(e.label)];
+    entity_name(e, name, sizeof(name));
+    for (size_t i = count_; i < count_ + ghosts_; i++) {
+        const Entity& g = items_[i];
+        /* a Remote ID ghost's label is its name (the UAS ID, or its address
+         * hex when it went without one); the ESP32 keeps kUasIdMatch characters */
+        if (g.kind != Kind::RemoteId || strncmp(g.label, name, kUasIdMatch) != 0) continue;
+        const Entity::Key from = e.id, to = g.id;
+        unlist(i); /* a ghost: e (live, before it) does not move */
+        e.id = to;
+        renamed(from, to);
+        return;
+    }
 }
 
 Entity* Tracker::find_mac(const uint8_t* mac) {
@@ -108,6 +148,7 @@ void Tracker::clear() {
     ghosts_ = 0;
     rid_used_ = 0;
     for (auto& r : recent_) r = Recent{};
+    for (auto& r : renames_) r = Rename{};
 }
 
 const char* Tracker::drop_why_name(uint8_t why) {
@@ -310,7 +351,9 @@ Entity* Tracker::merge(Entity* a, Entity* b, uint8_t fresh) {
     }
 
     const Entity::Key key = keep->id;
+    const Entity::Key folded = gone->id;
     remove(static_cast<size_t>(gone - items_), false);
+    renamed(folded, key);
     return find_key(key);
 }
 
@@ -353,6 +396,7 @@ Entity* Tracker::ingest_odid(uint8_t source, const uint8_t* mac, int8_t rssi, bo
     if (applied & MSG_BASIC) {
         Entity* other = find_uas(e->rid->uas_id, e);
         if (other) e = merge(other, e, applied);
+        take_ghost_key(*e);
     }
     const bool first_fix = (!had_pos && odid_pos_valid(e->rid->lat_e7, e->rid->lon_e7)) ||
                            (!had_op && odid_pos_valid(e->rid->op_lat_e7, e->rid->op_lon_e7));
@@ -397,6 +441,7 @@ Entity* Tracker::ingest_summary(const Summary& s, uint32_t now) {
     if (s.id[0]) {
         Entity* other = find_uas(r.uas_id, e);
         if (other) e = merge(other, e, 0);
+        take_ghost_key(*e);
     }
     if (!e->confirmed && has_id(*e->rid))
         confirm(*e, now);

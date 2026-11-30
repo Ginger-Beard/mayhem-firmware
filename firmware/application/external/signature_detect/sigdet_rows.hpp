@@ -89,6 +89,22 @@ class RowOrder {
         follow(s);
         return true;
     }
+    /* Item `from` goes on as item `to` (the same thing, now under the other
+     * key: Signature Detect's Tracker renames). One row stays and holds to:
+     * the cursor's when the cursor is on either (the cursor stays there and
+     * on to), else to's own row when listed, else from's row. Also while
+     * busy (a row may go, none comes in). False when from is not listed. */
+    bool rekey(Key from, Key to) {
+        if (from == kNone || to == kNone || from == to) return false;
+        if (find(from) == n_) return false;
+        if (has(to)) {
+            if (sel_ != from) return remove(from);
+            remove(to); /* not the cursor's: the cursor keeps its screen row */
+        }
+        keys_[find(from)] = to;
+        if (sel_ == from) sel_ = to;
+        return true;
+    }
     /* Rows whose item is no longer in [b, e) go; unless busy, items not yet
      * listed come in at the top, newest first ([b, e) newest first, as
      * Signature Detect's Tracker holds them). key_of(*it) -> Key. */

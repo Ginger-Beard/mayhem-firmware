@@ -394,6 +394,11 @@ LIST COLUMNS
     METR meter    RAD land-mobile radio  NOIS interference  DRON drone
     SAT satellite downlink   OTHR other
   NB (energy) hits carry a '?' in their label: low confidence.
+  One emitter is one row. A Remote ID drone heard by a new address is listed
+  by that address (hex) until its UAS ID arrives; when the ID ties it to
+  another row of the same drone (its old address, another radio, or its own
+  grey row from before) the two rows become one: the cursor's row when the
+  cursor is on either (the cursor stays), else the older row.
 
 
 OWN POSITION AND THE SHARED POSITION FILE
@@ -416,6 +421,11 @@ Setup, "Manual pos:" row:
            (source GPS, time now, altitude, satellites), else the manual
            position with the source and time it came with; a POS_SAVE row
 The SD card is used only when Load or Save is pressed.
+
+Debug view, "Demo": two made-up Remote ID drones (DEMOA..., DEMOB...) are
+placed around our own position when one is known (GPS or manual: a screenshot
+of the list or map then shows where you are), else around 1.0000000 N,
+2.0000000 W, open sea in the Gulf of Guinea.
 
 /SETTINGS/position.ini is meant for every Mayhem app (the GPS receiver app's
 "Save pos" writes it with source 2, "HackRF GPS"). Same format as the apps'

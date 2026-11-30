@@ -181,7 +181,8 @@ uint32_t DetectionList::row_text(size_t k, char* buf, size_t cap) {
     const Entity* e = tracker_.find_key(rows_.key(rows_.top() + k));
     if (!e) return 4;
     format_row(*e, columns_, screen_rect().width() / UI_POS_DEFAULT_WIDTH, buf, cap);
-    return (e->id == rows_.selected() && has_focus() ? 1 : 0) | (e->stale ? 2 : 0) | (tracker_.gone(*e) ? 8 : 0);
+    /* the row's key, not the entity's: the cursor is a row */
+    return (rows_.key(rows_.top() + k) == rows_.selected() && has_focus() ? 1 : 0) | (e->stale ? 2 : 0) | (tracker_.gone(*e) ? 8 : 0);
 }
 
 /* The rows as last synced by paint (no sync here: what the screen shows). */
@@ -208,6 +209,11 @@ void DetectionList::getAccessibilityText(std::string& result) {
  * the list); the Tracker keeps the cursor's ghost. */
 void DetectionList::sync() {
     rows_.set_window(visible_rows());
+    /* keys folded into others first: those rows are re-keyed, not removed */
+    for (; renames_ != tracker_.renames(); renames_++) {
+        Entity::Key from, to;
+        if (tracker_.rename(renames_, from, to)) rows_.rekey(from, to);
+    }
     rows_.sync_front(tracker_.all_begin(), tracker_.all_end(), [](const Entity& e) { return e.id; }, rows_.busy(chTimeNow()));
     tracker_.set_keep(rows_.selected());
     set_focusable(!rows_.empty());
@@ -272,14 +278,22 @@ bool DetectionList::on_encoder(EncoderEvent delta) {
 }
 
 bool DetectionList::on_key(KeyEvent key) {
+    /* The entity on the cursor row as painted (a renamed key finds the
+     * entity it went on as) */
+    const Entity* shown = tracker_.find_key(rows_.selected());
+    const Entity::Key shown_key = shown ? shown->id : Entity::invalid_key;
     sync();
     if (key == KeyEvent::Select) {
         const Entity::Key k = rows_.selected();
-        if (k != Entity::invalid_key && on_select) {
-            on_select(k);
+        if (k == Entity::invalid_key || !on_select) return false;
+        if (k != shown_key) {
+            /* that row went in the sync and the cursor moved: show where
+             * before opening anything */
+            set_dirty();
             return true;
         }
-        return false;
+        on_select(k);
+        return true;
     }
     if (key == KeyEvent::Up || key == KeyEvent::Down) {
         if (!rows_.move(key == KeyEvent::Up ? -1 : 1)) return false; /* an end: focus moves on */
@@ -310,8 +324,10 @@ namespace {
 using namespace std::literals;
 
 #if SIGDET_FULL
-constexpr int32_t kDemoLat = 515007000; /* demo centre without own position */
-constexpr int32_t kDemoLon = -1246000;
+/* Demo centre without own position: 1.0000000 N, 2.0000000 W, open sea (Gulf
+ * of Guinea), so a screenshot of the Demo shows no real place. */
+constexpr int32_t kDemoLat = 10000000;
+constexpr int32_t kDemoLon = -20000000;
 #endif
 /* Setup band bits swept (SIGDET_FULL 0: no 5.3 and 1.2 GHz); bit 5 (5.1 GHz) is
  * stored inverted, so that settings saved before it sweep it too. */
@@ -2049,6 +2065,7 @@ void SignatureDetectView::on_tick_second() {
     const uint32_t now = now_s();
 
 #if SIGDET_FULL
+    const uint32_t ds = demo_s_++; /* counts while the Demo is off too: B's address moves on */
     if (demo_on_) {
         /* Same path as received frames: on_rid -> odid_find_ble -> Tracker. */
         SignatureDetectRidMessage m{};
@@ -2057,7 +2074,7 @@ void SignatureDetectView::on_tick_second() {
         m.adv_len = DemoDrones::kAdvLen;
         for (size_t i = 0; i < DemoDrones::kFramesPerSecond; i++) {
             m.chan = channel_;
-            m.rssi_cdb = demo_.frame(now, i, m.addr, m.adv) * 100;
+            m.rssi_cdb = demo_.frame(ds, i, m.addr, m.adv) * 100;
             on_rid(m);
         }
     }
@@ -3204,6 +3221,7 @@ void SignatureDetectView::refresh_map() {
     else
         map_->update_my_position(INVALID_LAT_LON, INVALID_LAT_LON, 0);
 
+    if (const Entity* m = tracker_.find_key(map_key_)) map_key_ = m->id; /* renamed: follow it */
     map_->clear_markers();
     GeoMarker marker{};
     for (const auto& x : tracker_) {
@@ -3293,6 +3311,7 @@ void DetailView::focus() {
 
 void DetailView::refresh() {
     const Entity* e = main_.tracker_.find_key(key_);
+    if (e) key_ = e->id; /* renamed (folded into its older entity): follow it */
     if (!e) {
         /* Expired: keep the last values on screen. */
         Line& l = lines_[10];

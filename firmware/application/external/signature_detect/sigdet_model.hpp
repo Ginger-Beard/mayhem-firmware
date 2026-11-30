@@ -247,8 +247,21 @@ class Tracker {
     /* Once a second: ageing, RSSI history, distances, delayed announcements. */
     void tick(uint32_t now, bool own_valid, int32_t own_lat, int32_t own_lon);
 
-    /* Live or ghost. */
+    /* Live or ghost; a key renamed (below) finds the entity it went on as. */
     Entity* find_key(Entity::Key key);
+    /* Key renames. One emitter can be listed under two keys until its
+     * identity (UAS ID) arrives: heard first by an address, then by a new
+     * (rotated) address, another radio, or after it was dropped (a ghost).
+     * When the UAS ID ties them together they become one entity under the
+     * older key: merge() folds the newer in, and a live entity takes back the
+     * key of its own ghost (the ghost goes). Each such fold is a rename
+     * from -> to, numbered from 0 (renames() so far); the list re-keys its
+     * rows by them (RowOrder::rekey) before it syncs, so a row and the cursor
+     * stay on the emitter. The last kRenames are held. */
+    static constexpr size_t kRenames = 8;
+    uint32_t renames() const { return rename_n_; }
+    /* Rename number n: false once it is no longer held. */
+    bool rename(uint32_t n, Entity::Key& from, Entity::Key& to) const;
     const Entity* find_addr(const uint8_t* mac) {
         return find_mac(mac);
     }
@@ -284,6 +297,11 @@ class Tracker {
     uint8_t rid_used_{0};  // bit n: rids_[n] in use
     Entity::Key next_key_{1};
     Entity::Key keep_{Entity::invalid_key};
+    struct Rename {
+        Entity::Key from, to;
+    };
+    Rename renames_[kRenames]{};
+    uint32_t rename_n_{0};
     Notify notify_{nullptr};
     void* notify_ctx_{nullptr};
 
@@ -299,6 +317,9 @@ class Tracker {
     bool evict_oldest(bool rid_only, uint32_t now, bool for_rid);
     void touch(Entity& e, uint8_t source, int8_t rssi, bool rssi_dbm, uint32_t now);
     Entity* merge(Entity* a, Entity* b, uint8_t fresh);
+    /* e has its UAS ID: a ghost of the same UAS ID hands e its key and goes. */
+    void take_ghost_key(Entity& e);
+    void renamed(Entity::Key from, Entity::Key to);
     void confirm(Entity& e, uint32_t now);
     void location(Entity& e, uint32_t now, bool first_fix = false);
     void emit(Event ev, const Entity& e) {

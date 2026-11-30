@@ -103,7 +103,12 @@ class TextLines : public Widget {
  * bottom, '\n' between): flags, a space, the row as painted without its
  * trailing spaces. Flags: '>' cursor (drawn inverted), 'g' grey (not heard
  * for kStaleSeconds, or dropped), 'd' dropped (gone, kept as a ghost),
- * '-' none. No header line; empty when nothing is listed. */
+ * '-' none. No header line; empty when nothing is listed. One emitter is
+ * one row: when the Tracker folds two keys into one (Tracker::rename, an
+ * emitter's UAS ID arriving) the rows are re-keyed first (RowOrder::rekey),
+ * so a row, and the cursor, stay on their emitter. Select opens the cursor's
+ * entity only if it is the one whose row was on the cursor before the sync
+ * (else the moved cursor is shown first). */
 class DetectionList : public Widget {
    public:
     DetectionList(Tracker& tracker, RecentEntriesColumns& columns);
@@ -136,6 +141,7 @@ class DetectionList : public Widget {
     RecentEntriesColumns& columns_;
     RowOrder<Tracker::kSlots> rows_{};
     uint16_t drawn_[kMaxRows]{}; /* row_hash16 of what each screen row shows, 0: nothing */
+    uint32_t renames_{0};        /* Tracker renames applied to the rows so far */
     bool full_{true};
 
     size_t visible_rows() const;
@@ -274,6 +280,11 @@ class SignatureDetectView : public View {
     EspFeed esp_{};
 #if SIGDET_FULL
     DemoDrones demo_{};
+    /* The Demo's own second count (its frame schedule): now_s() comes from
+     * the system tick, the second tick from the RTC; where their seconds
+     * line up, now_s() may repeat or skip a value from one tick to the next,
+     * and drone A's Basic ID (every 4th second) could miss turns. */
+    uint32_t demo_s_{0};
 #endif
     /* CSV log (format 2, sdcard/SIGDET/README.TXT): one file per session,
      * LOGS/SIGDET_<date time>.CSV (a new part past kLogPartBytes); rows are
