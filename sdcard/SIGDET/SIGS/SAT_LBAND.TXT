@@ -1,0 +1,48 @@
+# Signature Detect signature class: L-band satellite downlinks.
+# Iridium (LEO, 1616-1626.5 MHz) and Inmarsat-C (GEO at 98 W, 1537.70 MHz).
+# Energy only (NB rules, low confidence '?'). Format: /SIGDET/README.TXT.
+# ALL RULES valid=doc: frequencies from public documents (checked
+# 2026-11-27), NOT YET TESTED ON THE DEVICE.
+#
+# Antenna: an L-band patch or helix with a clear view of the sky AND a
+# low-noise amplifier at the antenna. Iridium arrives at about -120 dBm:
+# without an amplifier nothing here is listed. The app never switches antenna
+# power: if the amplifier is fed through the coax, turn antenna power on
+# yourself, and only into something meant to take it. A GNSS antenna with a
+# 1575 MHz filter may not pass 1616-1627 or 1537 MHz at all.
+#
+# Not here, and why: GPS / Galileo / BeiDou / GLONASS are below the noise
+# floor (they need a correlator: the GPS app, not an energy rule).
+# Globalstar's downlink (2483.5-2500 MHz) is spread below the noise next to
+# Wi-Fi. Cospas-Sarsat (1544.1 / 1544.5) and GOES (1694.1) need a dish.
+#
+# --- Iridium: 20 Msps, 34.5 kHz points. TDMA, 90 ms frame, 31.5 kHz bursts,
+# Doppler up to +-37 kHz (so neighbouring channels blur into one another).
+# No burst= / period=: looks are not evenly spaced in a band under 15 MHz.
+BAND,name=IRI,lo=1616,hi=1627,points=320,dwell=500
+# Simplex block 1626.0-1626.5 MHz, downlink only: ring alert 1626.2708 (some
+# beam sends one every 90 ms, 7-20 ms long), messaging 1626.1042 / .1458 /
+# .3958 / .4375, and the STL timing bursts. The best Iridium marker: always
+# on the air wherever a satellite is in view.
+NB,label=Iridium simplex,kind=sat,f=1626.250,bw=500,db=8,duty=2-70,valid=doc
+# The ring alert channel alone (Doppler included).
+NB,label=Iridium ring,kind=sat,f=1626.271,bw=100,db=8,duty=2-70,valid=doc
+# Duplex channels in use, 1618.3-1626.0 MHz: 8.28 ms bursts, traffic only.
+# Satellite and handset share these frequencies: a nearby Iridium phone or
+# tracker trips this rule too, much stronger. A constant spur anywhere in the
+# 7.7 MHz makes the duty 100 % and the rule never matches.
+NB,label=Iridium duplex,kind=sat,f=1622.150,bw=7700,db=9,duty=2-90,valid=doc
+#
+# --- Inmarsat-C NCS / EGC carrier, Americas (I-4 F3 at 98 W): 1200 b/s BPSK,
+# 2.5 kHz wide, continuous even without traffic. A 1 MHz band gives 3.1 kHz
+# points, about right for it; point the patch at the satellite (from the US
+# Midwest: south-south-west, about 38 degrees up). Marginal: expect it only
+# with a good patch and amplifier.
+BAND,name=INM,lo=1537,hi=1538,points=320,dwell=500
+NB,label=Inmarsat-C 98W,kind=sat,f=1537.700,bw=10,db=6,duty=50-100,valid=doc
+# Inmarsat Aero from the same satellite (a class has 2 custom bands, so swap
+# the INM band for this one to try it; 5 Msps is a rate no shipped class
+# uses yet):
+#   BAND,name=INM,lo=1545,hi=1547,points=320,dwell=500
+#   NB,label=Inm Aero 600/1200,kind=sat,f=1545.073,bw=40,db=6,duty=50-100,valid=doc
+#   NB,label=Inm Aero 10k5,kind=sat,f=1546.013,bw=40,db=6,duty=50-100,valid=doc

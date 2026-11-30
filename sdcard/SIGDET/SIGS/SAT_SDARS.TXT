@@ -1,0 +1,33 @@
+# Signature Detect signature class: satellite radio (SDARS), 2320-2345 MHz.
+# SiriusXM (North America only): satellites in geostationary orbit plus
+# terrestrial repeaters in cities. Energy only (NB rules, low confidence
+# '?'). Format: /SIGDET/README.TXT.
+# ALL RULES valid=doc: the segment edges are from the published band plan
+# (checked 2026-11-27); NOT YET TESTED ON THE DEVICE.
+#
+# Antenna: anything for 2.3 GHz with a view of the southern sky; the
+# repeaters are heard on a whip in most cities, the satellites want a patch
+# and preferably an amplifier (the app never switches antenna power).
+#
+# A 100 MHz band on purpose (313 kHz points): the noise floor is taken from
+# each eighth of the band, and a signal that fills its eighth is taken for
+# the floor, up to 8 dB over the rest. The empty spectrum on both sides keeps
+# the reference low. A satellite segment so needs roughly 13 dB over the
+# noise for db=5; the duty limit keeps noise alone from matching.
+# Neighbours: LTE at 2305-2320 and 2345-2360 MHz (not matched by any rule).
+BAND,name=SXM,lo=2290,hi=2390,points=320,dwell=300
+#
+# Sirius half, 2320-2332.5 MHz: satellite / repeaters / satellite.
+NB,label=Sirius sat lo,kind=sat,f=2322.270,bw=3800,db=5,duty=60-100,valid=doc
+NB,label=Sirius repeater,kind=sat,f=2326.250,bw=2800,db=10,duty=60-100,valid=doc
+NB,label=Sirius sat hi,kind=sat,f=2330.230,bw=3800,db=5,duty=60-100,valid=doc
+# XM half, 2332.5-2345 MHz: satellite / repeaters / satellite. Each satellite
+# segment holds two QPSK carriers ~1.84 MHz wide (2333.465, 2335.305 and
+# 2342.205, 2344.045 MHz in an old filing: check them on a waterfall).
+NB,label=XM sat A,kind=sat,f=2334.385,bw=3200,db=5,duty=60-100,valid=doc
+NB,label=XM repeater,kind=sat,f=2338.755,bw=4400,db=10,duty=60-100,valid=doc
+NB,label=XM sat B,kind=sat,f=2343.125,bw=3200,db=5,duty=60-100,valid=doc
+# A repeater segment is many times stronger than a satellite segment, and the
+# points are 313 kHz apart: next to a strong repeater the "sat" rules beside
+# it can match on its skirt. Satellites alone = "sat" rules listed with no
+# "repeater" rule.

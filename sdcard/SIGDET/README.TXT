@@ -20,7 +20,7 @@ SIGNATURE CLASSES (/SIGDET/SIGS)
 The "Sig" field on the main view (turn the wheel) picks the class:
 "Drones" is built in (every drone detector, as set in Setup > "Drones
 class..."; works without an SD card), then one entry per .TXT file in
-/SIGDET/SIGS, named after the file (up to 15 characters, up to 12 files;
+/SIGDET/SIGS, named after the file (up to 15 characters, up to 24 files;
 DRONES.TXT only documents the built-in class and is not listed). The choice is
 saved by name. The class changes once the wheel has rested for 1 s (each change
 drops every entry with its *_DROP row and writes a CLASS row), so turning past
@@ -45,7 +45,7 @@ documents only). It is shown in the detail view and logged.
 BLE  Bluetooth LE advert rule (up to 20 per class). The first matching rule wins.
      label=   name shown and logged, up to 19 characters (the list shows 16)
      kind=    tracker light beacon phone audio sensor home mesh meter radio
-              noise drone other
+              noise drone sat other
      cid=     manufacturer data company ID, 4 hex digits (004C = Apple)
      uuid=    16 bit service UUID (in a UUID list or as service data), 4 hex
      sdata=   16 bit service data UUID, 4 hex
@@ -244,6 +244,38 @@ WHAT EACH SHIPPED CLASS RUNS
                      beacons by energy (NB rules; not yet tested on the device)
   INTERFERENCE       interference scan: 30-6000 MHz at 81.5 kHz, HF 1.5-30 MHz
                      at 5 kHz (SCAN lines)
+  SAT_VHF            one custom sweep band, 137-138 MHz: Orbcomm and Meteor-M
+                     LRPT downlinks by energy, during passes (VHF antenna)
+  SAT_LBAND          two custom sweep bands: Iridium 1616-1627 MHz (bursts)
+                     and the Inmarsat-C carrier at 1537.70 MHz (L-band patch
+                     and an amplifier)
+  SAT_SDARS          one custom sweep band, 2290-2390 MHz: SiriusXM satellite
+                     and repeater segments by energy
+  PAGERS             FSK sync rules for POCSAG 1200 / 2400 and FLEX (example
+                     frequencies: set a local carrier), 929-932 MHz energy
+  CAR_TPMS_FOB       FSK frame rules: Ford and Jeep / PSA tyre sensors, Honda
+                     key fob (4 dwells)
+  WX_915             FSK frame rules at 915 MHz: Ecowitt / Ambient, LaCrosse
+                     IT+ and Davis weather sensors
+  SONDES             400-406 MHz carrier energy, FSK sync rules for RS41 and
+                     DFM-17 radiosondes (example frequency)
+  METERS_900         915 MHz sweep (meter hopping energy), FSK sync rules for
+                     Wi-SUN 50 kb/s and Silver Spring smart meters
+  AVIATION           two custom sweep bands: ADS-B 1090 MHz, ACARS / VDL2 /
+                     121.5 MHz by energy
+  WX_MARINE          two custom sweep bands: the seven NOAA Weather Radio
+                     channels, AIS 162.025, marine channel 16 and DSC
+  TWO_WAY            two custom sweep bands: FRS / GMRS, MURS and itinerant
+                     business channel groups by energy
+  HAM_VHF_UHF        two custom sweep bands: 2 m and 70 cm spot frequencies
+  HF_TIME            two custom sweep bands: WWV 5 / 15 MHz, CHU 14.670 MHz,
+                     20 m FT8 (HF antenna)
+  SUBGHZ             two custom sweep bands: 315 / 319.5 / 345 / 433.92 MHz
+                     bursts by energy, the SimpliSafe Gen3 FSK frame rule
+                     (all of the above and the three SAT classes: documents
+                     only, not yet tested on the device; navigation
+                     satellites are below the noise and cannot be found by
+                     energy)
   HOME_IOT also holds the common phone / earbud / Apple adverts (Handoff,
   Nearby, AirPods, AirPlay, iBeacon, Fast Pair): a household's BLE crowd, so
   that the survey shows what is left.
@@ -351,7 +383,7 @@ LIST COLUMNS
     TRKR tracker  LITE light  BCN beacon  PHON phone / PC  AUD audio
     SENS sensor   HOME home device  MESH mesh radio (LoRa, Meshtastic)
     METR meter    RAD land-mobile radio  NOIS interference  DRON drone
-    OTHR other
+    SAT satellite downlink   OTHR other
   NB (energy) hits carry a '?' in their label: low confidence.
 
 

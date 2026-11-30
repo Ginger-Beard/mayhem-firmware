@@ -1,0 +1,14 @@
+# Amateur HF and 6 m bands, US edges (47 CFR 97.301, from memory: not
+# re-checked). LSB below 10 MHz, USB above, by convention.
+a=1800000,b=2000000,m=AM,bw=LSB-3k,d=HAM 160m
+a=3500000,b=4000000,m=AM,bw=LSB-3k,d=HAM 80m
+a=5330500,b=5406500,m=AM,bw=USB+3k,d=HAM 60m (channels)
+a=7000000,b=7300000,m=AM,bw=LSB-3k,d=HAM 40m
+a=10100000,b=10150000,m=AM,bw=USB+3k,d=HAM 30m
+a=14000000,b=14350000,m=AM,bw=USB+3k,d=HAM 20m
+a=18068000,b=18168000,m=AM,bw=USB+3k,d=HAM 17m
+a=21000000,b=21450000,m=AM,bw=USB+3k,d=HAM 15m
+a=24890000,b=24990000,m=AM,bw=USB+3k,d=HAM 12m
+a=28000000,b=29700000,m=AM,bw=USB+3k,d=HAM 10m
+a=28200000,b=28300000,m=AM,bw=USB+3k,d=HAM 10m beacons
+a=50000000,b=54000000,m=AM,bw=USB+3k,d=HAM 6m

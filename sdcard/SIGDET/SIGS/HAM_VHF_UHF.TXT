@@ -1,0 +1,19 @@
+# Signature Detect signature class: amateur radio, 2 m and 70 cm, energy
+# only (NB rules, low confidence '?'). Format: /SIGDET/README.TXT. ALL RULES
+# valid=doc, NOT YET TESTED ON THE DEVICE; US band plan from memory.
+# A rule says "a carrier on this spot frequency", not who or what mode.
+#
+# 2 m band, 144-148 MHz (44 kHz points).
+BAND,name=2M,lo=139,hi=153,points=320,dwell=300
+# APRS packets: 1200 b/s AFSK bursts of 0.3-1 s.
+NB,label=APRS 144.390,kind=radio,f=144.390,bw=20,db=8,duty=1-60,valid=doc
+# National FM simplex calling frequency.
+NB,label=2m call 146.520,kind=radio,f=146.520,bw=20,db=8,valid=doc
+# Space station: 145.800 voice / SSTV, 145.825 packet (during passes).
+NB,label=ISS 145.8,kind=sat,f=145.813,bw=45,db=8,valid=doc
+#
+# 70 cm band, 420-450 MHz (94 kHz points).
+BAND,name=70,lo=420,hi=450,points=320,dwell=300
+NB,label=70cm call 446.000,kind=radio,f=446.000,bw=20,db=8,valid=doc
+# Amateur satellite downlinks, 435-438 MHz (during passes).
+NB,label=Ham sats 435-438,kind=sat,f=436.500,bw=2800,db=9,duty=1-90,valid=doc
