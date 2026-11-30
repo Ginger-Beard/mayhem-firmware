@@ -34,7 +34,7 @@ whole APPS folder after every firmware update. The app loads the search
 image when it opens and swaps to the tracking image (and back) by itself;
 the swap takes a fraction of a second. If a file is missing, damaged or from
 another build, the Fix and Heard tabs say so in red ("GPS_L1A.BIN:
-missing", "... other firmware version", "... damaged") and searching is
+missing", "... other firmware", "... damaged") and searching is
 off; the Passes tab still works. Copy the files and press Get fix (or
 Search) again.
 
@@ -92,7 +92,7 @@ Meteor) days to two weeks. The ISS also changes orbit with each reboost, after
 which an older set is minutes off at once. Pass times drift by seconds per
 day at first, then faster; the Doppler correction suffers in proportion (see
 "Follow"). The satellite page shows the age yellow after 7 days and red "too
-old to point by" after 14; the Passes tab says "TLE 20 d old: refresh (max
+old to point by" after 14; the Passes tab says "TLE 20d old: refresh (max
 14)". Refresh about weekly before you go out, by copying (no login):
   https://celestrak.org/NORAD/elements/gp.php?GROUP=amateur&FORMAT=TLE
   (all amateur satellites; the SATFREQ ones are kept, see above) and, for the
@@ -133,7 +133,7 @@ Passes, the sky plot and the fix need your rough position and UTC:
   standard time and the app uses it. With that setting OFF, the clock shows
   whatever you set: enter the offset in force (-4 in US summer, -5 in winter).
   The tab shows "Local" (the clock) and "UTC" (what the app computes with);
-  with Zone 0 it warns "Zone 0: clock must be UTC!". Check the UTC line
+  with Zone 0 it warns "Zone 0 needs a UTC clock". Check the UTC line
   against a phone. The fix needs UTC within about 30 s.
 
 Autonomous fix (Fix tab, method "Autonomous")
@@ -475,7 +475,7 @@ residuals no worse; else the GPS-only fix stays. The Fix tab says which:
 "Used G6+E3 HDOP 1.1 chk T" and "Galileo in fix: G6+E3 own clk" (offset
 solved) or "... GGTO", else "Galileo fix: waiting ephemeris" (or why it is
 out). The System wheel on Galileo also solves Galileo alone when 4 or more
-are in the input (Heard Galileo page: "E alone: 4 sat 16 m off" = its
+are in the input (Heard Galileo page: "E alone 4: 16 m off" = its
 distance from the GPS-only fix; with 4 satellites it cannot be checked).
 To keep Galileo out of the fix (tracking and pages still logged): set
 gal_fix=0 in /SETTINGS/rx_gps.ini (default 1).
@@ -497,8 +497,8 @@ the satellites that should be up, around their expected Doppler (faster);
 without them all 32 (slow; the list says why). A satellite is reported as
 heard only when a SECOND snapshot, taken after the first search, finds it
 again at the same Doppler with its code phase moved as that Doppler predicts
-("Confirming ..."). One-off peaks are listed grey as "G13? once, not
-confirmed" and not counted. The list shows each confirmed satellite with a
+("Confirming ..."). One-off peaks are listed grey as "G13? once,
+unconfirmed" and not counted. The list shows each confirmed satellite with a
 C/N0 bar (dB-Hz; 38 and up is good) and its Doppler in kHz; the top line
 says "Heard 3 of 6 for a fix" until there are enough.
 The second line is the measured input level ("Level x.x LSB", rms per

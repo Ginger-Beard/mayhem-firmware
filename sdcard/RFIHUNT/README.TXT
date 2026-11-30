@@ -106,8 +106,10 @@ Verify       a short sequence that guards against false emitters: two narrow
              LNA (clock lines, the ADC). Under 6 dB over the floor there is no
              verdict. Clipping during the test makes it invalid: use less gain.
 Hints        the two best classes from /RFIHUNT/HINTS.TXT for what has been
-             measured so far, each with its confirm step. A hint is not a
-             verdict: do the confirm step.
+             measured so far, each with its confirm step. A class shows only
+             once everything its line names has been measured and matches,
+             and never outside its band. A hint is not a verdict: do the
+             confirm step.
 
 The mains region (60 Hz or 50 Hz) is set on the Characterise screen and in
 Log > Setup. It decides which harmonic ladder is bright, the fold period, and
@@ -125,6 +127,9 @@ Emission     a run of points over the threshold in at least 1 sweep in 20,
 INT          marked when max - min is 10 dB or more: an intermittent source.
 Occ          occupancy in %: how often the point was over the threshold.
 Width        in kHz, or in MHz from 10 MHz up (18.2M).
+Frequency    a row keeps the point it shows while that point is inside its
+             emission; it moves only to a peak 3 dB stronger, or when the
+             emission drifts away. Two emissions that merge keep both rows.
 Grey row     an emission not found in the last sweep: its last values and how
              long ago (s, m, h). The age always shows; INT is left out when
              the line has no room for both.

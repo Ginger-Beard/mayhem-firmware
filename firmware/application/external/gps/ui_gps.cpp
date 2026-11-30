@@ -77,11 +77,13 @@ const char* tle_short(const Tle& t, char* buf, size_t n) {
     return buf;
 }
 
-/* "1h05" / "45m" / "12s" */
+/* "1h05" / "45m" / "12s", "3d" from 48 h (at most 5 characters) */
 void put_span(Fmt& f, double s) {
     if (s < 0) s = 0;
-    const uint32_t v = static_cast<uint32_t>(s);
-    if (v >= 3600)
+    const uint32_t v = s < 4e9 ? static_cast<uint32_t>(s) : 4000000000u;
+    if (v >= 172800)
+        f.u(v / 86400 > 9999 ? 9999 : v / 86400).c('d');
+    else if (v >= 3600)
         f.u(v / 3600).c('h').d2((v % 3600) / 60);
     else if (v >= 60)
         f.u(v / 60).c('m');
@@ -92,6 +94,11 @@ void put_span(Fmt& f, double s) {
 /* Degrees with 5 decimals from 1e-7 degrees (about 1 m). */
 void put_deg(Fmt& f, int32_t e7) {
     f.fixed(e7 / 100, 5);
+}
+
+/* "GPS_L1A.BIN: missing" (<= 27 characters: the long check text shortened) */
+void put_image_err(Fmt& f, gps_image::Id id, gps_image::Check c) {
+    f.s(gps_image::name(id)).s(".BIN: ").s(c == gps_image::WRONG_VERSION ? "other firmware" : gps_image::check_text(c));
 }
 
 }  // namespace
@@ -168,6 +175,44 @@ void TextLines::paint(Painter& painter) {
         const int w = n ? painter.draw_string(p, *font_, fg, bk, std::string_view{lines_[i].text, n}) : 0;
         const int row_w = short_row ? static_cast<int>(row_cols) * font_->char_width() : r.width();
         if (row_w > w) painter.fill_rectangle({p.x() + w, p.y(), row_w - w, lh}, bk);
+    }
+}
+
+void TextLines::getAccessibilityText(std::string& result) {
+    const auto r = screen_rect();
+    const int lh = font_->line_height();
+    const size_t cols = static_cast<size_t>(r.width() / font_->char_width());
+    size_t keep = 0;
+    result.clear();
+    for (size_t i = 0; i < rows_ && static_cast<int>(i + 1) * lh <= r.height(); i++) { /* the rows paint() draws */
+        if (i) result += '\n';
+        const bool hl = static_cast<int>(i) == hl_;
+        const size_t row_cols = static_cast<int>(i) == short_row_ ? short_cols_ : cols;
+        const size_t n = std::strlen(lines_[i].text);
+        if (hl) result += '>';
+        result.append(lines_[i].text, n > row_cols ? row_cols : n);
+        if (n > row_cols) result += '~';
+        if (n || hl) keep = result.size();
+    }
+    result.resize(keep);
+}
+
+void BigText::getAccessibilityText(std::string& result) {
+    const size_t cols = static_cast<size_t>(screen_rect().width() / 16); /* 8x16 at twice the size */
+    const size_t n = std::strlen(text_);
+    result.assign(text_, n > cols ? cols : n);
+    if (n > cols) result += '~'; /* cut short, as TextLines */
+}
+
+void SkyPlot::getAccessibilityText(std::string& result) {
+    result = title_ ? title_ : "";
+    if (track_ && track_->ready()) result += " arc";
+    for (size_t i = 0; i < n_; i++) {
+        const Dot& d = dots_[i];
+        result += i ? ' ' : '\n';
+        if (d.sel) result += '>';
+        result += d.label[0] ? d.label : ".";
+        if (d.filled) result += '*';
     }
 }
 
@@ -630,7 +675,7 @@ void PassesView::refresh() {
         put_hms(f, t);
         f.c(' ').d2(static_cast<uint32_t>(m)).c('-').d2(static_cast<uint32_t>(d));
         if (main_.utc_off_min_ == 0)
-            text_head_.set(2, "Zone 0: clock must be UTC!", yellow); /* the commonest mistake */
+            text_head_.set(2, "Zone 0 needs a UTC clock", yellow); /* the commonest mistake (24 columns) */
         else
             text_head_.set(2, b, white);
     }
@@ -645,10 +690,14 @@ void PassesView::refresh() {
         } else if (!main_.n_alm_ && !main_.n_eph_ && !main_.n_tle_) {
             text_head_.set(3, "No orbit files (below)", yellow);
         } else {
-            /* "Alm 31 3d Eph 0 TLE 5": counts, almanac age in days */
+            /* "Alm 31 3d Eph 0 TLE 5": counts, almanac age in days ("old" over
+             * 99 d: 24 columns at most) */
             const double age = main_.alm_age_days();
             f.s("Alm ").u(main_.n_alm_);
-            if (age >= 0) f.c(' ').u(static_cast<uint32_t>(age + 0.5)).c('d');
+            if (age >= 99.5)
+                f.s(" old");
+            else if (age >= 0)
+                f.c(' ').u(static_cast<uint32_t>(age + 0.5)).c('d');
             f.s(" Eph ").u(main_.n_eph_).s(" TLE ").u(main_.n_tle_);
             text_head_.set(3, b, age > kAlmMaxAgeDays ? yellow : white);
         }
@@ -763,7 +812,8 @@ size_t PassesView::side_other(size_t row, uint8_t sys) {
         return row;
     }
     if (k.file == 3) {
-        text_side_.set(row++, "GNSSALM.TXT: no usable line", yellow);
+        text_side_.set(row++, "Bad /GPS/GNSSALM.TXT:", yellow); /* no usable line (24 columns) */
+        text_side_.set(row++, "(see /GPS/README.TXT)", white);
         return row;
     }
     {
@@ -855,7 +905,7 @@ void PassesView::show_passes() {
         if (oldest_d > 14.0) {
             rows--;
             Fmt f{b, sizeof(b)};
-            f.s("TLE ").u(static_cast<uint32_t>(oldest_d)).s(" d old: refresh (max 14)");
+            f.s("TLE ").u(oldest_d < 999 ? static_cast<uint32_t>(oldest_d) : 999u).s("d old: refresh (max 14)");
             text_passes_.set(rows, b, yellow);
         }
         for (size_t i = 0; i < rows && off_ + i < npass(); i++) {
@@ -970,7 +1020,7 @@ void HeardView::show_tracking() {
         /* M4 load of the loops: cycles per 1 ms buffer / 2000 = percent */
         Fmt f{b, sizeof(b)};
         const uint32_t pct = main_.trk_sh_->cycles_avg / 2000u, mx = main_.trk_sh_->cycles_max / 2000u;
-        f.s("M4 ").u(pct).s("% max ").u(mx).s("% missed ").u(main_.trk_sh_->missed);
+        f.s("M4 ").u(pct).s("% max ").u(mx).s("% missed ").u(main_.trk_sh_->missed < 999999u ? main_.trk_sh_->missed : 999999u);
         text_status_.set(1, b, mx > 95 ? Color::red() : grey);
     }
     text_status_.end();
@@ -978,7 +1028,7 @@ void HeardView::show_tracking() {
     sky_.clear();
     for (auto& r : list_prn_) r = 0;
     text_list_.set_highlight(-1);
-    text_list_.set(0, "PRN C/N0 lock bit TOW eph", grey);
+    text_list_.set(0, "PRN dB  lck bit TOW eph", grey); /* 23 columns, over the C/N0 and the L B T E flags */
     size_t row = 1;
     for (int i = 0; i < gps_trk::kMaxCh && row < kListRows; i++) {
         const gps_trk::ChInfo& c = a.ch[i];
@@ -1127,7 +1177,7 @@ void HeardView::show_other() {
                 main_.gal_fix_text(gl, sizeof(gl), true);
                 text_list_.set(kListRows - 2, gl, main_.fix_gal_ ? Color::green() : grey);
             } else
-                text_list_.set(kListRows - 2, gal ? "heard only: not in the fix" : "E1 box: aided search", grey);
+                text_list_.set(kListRows - 2, gal ? "heard only, not in fix" : "E1 box: aided search", grey);
         }
         if (sys == SYS_BDS) text_list_.set(kListRows - 2, "B1C: C19-C58 only", grey);
         if (sys == SYS_GLO) text_list_.set(kListRows - 2, "1602 MHz: not with GPS", grey);
@@ -1165,7 +1215,7 @@ void HeardView::show_gps() {
         Fmt f{b, sizeof(b)};
         Color c = white;
         if (main_.image_err_ != gps_image::OK) {
-            f.s(gps_image::name(main_.image_err_id_)).s(".BIN: ").s(gps_image::check_text(main_.image_err_));
+            put_image_err(f, main_.image_err_id_, main_.image_err_);
             c = red;
         } else if (!main_.mem_) {
             f.s("Baseband starting...");
@@ -1221,7 +1271,12 @@ void HeardView::show_gps() {
         } else {
             f.s(" ok");
         }
-        if (st.unit_cycles) f.s(" ").fixed(static_cast<int32_t>(st.unit_cycles / 20000u), 1).s("ms"); /* M4 time of one work unit (was shown 10x too small) */
+        if (st.unit_cycles) { /* M4 time of one work unit, when it fits in the 30 columns */
+            char ms[12];
+            Fmt m{ms, sizeof(ms)};
+            m.c(' ').fixed(static_cast<int32_t>(st.unit_cycles / 20000u), 1).s("ms");
+            if (f.len() + m.len() <= TextLines::kCols) f.s(ms);
+        }
         text_status_.set(1, b, c);
     }
     text_status_.end();
@@ -1283,8 +1338,7 @@ void HeardView::show_gps() {
         const auto& r = main_.results_[order[k]];
         Fmt f{b, sizeof(b)};
         f.c('G').d2(r.prn);
-        if (!main_.req_confirm_) f.c('?'); /* detected once (Autonomous): the tracking list says if verified */
-        f.c(' ');
+        f.c(main_.req_confirm_ ? ' ' : '?'); /* detected once (Autonomous): the tracking list says if verified (23 columns) */
         int bars = static_cast<int>((r.cn0 - 32.0f) / 1.5f);
         if (bars < 1) bars = 1;
         if (bars > 10) bars = 10;
@@ -1304,7 +1358,7 @@ void HeardView::show_gps() {
         const auto& r = main_.results_[p];
         if (!r.once) continue;
         Fmt f{b, sizeof(b)};
-        f.c('G').d2(r.prn).s("? once, not confirmed");
+        f.c('G').d2(r.prn).s("? once, unconfirmed");
         list_prn_[row] = static_cast<uint8_t>(p + 1);
         if (main_.sel_kind_ == GpsView::SEL_GPS && main_.sel_idx_ == p) text_list_.set_highlight(static_cast<int>(row));
         text_list_.set(row++, b, Color::grey());
@@ -1325,7 +1379,7 @@ void HeardView::show_gps() {
             text_list_.set(last + 2, "cable, active antenna?", white);
         } else {
             Fmt g{b, sizeof(b)};
-            g.s("raise gain: LNA ").u(static_cast<uint32_t>(receiver_model.lna())).s(" VGA ").u(static_cast<uint32_t>(receiver_model.vga()));
+            g.s("raise LNA ").u(static_cast<uint32_t>(receiver_model.lna())).s(" / VGA ").u(static_cast<uint32_t>(receiver_model.vga()));
             text_list_.set(last + 1, b, white);
             text_list_.set(last + 2, "(start at 40 / 46)", white);
         }
@@ -1361,10 +1415,10 @@ void HeardView::show_gps() {
         }
         if (row < last) {
             Fmt f{b, sizeof(b)};
-            if (main_.gal_on_)
-                f.s("Up: E").u(e).s(" (").u(main_.gal_heard()).s(" heard) C").u(c).s(" S").u(sb);
+            if (main_.gal_on_) /* <= 22 columns (e + c + sb <= 32) */
+                f.c('E').u(e).s(" (").u(main_.gal_heard()).s(" heard) C").u(c).s(" S").u(sb);
             else
-                f.s("Up: E").u(e).s(" C").u(c).s(" S").u(sb).s(" not decoded");
+                f.s("Up: E").u(e).s(" C").u(c).s(" S").u(sb).s(" (pred)");
             text_list_.set(row, b, Color::light_grey());
         }
     }
@@ -1497,12 +1551,14 @@ void FixView::focus() {
 }
 
 namespace {
-/* "640 m" / "5.4 km" */
+/* "640 m" / "5.4 km" / ">99 km" (at most 7 characters) */
 void put_dist(Fmt& f, uint32_t m) {
     if (m < 1000)
         f.u(m).s(" m");
-    else
+    else if (m < 99950)
         f.fixed(static_cast<int32_t>((m + 50) / 100), 1).s(" km");
+    else
+        f.s(">99 km");
 }
 }  // namespace
 
@@ -1514,7 +1570,7 @@ void FixView::show_blocker(size_t row) {
     switch (main_.fix_blocker()) {
         case GpsView::BLOCK_IMAGE: {
             Fmt f{b, sizeof(b)};
-            f.s(gps_image::name(main_.image_err_id_)).s(".BIN: ").s(gps_image::check_text(main_.image_err_));
+            put_image_err(f, main_.image_err_id_, main_.image_err_);
             text_.set(row, b, Color::red());
             text_.set(row + 1, "Copy the APPS folder of this", white);
             text_.set(row + 2, "firmware's package to the SD", white);
@@ -1673,7 +1729,7 @@ void FixView::show_auto() {
         text_.set(2, b, c);
         Fmt e{b, sizeof(b)};
         if (coarse) {
-            e.s("COARSE (almanac), est. +/-");
+            e.s("COARSE (almanac) +/-"); /* 30 columns with the longest distance */
             put_dist(e, main_.fix_est_m_);
         } else {
             e.s("Err est. ~").u(main_.fix_est_m_).s(" m Alt ").d(static_cast<int32_t>(std::lround(h))).s(" m");
@@ -1708,10 +1764,16 @@ void FixView::show_auto() {
         const int32_t sod = static_cast<int32_t>(((t % 86400) + 86400) % 86400);
         Fmt f{b, sizeof(b)};
         f.s("GPS ").d2(sod / 3600).c(':').d2(sod / 60 % 60).c(':').d2(sod % 60).s(" UTC clock ");
-        const int32_t off = static_cast<int32_t>(std::lround(-main_.gps_off_s_ * 10.0)); /* RTC - GPS, 0.1 s */
-        if (off >= 0) f.c('+');
-        f.fixed(off, 1).c('s');
-        text_.set(6, b, (off > 20 || off < -20) ? yellow : grey);
+        /* RTC - GPS in at most 7 characters: "+0.4s", "-3600s", "+412d" */
+        const double off = -main_.gps_off_s_, ao = std::fabs(off);
+        f.c(off <= -0.05 ? '-' : '+');
+        if (ao < 999.95)
+            f.fixed(static_cast<int32_t>(std::lround(ao * 10.0)), 1).c('s');
+        else if (ao < 99999.5)
+            f.u(static_cast<uint32_t>(std::lround(ao))).c('s');
+        else
+            f.u(ao < 9999.0 * 86400.0 ? static_cast<uint32_t>(ao / 86400.0) : 9999u).c('d');
+        text_.set(6, b, ao >= 2.05 ? yellow : grey);
     }
     if (main_.mem_ && main_.mem_->pvt_fix.ok && main_.mem_->pvt_fix.vel_ok) {
         const PvtSolution& p = main_.mem_->pvt_fix;
@@ -1719,12 +1781,12 @@ void FixView::show_auto() {
         const int32_t ppb = static_cast<int32_t>(std::lround(p.drift_mps / kC * 1e9));
         f.s("TCXO ");
         if (ppb >= 0) f.c('+');
-        f.fixed(ppb / 10, 2).s(" ppm, speed ").fixed(static_cast<int32_t>(norm(p.vel) * 10), 1).s(" m/s");
+        f.fixed(ppb / 10, 2).s(" ppm speed ").fixed(static_cast<int32_t>(norm(p.vel) * 10), 1).s(" m/s");
         text_.set(7, b, grey);
     }
     if (main_.cache_written_) {
         Fmt f{b, sizeof(b)};
-        f.s("Saved ").u(main_.cache_written_).s(" eph to /GPS/EPH_AIR");
+        f.s("Saved ").u(main_.cache_written_).s(" eph to EPH_AIR.TXT");
         text_.set(8, b, grey);
     }
     if (main_.fix_ok_ && main_.fix_mode_ == GpsView::FIX_PRECISE && main_.tracking_ && main_.gal_on_) {
@@ -2025,7 +2087,7 @@ void SatView::refresh() {
         char p[TextLines::kCols + 1];
         put_point(p, sizeof(p), az30, el30);
         Fmt f{b, sizeof(b)};
-        f.s("in 30 s: ").s(p);
+        f.s("in 30s: ").s(p); /* 30 columns with "NNW 337, below horizon" */
         text_now_.set(0, b, white);
     }
     const PassTrack& tr = m->track;
@@ -2152,7 +2214,7 @@ void SatView::refresh() {
     }
     if (!can_follow && r + 4 <= kInfoRows) {
         text_info_.set(r++, "", grey);
-        text_info_.set(r++, "Point the antenna to the", grey);
+        text_info_.set(r++, "Aim the antenna at the", grey); /* 23 columns */
         text_info_.set(r++, "compass bearing, tilted", grey);
         text_info_.set(r, "up by the elevation.", grey);
     }

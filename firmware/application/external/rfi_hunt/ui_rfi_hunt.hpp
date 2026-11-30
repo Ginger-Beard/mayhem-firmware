@@ -301,6 +301,7 @@ class RfiHuntView : public View {
     SignatureDetectStatsMessage stats_{};
     Radio radio_{Radio::Meter};
     Screen* screen_{nullptr};
+    rf::Frequency pending_freq_{0}; /* the shell's setfreq while a screen is open: applied on return */
     int32_t comp_ref_db_{0};
     GainLadder ladder_{};
     bool ladder_paused_{false};
@@ -426,12 +427,18 @@ class RfiHuntView : public View {
     MessageHandlerRegistration message_handler_frame_sync{
         Message::ID::DisplayFrameSync,
         [this](const Message* const) { this->on_frame_sync(); }};
-    /* The shell's setfreq sets the target, as in the stock receivers. */
+    /* The shell's setfreq sets the target, as in the stock receivers; while
+     * a screen owns the radio (a Survey sweep, Characterise) it is kept and
+     * applied when the Hunt view is back. */
     MessageHandlerRegistration message_handler_freqchg{
         Message::ID::FreqChangeCommand,
         [this](const Message* const p) {
             const auto f = static_cast<const FreqChangeCommandMessage*>(p)->freq;
-            if (f > 0 && f <= 7250000000LL) this->field_freq_.set_value(static_cast<rf::Frequency>(f));
+            if (f <= 0 || f > 7250000000LL) return;
+            if (this->screen_)
+                this->pending_freq_ = static_cast<rf::Frequency>(f);
+            else
+                this->field_freq_.set_value(static_cast<rf::Frequency>(f));
         }};
     MessageHandlerRegistration message_handler_gps{
         Message::ID::GPSPosData,

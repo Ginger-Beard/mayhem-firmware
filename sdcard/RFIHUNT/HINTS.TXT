@@ -5,6 +5,12 @@
 # confirms or rules it out. The screen shows the two best matches. A hint is
 # a hint, not a verdict: always do the confirm step.
 #
+# Everything a line names (band, hum, peaks, period, comb) is evidence the
+# class needs: a class is offered only once each of them has been measured
+# and matches, and never at a frequency outside its band. width= and duty=
+# only add or take a point. The app does not measure comb spacing yet, so
+# lines with comb= are not offered for now.
+#
 # All numbers are from documents (valid=doc). None of them has been checked
 # against recordings yet, and the thresholds are untuned. Expect misses and
 # false matches, and send the app's log rather than trust a single hint.

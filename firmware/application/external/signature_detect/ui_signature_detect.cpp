@@ -176,6 +176,34 @@ size_t DetectionList::visible_rows() const {
     return n < kMaxRows ? n : kMaxRows;
 }
 
+uint32_t DetectionList::row_text(size_t k, char* buf, size_t cap) {
+    buf[0] = 0;
+    const Entity* e = tracker_.find_key(rows_.key(rows_.top() + k));
+    if (!e) return 4;
+    format_row(*e, columns_, screen_rect().width() / UI_POS_DEFAULT_WIDTH, buf, cap);
+    return (e->id == rows_.selected() && has_focus() ? 1 : 0) | (e->stale ? 2 : 0) | (tracker_.gone(*e) ? 8 : 0);
+}
+
+/* The rows as last synced by paint (no sync here: what the screen shows). */
+void DetectionList::getAccessibilityText(std::string& result) {
+    result.clear();
+    char b[Line::kCols + 1];
+    const size_t n = visible_rows();
+    for (size_t k = 0; k < n; k++) {
+        const uint32_t state = row_text(k, b, sizeof(b));
+        if (state & 4) continue;
+        size_t len = strlen(b);
+        while (len && b[len - 1] == ' ') len--;
+        if (!result.empty()) result += '\n';
+        if (state & 1) result += '>';
+        if (state & 2) result += 'g';
+        if (state & 8) result += 'd';
+        if (!(state & 11)) result += '-';
+        result += ' ';
+        result.append(b, len);
+    }
+}
+
 /* The rows as the Tracker lists them now (no new ones while the user is at
  * the list); the Tracker keeps the cursor's ghost. */
 void DetectionList::sync() {
@@ -214,20 +242,13 @@ void DetectionList::paint(Painter& painter) {
     }
 
     const size_t n = visible_rows();
-    const size_t width = r.width() / UI_POS_DEFAULT_WIDTH;
     for (size_t k = 0; k < n; k++) {
         const Point at{r.left(), static_cast<Coord>(r.top() + kHeaderH + k * lh)};
-        const Entity* e = tracker_.find_key(rows_.key(rows_.top() + k));
-        line[0] = 0;
-        uint32_t state = 4; /* empty row */
-        if (e) {
-            format_row(*e, columns_, width, line, sizeof(line));
-            state = (e->id == rows_.selected() && has_focus() ? 1 : 0) | (e->stale ? 2 : 0);
-        }
+        const uint32_t state = row_text(k, line, sizeof(line)) & 7; /* not bit 3: a ghost looks as when it went grey */
         const uint16_t h = row_hash16(line, state);
         if (!full && drawn_[k] == h) continue;
         drawn_[k] = h;
-        if (!e) {
+        if (state & 4) {
             painter.fill_rectangle({at.x(), at.y(), r.width(), lh}, s.background);
             continue;
         }
@@ -408,6 +429,20 @@ class SigdetMapView : public GeoMapView {
     /* Map views that exist (main map or the Setup position picker). */
     static uint8_t alive() { return alive_; }
 
+    /* Prompt mode (the position picker): the stock OK button sits on the
+     * GeoPos strip's top row; it goes to a bottom button row instead (right
+     * half, two lines, as the app's other views) and the map ends above it.
+     * Found by their stock rects: the members are GeoMapView's own. */
+    void prompt_layout() {
+        for (Widget* w : children()) {
+            const Rect r = w->parent_rect();
+            if (r.top() == GEOMAP_BANNER_HEIGHT)
+                w->set_parent_rect({0, GEOMAP_BANNER_HEIGHT, screen_width, static_cast<Dim>(UI_POS_Y_BOTTOM(3) - GEOMAP_BANNER_HEIGHT)});
+            else if (r.top() == 0 && r.height() == UI_POS_HEIGHT(1))
+                w->set_parent_rect({UI_POS_X_TABLE(2, 1), UI_POS_Y_BOTTOM(3), UI_POS_WIDTH_PERCENT(50), UI_POS_HEIGHT(2)});
+        }
+    }
+
    private:
     static inline void* slot_{nullptr};
     static inline size_t slot_size_{0};
@@ -433,6 +468,16 @@ void TextLines::paint(Painter& painter) {
         const Point p{r.left(), static_cast<Coord>(r.top() + i * UI_POS_DEFAULT_HEIGHT)};
         const int w = n ? painter.draw_string(p, s.font, l.color, s.background, std::string_view{l.text, n}) : 0;
         painter.fill_rectangle({p.x() + w, p.y(), r.width() - w, UI_POS_DEFAULT_HEIGHT}, s.background);
+    }
+}
+
+void TextLines::getAccessibilityText(std::string& result) {
+    const size_t cols = screen_rect().width() / UI_POS_DEFAULT_WIDTH;
+    result.clear();
+    for (size_t i = 0; i < rows_; i++) {
+        if (i) result += '\n';
+        const size_t n = strlen(lines_[i].text);
+        result.append(lines_[i].text, n > cols ? cols : n);
     }
 }
 
@@ -3907,6 +3952,28 @@ void TrackLevel::paint(Painter& painter) {
         if (v != TrackStats::kNone) painter.fill_rectangle({r.left() + scale_x(v, w - 2), by + bh - 5, 2, 5}, Color::yellow());
 }
 
+void TrackLevel::getAccessibilityText(std::string& result) {
+    char b[48];
+    Fmt f{b, sizeof(b)};
+    const int16_t lv = stats_.level();
+    f.s("level ");
+    if (lv == TrackStats::kNone)
+        f.c('-');
+    else
+        f.d((lv - (lv < 0 ? 50 : -50)) / 100); /* rounded, as the digits */
+    const char* const tags[3] = {" peak ", " min ", " max "};
+    const int16_t vals[3] = {stats_.peak_hold(), stats_.min(), stats_.max()};
+    for (size_t i = 0; i < 3; i++) {
+        f.s(tags[i]);
+        if (vals[i] == TrackStats::kNone)
+            f.c('-');
+        else
+            f.d(vals[i] / 100);
+    }
+    if (clip) f.s(" CLIP");
+    result.assign(b, f.len());
+}
+
 void TrackHistory::paint(Painter& painter) {
     const auto r = screen_rect();
     const auto& st = style();
@@ -4597,31 +4664,42 @@ uint32_t SigdetCaptureView::duration_ms() const {
     return static_cast<uint32_t>(option_dur_.selected_index_value()) * 1000u;
 }
 
-/* Bytes a second, size of one capture at the chosen duration, free space. */
+/* Line 1: bytes a second, format, size of one capture at the chosen duration
+ * (a minute's when manual); red above kCapWarnBytes. Line 2: free space, red
+ * with "SD FULL?" when one capture (+10 %) would not fit. At most 22
+ * characters each up to 99.9 MB/s: "11000kB/s C8 660MB/min", "40.0MB/s C8
+ * 2400MB/min", "SD FULL? 9999MB free". */
 void SigdetCaptureView::show_size() {
     if (record_view_.is_active()) return;
     const uint32_t bps = cap_bytes_per_s(rate_);
     const uint32_t d = duration_ms() / 1000;
     const uint64_t need = static_cast<uint64_t>(bps) * (d ? d : 60);
     const auto sp = std::filesystem::space(u"");
-    char b[32];
-    Fmt f{b, sizeof(b)};
-    f.d(static_cast<int32_t>(bps / 1000)).s("kB/s ").s(cap_is_c8(rate_) ? "C8 " : "C16 ");
-    f.d(static_cast<int32_t>(need / 1000000)).s(d ? "MB " : "MB/min ");
-    const bool low = sp.free < need + need / 10;
-    if (low)
-        f.s("SD FULL?");
+    Fmt f{status_[0].text, sizeof(status_[0].text)};
+    if (bps < 10000000)
+        f.d(static_cast<int32_t>(bps / 1000)).s("kB/s ");
     else
-        f.d(static_cast<int32_t>(sp.free / 1000000000ull)).s("GB free");
-    text_status_.set_style(low || need > kCapWarnBytes ? Theme::getInstance()->fg_red : Theme::getInstance()->fg_light);
-    text_status_.set(std::string{b, f.len()});
+        f.d1(static_cast<int32_t>(bps / 100000)).s("MB/s ");
+    f.s(cap_is_c8(rate_) ? "C8 " : "C16 ").d(static_cast<int32_t>(need / 1000000)).s(d ? "MB" : "MB/min");
+    const bool low = sp.free < need + need / 10;
+    Fmt g{status_[1].text, sizeof(status_[1].text)};
+    if (low) g.s("SD FULL? ");
+    if (sp.free < 10000000000ull)
+        g.d(static_cast<int32_t>(sp.free / 1000000)).s("MB free");
+    else
+        g.d(static_cast<int32_t>(sp.free / 1000000000ull)).s("GB free");
+    status_[0].color = (need > kCapWarnBytes ? Theme::getInstance()->fg_red : Theme::getInstance()->fg_light)->foreground;
+    status_[1].color = (low ? Theme::getInstance()->fg_red : Theme::getInstance()->fg_light)->foreground;
+    text_status_.set_dirty();
 }
 
-/* The step on the status line (stays until the next one): after a halt the
+/* The step on the status lines (stays until the next one): after a halt the
  * last screen frame / accessibility read shows where it was. */
-void SigdetCaptureView::stage(const char* text, const Style* style) {
-    text_status_.set_style(style);
-    text_status_.set(text);
+void SigdetCaptureView::stage(const char* text, const Style* style, const char* more) {
+    Fmt{status_[0].text, sizeof(status_[0].text)}.s(text);
+    Fmt{status_[1].text, sizeof(status_[1].text)}.s(more);
+    status_[0].color = status_[1].color = style->foreground;
+    text_status_.set_dirty();
 }
 
 /* Dropped share of the recording from the capture thread's byte counters:
@@ -4641,7 +4719,7 @@ bool SigdetCaptureView::before_start() {
         step_ = STEP_PREP;
         stage("rec: preparing", Theme::getInstance()->fg_yellow);
     } else if (step_ != STEP_PREP) {
-        stage("busy: saving, try again", Theme::getInstance()->fg_orange);
+        stage("busy: saving", Theme::getInstance()->fg_orange, "try again");
     }
     return false;
 }
@@ -4666,9 +4744,9 @@ void SigdetCaptureView::poll() {
         }
         const uint32_t el = chTimeNow() * 1000u / CH_FREQUENCY - t0_ms_;
         const uint32_t pct = drop_pct();
-        Fmt s{buf_, 48};
-        s.s(duration_ms() ? "REC auto " : "REC ").d(static_cast<int32_t>(el / 1000)).s("s drop ").d(static_cast<int32_t>(pct)).c('%');
-        stage(buf_, pct > 1 ? Theme::getInstance()->fg_red : Theme::getInstance()->fg_yellow);
+        Fmt{buf_, 24}.s(duration_ms() ? "REC auto " : "REC ").d(static_cast<int32_t>(el / 1000)).c('s');
+        Fmt{buf_ + 24, 24}.s("drop ").d(static_cast<int32_t>(pct)).c('%');
+        stage(buf_, pct > 1 ? Theme::getInstance()->fg_red : Theme::getInstance()->fg_yellow, buf_ + 24);
         if (duration_ms() && el >= duration_ms()) {
             wall_ms_ = el;
             record_view_.stop();
@@ -4805,10 +4883,21 @@ void SigdetCaptureView::finish_step() {
         log_row("CAP_STOP", sc_.duration_ms, bytes_);
         step_ = STEP_IDLE;
         /* red: not saved, or samples dropped (> 1 %: no use for timing) */
-        Fmt s{buf_, 48};
-        s.s(moved_ && sig_ok_ ? "saved " : "SAVE FAILED ").s(base_).c(' ').d1(static_cast<int32_t>(sc_.duration_ms / 100)).s("s ").d(static_cast<int32_t>(bytes_ / 1000000)).s("MB");
-        s.s(" drop ").d(static_cast<int32_t>(dropped_pct_)).s("% stk").d(static_cast<int32_t>(get_free_stack_space()));
-        stage(buf_, moved_ && sig_ok_ && dropped_pct_ <= 1 ? Theme::getInstance()->fg_green : Theme::getInstance()->fg_red);
+        /* "saved P01_OFF stk300" / "10.0s 24MB drop 0%": the free stack on the
+         * first line with room for it in 22 columns (else left out) */
+        Fmt a{buf_, 24};
+        a.s(moved_ && sig_ok_ ? "saved " : "SAVE FAILED ").s(base_);
+        Fmt s{buf_ + 24, 48};
+        s.d1(static_cast<int32_t>(sc_.duration_ms / 100)).s("s ").d(static_cast<int32_t>(bytes_ / 1000000)).s("MB");
+        s.s(" drop ").d(static_cast<int32_t>(dropped_pct_)).c('%');
+        char* const stk = buf_ + 72;
+        Fmt k{stk, 16};
+        k.s(" stk").d(static_cast<int32_t>(get_free_stack_space()));
+        if (a.len() + k.len() <= 22)
+            a.s(stk);
+        else if (s.len() + k.len() <= 22)
+            s.s(stk);
+        stage(buf_, moved_ && sig_ok_ && dropped_pct_ <= 1 ? Theme::getInstance()->fg_green : Theme::getInstance()->fg_red, buf_ + 24);
     }
 }
 
@@ -4842,8 +4931,8 @@ void SigdetCaptureView::recover() {
         }
     }
     if (n) {
-        Fmt{buf_, 40}.s("recovered CAPTMP -> RECOVERED_").d(n);
-        stage(buf_, Theme::getInstance()->fg_orange);
+        Fmt{buf_, 24}.s("RECOVERED_").d(n);
+        stage("recovered CAPTMP as", Theme::getInstance()->fg_orange, buf_);
     }
 }
 
@@ -4893,7 +4982,7 @@ SettingsView::SettingsView(NavigationView& nav, SignatureDetectView& main)
         int32_t lat = 0, lon = 0;
         main_.own_position(lat, lon);
         main_.pause_rf(true); /* as for the map; on_show() resumes */
-        nav.push<SigdetMapView>(
+        auto* map = nav.push<SigdetMapView>(
             0, GeoPos::alt_unit::METERS, GeoPos::spd_unit::HIDDEN, deg(lat), deg(lon),
             [this](int32_t, float lat, float lon, int32_t) {
                 main_.opt_.man_lat = to_e7(lat);
@@ -4902,6 +4991,7 @@ SettingsView::SettingsView(NavigationView& nav, SignatureDetectView& main)
                 text_msg_.set("");
                 show_position();
             });
+        if (map) map->prompt_layout();
     };
     button_clear_.on_select = [this](Button&) {
         main_.opt_.man_lat = main_.opt_.man_lon = 0;

@@ -113,6 +113,11 @@ class TextLines : public Widget {
     /* a tap on a row (rows are line_height apart) */
     std::function<void(size_t)> on_row{};
     bool on_touch(const TouchEvent event) override;
+    /* the shell's ui_tree / accessibility text: the rows as painted (cut to
+     * the row's width) joined by '\n', the highlighted row prefixed '>', a
+     * row cut short suffixed '~', trailing blank rows left out */
+    void getAccessibilityText(std::string& result) override;
+    void getWidgetName(std::string& result) override { result = "Lines"; }
 
    private:
     Line* lines_;
@@ -131,6 +136,8 @@ class BigText : public Widget {
         : Widget{r} {}
     void set(const char* text, Color color);
     void paint(Painter& painter) override;
+    void getAccessibilityText(std::string& result) override; /* the text as painted ('~' after it when cut short) */
+    void getWidgetName(std::string& result) override { result = "Big"; }
 
    private:
     char text_[16]{};
@@ -176,6 +183,11 @@ class SkyPlot : public Widget {
         }
     }
     void paint(Painter& painter) override;
+    /* "<title>[ arc]", then '\n' and the dot labels in order, ' ' apart: '>'
+     * before the selected (ringed) one, '*' after a filled one, '.' for a dot
+     * without a label */
+    void getAccessibilityText(std::string& result) override;
+    void getWidgetName(std::string& result) override { result = "Sky"; }
 
    private:
     Dot dots_[kMax]{};
@@ -511,6 +523,9 @@ class FollowView : public View {
         MeterBar(Rect r, const Meter& m, const int32_t& sq)
             : Widget{r}, m_{m}, sq_{sq} {}
         void paint(Painter& painter) override;
+        /* "level -85 peak -80 min -100 max -70 sq -90" (sq when on; "no level" before one) */
+        void getAccessibilityText(std::string& result) override;
+        void getWidgetName(std::string& result) override { result = "Meter"; }
 
        private:
         const Meter& m_;
@@ -521,6 +536,9 @@ class FollowView : public View {
         HistStrip(Rect r, const Meter& m, const int32_t& sq)
             : Widget{r}, m_{m}, sq_{sq} {}
         void paint(Painter& painter) override;
+        /* "cols 37 last -85": columns drawn (0.2 s each, up to Meter::kHist), the newest's level */
+        void getAccessibilityText(std::string& result) override;
+        void getWidgetName(std::string& result) override { result = "Hist"; }
 
        private:
         const Meter& m_;

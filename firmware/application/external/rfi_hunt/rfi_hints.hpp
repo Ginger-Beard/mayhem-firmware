@@ -241,61 +241,39 @@ inline uint8_t hum_kind(const sigdet::HumLevels& l, uint8_t region) {
     return even - odd >= 6 ? HUM_GATE : HUM_LINE;
 }
 
-/* Score of a class against what was measured: +2 per matching measured
- * feature, -1000 on a contradiction (the class is out), 0 for features not
- * measured or not in the class. */
+/* Score of a class against what was measured. Every feature a class names
+ * is evidence it requires: band (the target inside it), hum, fold peaks,
+ * burst period and comb spacing. One that was measured and does not match
+ * puts the class out (-1000); one not measured yet holds it back (0), so a
+ * class is offered (> 0) only on its own evidence: never out of its band,
+ * never on another feature alone. Width and duty, measured with the period,
+ * add or take a point. Matches score hum 3 (any 2), peaks 2, period 2,
+ * comb 2, band 1. */
 inline int32_t hint_score(const HintClass& h, const Observed& o) {
     int32_t s = 0;
+    bool wait = false; /* a required feature not measured yet */
     auto in = [](uint32_t v, uint32_t lo, uint32_t hi) { return v >= lo && v <= hi; };
-    if (h.hum && h.hum != HUM_ANY && o.hum_known) {
-        if (h.hum == o.hum)
-            s += 3;
+    /* one required feature: known? matches? */
+    auto need = [&s, &wait](bool known, bool match, int32_t pts) {
+        if (!known)
+            wait = true;
+        else if (match)
+            s += pts;
         else
-            return -1000;
-    } else if (h.hum == HUM_ANY && o.hum_known) {
-        if (o.hum == HUM_NONE) return -1000;
-        s += 2;
-    }
-    if (h.has_peaks && o.fold_known) {
-        if (in(o.peaks, h.peaks_lo, h.peaks_hi))
-            s += 2;
-        else
-            return -1000;
-    }
+            s = -1000;
+    };
+    if (h.band_hi) need(o.f_khz != 0, in(o.f_khz, h.band_lo, h.band_hi), 1);
+    if (s >= 0 && h.hum) need(o.hum_known, h.hum == HUM_ANY ? o.hum != HUM_NONE : o.hum == h.hum, h.hum == HUM_ANY ? 2 : 3);
+    if (s >= 0 && h.has_peaks) need(o.fold_known, in(o.peaks, h.peaks_lo, h.peaks_hi), 2);
+    if (s >= 0 && h.period_hi) need(o.pulse_known, in(o.period_us / 100, h.period_lo, h.period_hi), 2);
+    if (s >= 0 && h.comb_hi) need(o.comb_known, in(o.comb_hz / 1000, h.comb_lo, h.comb_hi), 2);
+    if (s < 0) return -1000;
+    if (wait || !s) return 0;
     if (o.pulse_known) {
-        if (h.period_hi) {
-            if (in(o.period_us / 100, h.period_lo, h.period_hi))
-                s += 2;
-            else
-                return -1000;
-        }
-        if (h.width_hi) {
-            if (in(o.width_us / 100, h.width_lo, h.width_hi))
-                s += 1;
-            else
-                s -= 1;
-        }
-        if (h.duty_hi && o.period_us) {
-            const uint32_t duty = o.width_us * 100 / o.period_us;
-            if (in(duty, h.duty_lo, h.duty_hi))
-                s += 1;
-            else
-                s -= 1;
-        }
+        if (h.width_hi) s += in(o.width_us / 100, h.width_lo, h.width_hi) ? 1 : -1;
+        if (h.duty_hi && o.period_us) s += in(o.width_us * 100 / o.period_us, h.duty_lo, h.duty_hi) ? 1 : -1;
     }
-    if (h.band_hi && o.f_khz) {
-        if (in(o.f_khz, h.band_lo, h.band_hi))
-            s += 1;
-        else
-            s -= 2;
-    }
-    if (h.comb_hi && o.comb_known) {
-        if (in(o.comb_hz / 1000, h.comb_lo, h.comb_hi))
-            s += 2;
-        else
-            s -= 2;
-    }
-    return s;
+    return s > 0 ? s : 1;
 }
 
 /* Word wrap `text` into `nlines` rows of `cols` characters (row i at

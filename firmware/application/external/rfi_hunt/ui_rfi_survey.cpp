@@ -23,12 +23,12 @@
  * points, peak detector), live / max-hold / min-hold, the noise floor (FCME or
  * the ITU 80 % method, rfi_floor.hpp) and the emissions over it. An emission
  * is a run of points over the threshold in at least 1 sweep in 20 (and twice;
- * judged on
- * max-hold), listed with its swing (max - min: intermittent at >= 10 dB) and
- * occupancy: the strongest 8 take rows, in frequency order, which keep their
- * place (rfi_emis.hpp; one no longer found turns grey with its last values
- * and age; none comes in while the wheel or a touch was on the list in the
- * last 5 s). Select one (wheel, then the button or a tap) to make it the
+ * judged on max-hold), listed with its swing (max - min: intermittent at
+ * >= 10 dB) and occupancy: the strongest 8 take rows, in frequency order,
+ * which keep their place and their frequency (rfi_emis.hpp: matched by
+ * extent, each row a held peak that gives way only to one 3 dB stronger; one
+ * no longer found turns grey with its last values and age; none comes in
+ * while the wheel or a touch was on the list in the last 5 s). Select one (wheel, then the button or a tap) to make it the
  * target; the Hunt view takes over. */
 
 #include "ui_rfi_hunt.hpp"
@@ -330,8 +330,8 @@ void SurveyView::on_sweep(const int16_t* pts, uint16_t n) {
     int16_t* judged = reinterpret_cast<int16_t*>(t.work);    /* the floor is done with work */
     for (size_t i = 0; i < t.points; i++) judged[i] = t.hits[i] >= need ? t.maxh[i] : static_cast<int16_t>(-32000);
     s->nemis = static_cast<uint8_t>(find_emissions(judged, t.floor, t.thresh, t.points, t.maxh, t.minh, t.hits, t.sweeps, s->emis, kEmisFound));
-    /* the list: rows keep their place, the cursor its emission */
-    s->erows.update(s->emis, s->nemis, kEmissionsMax, main_.now_ms());
+    /* the list: rows keep their place and their point, the cursor its emission */
+    s->erows.update(s->emis, s->nemis, kEmissionsMax, main_.now_ms(), judged, t.floor);
     selection_changed();
     list_.set_dirty();
     Fmt f{lines_[0].text, sizeof(lines_[0].text)};

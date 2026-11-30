@@ -75,7 +75,8 @@ struct Line {
 };
 
 /* Fixed lines of text painted straight from char buffers (no std::string per
- * line); cut at the widget's width. */
+ * line); cut at the widget's width. ui_tree: type "Lines", every row as
+ * painted (cut), rows joined by '\n'. */
 class TextLines : public Widget {
    public:
     TextLines(Rect parent_rect, Line* lines, size_t rows)
@@ -84,6 +85,8 @@ class TextLines : public Widget {
     TextLines& operator=(const TextLines&) = delete;
 
     void paint(Painter& painter) override;
+    void getAccessibilityText(std::string& result) override;
+    void getWidgetName(std::string& result) override { result = "Lines"; }
 
    private:
     Line* lines_;
@@ -96,7 +99,11 @@ class TextLines : public Widget {
  * cursor is an entity key; no rows come in while the wheel or a touch was on
  * the list within RowOrder::kBusyMs). set_dirty() draws only the rows whose
  * text or state changed; a parent's paint, invalidate() or a new parent draw
- * everything. */
+ * everything. ui_tree: type "DetList", one line per listed row (top to
+ * bottom, '\n' between): flags, a space, the row as painted without its
+ * trailing spaces. Flags: '>' cursor (drawn inverted), 'g' grey (not heard
+ * for kStaleSeconds, or dropped), 'd' dropped (gone, kept as a ghost),
+ * '-' none. No header line; empty when nothing is listed. */
 class DetectionList : public Widget {
    public:
     DetectionList(Tracker& tracker, RecentEntriesColumns& columns);
@@ -106,6 +113,8 @@ class DetectionList : public Widget {
     std::function<void(Entity::Key)> on_select{};
 
     void paint(Painter& painter) override;
+    void getAccessibilityText(std::string& result) override;
+    void getWidgetName(std::string& result) override { result = "DetList"; }
     bool on_encoder(EncoderEvent delta) override;
     bool on_key(KeyEvent key) override;
     bool on_touch(TouchEvent event) override;
@@ -130,6 +139,9 @@ class DetectionList : public Widget {
     bool full_{true};
 
     size_t visible_rows() const;
+    /* Screen row k: its text (padded to the width) in buf, and its state:
+     * bit 0 cursor, bit 1 grey, bit 2 empty row, bit 3 dropped (a ghost). */
+    uint32_t row_text(size_t k, char* buf, size_t cap);
     void sync();
     void moved();
 };
@@ -741,12 +753,16 @@ class DetailView : public View {
         "Back"};
 };
 
-/* Track view meter: big level digits and a bar with peak hold, min, max. */
+/* Track view meter: big level digits and a bar with peak hold, min, max.
+ * ui_tree: type "TrackLevel", "level L peak P min N max X" (dB as painted,
+ * '-' without a value), " CLIP" appended while the level is drawn red. */
 class TrackLevel : public Widget {
    public:
     TrackLevel(Rect parent_rect, const TrackStats& stats)
         : Widget{parent_rect}, stats_{stats} {}
     void paint(Painter& painter) override;
+    void getAccessibilityText(std::string& result) override;
+    void getWidgetName(std::string& result) override { result = "TrackLevel"; }
     int16_t mean_cdb{TrackStats::kNone}; /* small text: interval mean (frequency targets) */
     bool clip{false};
 
@@ -905,7 +921,7 @@ class SigdetCaptureView : public View {
     std::string title() const override { return "Sig Capture"; };
 
    private:
-    static constexpr Dim header_height = 5 * 16;
+    static constexpr Dim header_height = 6 * 16;
 
     NavigationView& nav_;
     CaptureContext ctx_;
@@ -927,7 +943,8 @@ class SigdetCaptureView : public View {
     void prepare_and_start();
     void finish_step();
     void recover();
-    void stage(const char* text, const Style* style);
+    /* The status, two lines of 22 columns (more is cut), one colour. */
+    void stage(const char* text, const Style* style, const char* more = "");
     void show_size();
     void log_row(const char* event, uint32_t duration_ms, uint64_t bytes);
     uint32_t duration_ms() const;
@@ -992,8 +1009,11 @@ class SigdetCaptureView : public View {
         RecordView::FileType::RawS16,
         kWriteSize,
         3};
-    Text text_status_{{UI_POS_X(0), UI_POS_Y(4), UI_POS_WIDTH(22), UI_POS_HEIGHT(1)}, ""};
-    Button button_dd_{{UI_POS_X(23), UI_POS_Y(4), UI_POS_WIDTH(7), UI_POS_HEIGHT(1)}, "Detect"};
+    /* Status: two lines beside a two-line Detect button (22 columns each:
+     * sizes on the first, free space on the second, or a step's two parts). */
+    Line status_[2]{};
+    TextLines text_status_{{UI_POS_X(0), UI_POS_Y(4), UI_POS_WIDTH(22), UI_POS_HEIGHT(2)}, status_, 2};
+    Button button_dd_{{UI_POS_X(23), UI_POS_Y(4), UI_POS_WIDTH(7), UI_POS_HEIGHT(2)}, "Detect"};
     spectrum::WaterfallView waterfall_{};
 
     /* No MessageHandlerRegistration in this view: the event loop allows ONE

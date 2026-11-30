@@ -424,6 +424,11 @@ void RfiHuntView::on_show() {
     field_amp_.set_value(receiver_model.rf_amp(), false);
     field_freq_.set_value(target());
     field_bw_.set_selected_index(bw_, false);
+    if (pending_freq_) {
+        const rf::Frequency f = pending_freq_;
+        pending_freq_ = 0;
+        field_freq_.set_value(f); /* tunes the meter and logs the TUNE row */
+    }
 }
 
 void RfiHuntView::push_screen(uint8_t which) {
@@ -481,6 +486,7 @@ void RfiHuntView::user_gain_changed() {
 }
 
 void RfiHuntView::set_target(rf::Frequency f, uint8_t bw) {
+    pending_freq_ = 0; /* a target picked on a screen is newer than a setfreq during it */
     bw_ = bw & 3;
     field_bw_.set_selected_index(bw_, false);
     pitch_.reset();
