@@ -66,8 +66,12 @@ GPS AND COMPASS
 ---------------
 Position and heading come from the ESP32 add-on module when it is fitted. The
 app looks for it while running (nothing to switch on) and polls it once a
-second. The Pos / Hdg line shows the state ("GPS 7 sats", "GPS no fix", "no
-GPS" and so on). The module may only give a new fix every few seconds.
+second. The Pos / Hdg line shows the state. Position: "GPS 7 sat" with a fix
+(the age is added when the fix is 3 s old or more: "GPS 7 sat 5s"), "GPS no
+fix" (the GPS talks but has no fix), "MDK, no GPS" (the module answers but
+reports no GPS), "MDK error" (the module fails to answer) or "no GPS" (no
+module). Heading: "cmp 123" (degrees), "cmp ?" (a compass but no reading) or
+"no cmp". The module may only give a new fix every few seconds.
 
 Without a GPS there is no guidance and no estimate. The Bearings screen then
 uses metres east / north that you type.
@@ -77,9 +81,11 @@ uses metres east / north that you type.
 even when you stand still, and this rejects that.
 
 The estimate is a path-loss grid search (exponent n from Log > Setup, default
-2.5). It shows a +- radius, the approximate 95 % region. "LINE?" means the
-walk was along one line, so the mirror position on the other side of the line
-is equally likely: walk across the line to settle it.
+2.5). It shows a +- radius, the approximate 95 % region. " L?" at the end of
+the second guidance line (after "n=2.5" and an "E" when the best cell is on
+the grid edge) means the walk was along one line, so the mirror position on
+the other side of the line is equally likely: walk across the line to settle
+it.
 
 
 CHARACTERISE
@@ -102,8 +108,13 @@ Comb         press Comb to measure the comb of regularly spaced lines around
              clocked network). A run takes about 9 s: 8 snapshots, each a
              fine sweep (400 kHz wide, points 1.25 kHz apart) and a coarse one
              (2 MHz, 6.27 kHz apart) centred on the target. The hum ladder and
-             fold pause meanwhile. Press again (Stop) to end it early. The
-             row shows the spacing, the lines on the grid and the drift:
+             fold pause meanwhile. The button reads Stop during the run: press
+             it to end the run early (a result needs 2 snapshots or more). The
+             row says "Comb: press Comb to measure" before a run and "Comb:
+             sweeping 3/8" during one ("Comb: no sweep, try again" when no
+             sweep arrives). The result shows the spacing, the lines on the
+             grid and the drift (the line's drift when it moved more than half
+             a point, else the spacing's):
                Comb 61.03k 33ln stable     a steady comb (crystal clocked)
                Comb 40.04k 50ln drift 14.00k  the line nearest the target
                                               moved 14 kHz during the run
@@ -123,12 +134,18 @@ Verify       a short sequence that guards against false emitters: two narrow
              (the LO shift), then an 8 dB LNA step on the meter (down, or up
              when the LNA is at 0; restored afterwards). A real signal keeps
              its frequency and level when the LO moves ("stays: real") and
-             follows the LNA step one for one ("1.0x: real"). About 3x means
-             intermodulation in the front end, about 0x a spur made after the
-             LNA (clock lines, the ADC). Under 6 dB over the floor there is no
-             verdict. Clipping during the test makes it invalid: use less gain.
-Hints        the two best classes from /RFIHUNT/HINTS.TXT for what has been
-             measured so far, each with its confirm step. A class shows only
+             follows the LNA step one for one ("1.0x: follows gain: real").
+             About 3x means intermodulation in the front end ("3x: front-end
+             IM"), about 0x a spur made after the LNA (clock lines, the ADC;
+             "no move: internal"). A signal that moves with the LO reads
+             "LO: moves: receiver". Under 6 dB over the floor there is no
+             verdict ("too weak to judge"). Clipping during the test makes it
+             invalid ("clipped: invalid"): use less gain.
+Hints        the best class from /RFIHUNT/HINTS.TXT for what has been
+             measured so far ("Hint: <label>", "(legit)" added for a service
+             that is probably legitimate), with its confirm step below. The
+             runner-up is added as "or <label>" when the confirm step fits
+             on one line. A class shows only
              once everything its line names has been measured and matches,
              and never outside its band. Classes with a comb spacing need a
              finished Comb run whose spacing falls in their range; a run that
@@ -220,9 +237,15 @@ press Mark; or Note to type your own (23 characters). Marks go into the log, a
 tick in the history graph, and the export. Use them for the breaker test: mark
 each breaker you switch and watch the level.
 
-Exports: KML and GPX buttons write /RFIHUNT/RFI_<date><time>.KML or .GPX with
-the track (level at each point), bearings, fix, estimate and marks. They need
-a position origin (a GPS fix, or position.ini).
+Exports: the Export KML and Export GPX buttons write
+/RFIHUNT/RFI_<date><time>.KML or .GPX. They need a position origin (a GPS
+fix, or position.ini).
+  KML  bearings (a point with bearing and level, plus a 500 m line along the
+       bearing), the bearing fix, the level estimate, the marks and the track.
+       The track is a line of positions only: no levels.
+  GPX  the same points as waypoints (no bearing lines), and the track as
+       track points that each carry the level in dB.
+Marks are exported only when they have a position.
 
 Setup values: Move before guide (m), path-loss exponent, declination, mains
 region, and the Trend beeps box.

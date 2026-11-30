@@ -23,8 +23,9 @@
 #define __UI_GPS_H__
 
 /* GPS: the HackRF Pro as a GPS L1 C/A receiver, receive only.
- *   Fix     position from a 20 ms snapshot + an ephemeris file on the SD card
- *           (coarse-time navigation); "Autonomous" is not available yet.
+ *   Fix     Snapshot: position from a 20 ms snapshot and the orbit files on the
+ *           SD card (coarse-time navigation); Autonomous: a search, then the
+ *           tracking loops decode the orbits off the air.
  *           Save writes /SETTINGS/position.ini (source "HackRF GPS").
  *   Heard   satellites received in a snapshot: PRN, C/N0, Doppler, and a sky
  *           plot when orbits and a position are known
@@ -371,6 +372,8 @@ class PassesView : public View {
 class HeardView : public View {
    public:
     HeardView(GpsView& main, Rect r);
+    HeardView(const HeardView&) = delete;
+    HeardView& operator=(const HeardView&) = delete;
     void focus() override;
     void show();     /* status / results changed */
     void sync_sys(); /* the wheel moved on the other tab */
@@ -398,6 +401,10 @@ class HeardView : public View {
     TextLines text_list_;
     SkyPlot sky_;
     uint8_t list_prn_[kListRows]{}; /* list row -> PRN index + 1 (0: none) */
+    /* Search / Stop refused while a Fix tab job is active: why, on status row 1,
+     * until that job ends or the next press */
+    const char* note_{nullptr};
+    void show_note();
     bool on_encoder(const EncoderEvent delta) override;
     bool on_key(const KeyEvent key) override;
 };
@@ -429,6 +436,7 @@ class FixView : public View {
     void show_auto();
     void show_log_error();
     void show_ant();                           /* "Ant power OFF" on the bottom row (read only) */
+    void show_busy(bool wheel_auto);           /* the bottom row: a job the wheel or this tab does not show */
     void show_subframes(size_t r0, size_t r1); /* per tracked satellite: subframes 1-3 held */
     static constexpr size_t kRows = 11;
     TextLines::Line lines_[kRows]{};
@@ -760,6 +768,16 @@ class GpsView : public View {
     bool solve_pending_{false};
     Job want_job_{JOB_NONE}; /* a search waiting for the sky cache */
     uint8_t want_kms_{0};
+    /* One job at a time: the radio, the search results and the solver serve one
+     * of Heard (search), Fix Snapshot (search, solve) or Fix Autonomous (search,
+     * tracking loops, PVT) until it ends or is stopped. This is that job, running
+     * or waiting (for the sky cache, the acquisition image or the solver), or
+     * JOB_NONE. A new request while it is not JOB_NONE is refused, never queued
+     * or swapped in: the tab that asked says what runs, the tab that owns the
+     * job stops it. A finished Heard or Snapshot search (results shown) is not a
+     * job; Autonomous is one from Get fix to Stop. */
+    Job active_job() const;
+    Job solve_job_{JOB_NONE}; /* the job whose fix the solver thread computes */
     uint32_t status_sig_{0}; /* what the views last showed of the status */
 
     /* Last fix. */
@@ -1051,8 +1069,11 @@ class GpsView : public View {
     uint8_t gal_heard() const; /* satellites heard in this round */
     void log_gal(const gal_acq::Result& r);
     void image_fallback_ram(); /* no image: use the kept block as plain RAM */
-    /* Start now if the sky cache is ready, else as soon as it is. */
-    void request_search(Job job, uint8_t k_ms);
+    /* Start now if the sky cache is ready, else as soon as it is (want_job_).
+     * false (nothing changed) while a job is active (active_job) or before the
+     * baseband lent its RAM. */
+    bool request_search(Job job, uint8_t k_ms);
+    void launch_search(Job job, uint8_t k_ms); /* the sky is ready: start it now */
     /* Start a snapshot search: assisted (visible PRNs, predicted Doppler)
      * when orbits, a position and the time allow, else all 32 PRNs. */
     bool start_search(Job job, uint8_t k_ms, bool force_full = false);
@@ -1062,8 +1083,9 @@ class GpsView : public View {
                                 SK_FULL,         /* all 32 PRNs, +-7 kHz (no orbits or position) */
                                 SK_FULL_AFTER }; /* all 32 after an assisted search found none */
     SearchKind search_kind_{SK_NONE};
-    /* Stop a search in any state: waiting for the sky cache or the acquisition
-     * image, or running (the M4 drops it at its next work unit). */
+    /* Stop the active job in any state: waiting for the sky cache or the
+     * acquisition image, searching (the M4 drops it at its next work unit), a
+     * Snapshot fix found but not solved yet or solving; Autonomous: stop_auto. */
     void stop_search();
     bool searching() const { return job_ != JOB_NONE && !done_; }
     bool assisted_possible() const;

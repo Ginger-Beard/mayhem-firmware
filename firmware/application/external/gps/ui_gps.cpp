@@ -950,11 +950,19 @@ HeardView::HeardView(GpsView& main, Rect r)
         main_.set_sys_view(static_cast<uint8_t>(i));
     };
     button_stop_.on_select = [this](Button&) {
-        /* Autonomous (running, or waiting for the sky): stopped on the Fix tab. Anything
-         * else stops in every state: waiting for the sky or the image, or searching */
-        const bool aut = main_.job_ == GpsView::JOB_AUTO || main_.want_job_ == GpsView::JOB_AUTO;
-        main_.log_ui("heard_stop", aut ? "ignored: autonomous runs" : (main_.want_job_ != GpsView::JOB_NONE ? "waiting for the sky" : (main_.searching() ? "searching" : "")));
-        if (!aut) main_.stop_search();
+        /* One job at a time (GpsView::active_job): Stop here ends the Heard search in
+         * every state (waiting for the sky or the image, searching). A Fix tab job
+         * (Snapshot or Autonomous) is stopped on the Fix tab: refused here, row 1 says so */
+        const GpsView::Job act = main_.active_job();
+        if (act == GpsView::JOB_FIX || act == GpsView::JOB_AUTO) {
+            note_ = act == GpsView::JOB_AUTO ? "Busy: Autonomous on Fix tab" : "Busy: Snapshot on Fix tab";
+            main_.log_ui("heard_stop", act == GpsView::JOB_AUTO ? "refused: autonomous runs (Fix tab)" : "refused: snapshot fix runs (Fix tab)");
+            show();
+            return;
+        }
+        note_ = nullptr;
+        main_.log_ui("heard_stop", main_.want_job_ != GpsView::JOB_NONE ? "waiting for the sky" : (main_.searching() ? "searching" : ""));
+        if (act == GpsView::JOB_HEARD) main_.stop_search();
         show();
     };
     field_depth_.set_selected_index(main_.depth_ ? 1 : 0, false);
@@ -971,12 +979,23 @@ HeardView::HeardView(GpsView& main, Rect r)
             main_.select(GpsView::SEL_GPS, idx);
     };
     button_search_.on_select = [this](Button&) {
-        /* an Autonomous Get fix waiting for the sky counts as running: Search would replace it */
-        const bool aut = main_.job_ == GpsView::JOB_AUTO || main_.want_job_ == GpsView::JOB_AUTO;
-        main_.log_ui("heard_search", main_.solving() ? "ignored: solving" : (aut ? "ignored: autonomous runs" : (main_.depth_ ? "20ms" : "10ms")));
-        if (main_.solving()) return; /* the fix's solver still uses the orbits */
-        if (aut) return;             /* the tracking loops run: Stop on the Fix tab first */
-        main_.request_search(GpsView::JOB_HEARD, main_.depth_ ? 20 : 10);
+        /* One job at a time (GpsView::active_job): a Fix tab job running or waiting
+         * (for the sky, the image or the solver) is never replaced; row 1 says why */
+        const GpsView::Job act = main_.active_job();
+        if (act == GpsView::JOB_FIX || act == GpsView::JOB_AUTO) {
+            note_ = act == GpsView::JOB_AUTO ? "Busy: Autonomous on Fix tab" : "Busy: Snapshot on Fix tab";
+            main_.log_ui("heard_search", act == GpsView::JOB_AUTO ? "refused: autonomous runs (Fix tab)" : "refused: snapshot fix runs (Fix tab)");
+            show();
+            return;
+        }
+        note_ = nullptr;
+        if (act == GpsView::JOB_HEARD) { /* waiting or searching already */
+            main_.log_ui("heard_search", "ignored: searching already");
+            show();
+            return;
+        }
+        const bool ok = main_.request_search(GpsView::JOB_HEARD, main_.depth_ ? 20 : 10);
+        main_.log_ui("heard_search", !ok ? "not started: baseband starting" : (main_.depth_ ? "20ms" : "10ms"));
         show();
     };
     show();
@@ -1028,6 +1047,7 @@ void HeardView::show_tracking() {
         f.s("M4 ").u(pct).s("% max ").u(mx).s("% missed ").u(main_.trk_sh_->missed < 999999u ? main_.trk_sh_->missed : 999999u);
         text_status_.set(1, b, mx > 95 ? Color::red() : grey);
     }
+    show_note();
     text_status_.end();
     text_list_.begin();
     sky_.clear();
@@ -1088,6 +1108,14 @@ void HeardView::show_tracking() {
 
 void HeardView::sync_sys() {
     field_sys_.set_selected_index(main_.sys_view_ < VIEW_N ? main_.sys_view_ : 0, false);
+}
+
+/* status row 1 (between begin and end): why Search / Stop did nothing, while
+ * the Fix tab job that refused them is still active */
+void HeardView::show_note() {
+    const GpsView::Job act = main_.active_job();
+    if (act != GpsView::JOB_FIX && act != GpsView::JOB_AUTO) note_ = nullptr;
+    if (note_) text_status_.set(1, note_, Color::yellow());
 }
 
 /* The wheel shows Galileo, BeiDou, GLONASS or SBAS: nothing of these is
@@ -1188,6 +1216,7 @@ void HeardView::show_other() {
         if (sys == SYS_GLO) text_list_.set(kListRows - 2, "1602 MHz: not with GPS", grey);
         if (sys == SYS_SBAS) text_list_.set(kListRows - 2, "SBAS: after Galileo", grey);
     }
+    show_note();
     text_status_.end();
     text_list_.end();
     sky_.commit();
@@ -1211,6 +1240,8 @@ void HeardView::show_gps() {
     char b[TextLines::kCols + 1];
     const auto& st = main_.status_;
     const bool mine = main_.job_ == GpsView::JOB_HEARD || main_.job_ == GpsView::JOB_FIX || main_.job_ == GpsView::JOB_AUTO;
+    const GpsView::Job act = main_.active_job();
+    const bool fix_job = act == GpsView::JOB_FIX || act == GpsView::JOB_AUTO;
     const Color white = Color::white(), yellow = Color::yellow(), red = Color::red();
     int heard = 0;
     for (int p = 0; p < 32 && main_.done_ && main_.results_; p++) heard += main_.results_[p].detected;
@@ -1226,12 +1257,13 @@ void HeardView::show_gps() {
             f.s("Baseband starting...");
             c = yellow;
         } else if (main_.want_job_ != GpsView::JOB_NONE) {
-            f.s("Preparing: sky first...");
+            f.s(fix_job ? "Fix tab: sky first..." : "Preparing: sky first...");
             c = yellow;
         } else if (!mine) {
             f.s(main_.assisted_possible() ? "Search: assisted, then full" : "Search: all 32 (slow)");
             c = Color::light_grey();
         } else if (!main_.done_) {
+            if (fix_job) f.s("Fix: "); /* the Fix tab's search, shown here too (Stop: Fix tab) */
             const char* kind = main_.search_kind_ == GpsView::SK_ASSISTED ? "Assisted " : (main_.search_kind_ == GpsView::SK_FULL_AFTER ? "None: full " : "Full ");
             if (st.state == GpsRxStatusMessage::CAPTURING || main_.awaiting_seq_)
                 f.s(kind).s(st.confirming ? "confirm..." : "capture...");
@@ -1284,6 +1316,7 @@ void HeardView::show_gps() {
         }
         text_status_.set(1, b, c);
     }
+    show_note();
     text_status_.end();
 
     /* list (23 columns): detected PRNs by C/N0 with a bar; guidance otherwise */
@@ -1461,13 +1494,29 @@ FixView::FixView(GpsView& main, Rect r)
         show();
     };
     button_fix_.on_select = [this](Button&) {
+        /* One job at a time (GpsView::active_job). The button reads "Stop" while this
+         * tab's job (Snapshot or Autonomous) runs or waits, whichever method the wheel
+         * shows now, and stops that job. A Heard search running or waiting is not
+         * replaced: the bottom row says so. Otherwise the wheel's method starts. */
+        const GpsView::Job act = main_.active_job();
+        if (act == GpsView::JOB_AUTO) {
+            main_.log_ui("stop", main_.tracking_ ? "tracking" : "searching");
+            main_.stop_auto();
+            show();
+            return;
+        }
+        if (act == GpsView::JOB_FIX) {
+            main_.log_ui("stop", main_.solving() ? "snapshot solve" : "snapshot search");
+            main_.stop_search(); /* waiting for the sky or the image, searching, or solving */
+            show();
+            return;
+        }
+        if (act == GpsView::JOB_HEARD) {
+            main_.log_ui("getfix", "refused: a Heard search runs");
+            show(); /* the bottom row: "Busy: search on Heard tab" */
+            return;
+        }
         if (field_method_.selected_index_value() != 0) { /* Autonomous */
-            if (main_.job_ == GpsView::JOB_AUTO || main_.want_job_ == GpsView::JOB_AUTO) {
-                main_.log_ui("stop", main_.tracking_ ? "tracking" : "searching");
-                main_.stop_auto();
-                show();
-                return;
-            }
             save_msg_ = nullptr;
             if (!main_.mem_ || main_.loading()) {
                 main_.log_ui("getfix", !main_.mem_ ? "not started: no RAM yet" : "not started: loading files");
@@ -1488,19 +1537,6 @@ FixView::FixView(GpsView& main, Rect r)
                 auto_reset(main_.mem_->autos);
             main_.log_ui("getfix", keep ? "autonomous, subframes kept" : "autonomous");
             main_.request_search(GpsView::JOB_AUTO, 20);
-            show();
-            return;
-        }
-        /* the button reads "Stop" while a search or the solver runs */
-        if (main_.searching() || main_.want_job_ == GpsView::JOB_FIX) {
-            main_.log_ui("stop", "snapshot search");
-            main_.stop_search(); /* also the search waiting for the sky */
-            show();
-            return;
-        }
-        if (main_.solving()) {
-            main_.log_ui("stop", "snapshot solve");
-            if (main_.mem_) main_.mem_->solve.cancel = 1;
             show();
             return;
         }
@@ -1858,19 +1894,22 @@ void FixView::show_ant() {
 void FixView::show() {
     if (hidden()) return; /* redrawn when the tab is selected (GpsView::on_frame) */
     char b[TextLines::kCols + 1];
-    const bool busy = field_method_.selected_index_value() != 0
-                          ? (main_.job_ == GpsView::JOB_AUTO || main_.want_job_ == GpsView::JOB_AUTO)
-                          : (main_.searching() || main_.solving() || main_.want_job_ == GpsView::JOB_FIX);
+    /* this tab's job, running or waiting, whichever method the wheel shows: the
+     * button stops it, and the rows show that job, not the wheel's method */
+    const GpsView::Job act = main_.active_job();
+    const bool wheel_auto = field_method_.selected_index_value() != 0;
+    const bool busy = act == GpsView::JOB_FIX || act == GpsView::JOB_AUTO;
     if (busy != fix_running_shown_) {
         fix_running_shown_ = busy;
         button_fix_.set_text(busy ? "Stop" : "Get fix");
     }
     const Color white = Color::white(), yellow = Color::yellow();
     text_.begin();
-    if (field_method_.selected_index_value() != 0) {
+    if (act == GpsView::JOB_AUTO || (act != GpsView::JOB_FIX && wheel_auto)) {
         show_auto();
         show_ant();
         show_log_error();
+        show_busy(wheel_auto);
         text_.end();
         return;
     }
@@ -1969,7 +2008,23 @@ void FixView::show() {
     if (save_msg_) text_.set(kRows - 1, save_msg_, save_color_);
     show_ant();
     show_log_error();
+    show_busy(wheel_auto);
     text_.end();
+}
+
+/* the bottom row (over the others: it explains the button): a job this tab
+ * does not start now. A Heard search refuses Get fix; the wheel turned away
+ * from the running method keeps showing that method, and Stop ends it. */
+void FixView::show_busy(bool wheel_auto) {
+    const GpsView::Job act = main_.active_job();
+    const char* m = nullptr;
+    if (act == GpsView::JOB_HEARD)
+        m = "Busy: search on Heard tab";
+    else if (act == GpsView::JOB_AUTO && !wheel_auto)
+        m = "Autonomous runs: Stop first";
+    else if (act == GpsView::JOB_FIX && wheel_auto)
+        m = "Snapshot runs: Stop first";
+    if (m) text_.set(kRows - 1, m, Color::yellow());
 }
 
 /* a card problem with the diagnostics log: the bottom row, red (never halts) */
@@ -2461,14 +2516,29 @@ bool GpsView::assisted_possible() const {
     return mem_ && pos_valid_ && (n_alm_ || n_eph_);
 }
 
-void GpsView::request_search(Job job, uint8_t k_ms) {
-    if (!mem_ || searching()) return;
+GpsView::Job GpsView::active_job() const {
+    if (want_job_ != JOB_NONE) return want_job_; /* waiting for the sky cache */
+    if (job_ == JOB_AUTO) return JOB_AUTO;       /* from Get fix to Stop: search, tracking loops, PVT */
+    if (searching()) return job_;                /* also waiting for the acquisition image */
+    if (solving()) return solve_job_;            /* a fix being solved (a stopped run's: until it returns) */
+    if (job_ == JOB_FIX && solve_pending_) return JOB_FIX;
+    return JOB_NONE;
+}
+
+bool GpsView::request_search(Job job, uint8_t k_ms) {
+    /* one job at a time: never queued behind, or swapped for, the active one */
+    if (!mem_ || active_job() != JOB_NONE || solving()) return false;
     if (assisted_possible() && !geo_ready_) { /* started by geo_step() when the sky is known */
         want_job_ = job;
         want_kms_ = k_ms;
         if (!geo_active_) geo_restart();
-        return;
+        return true;
     }
+    launch_search(job, k_ms);
+    return true;
+}
+
+void GpsView::launch_search(Job job, uint8_t k_ms) {
     want_job_ = JOB_NONE;
     if (!start_search(job, k_ms) && job == JOB_FIX) {
         fix_tried_ = true; /* nothing above the horizon to search */
@@ -2528,7 +2598,7 @@ void GpsView::geo_step() {
     view_passes_.update_sky();
     view_heard_.show();
     view_fix_.show();
-    if (want_job_ != JOB_NONE) request_search(want_job_, want_kms_);
+    if (want_job_ != JOB_NONE) launch_search(want_job_, want_kms_); /* the job that waited, nothing else */
 }
 
 bool GpsView::start_search(Job job, uint8_t k_ms, bool force_full) {
@@ -2655,6 +2725,8 @@ void GpsView::stop_search() {
         stop_auto();
         return;
     }
+    if (job_ == JOB_FIX) solve_pending_ = false;                  /* found, not solved yet */
+    if (solver_ && mem_ && solve_job_ == JOB_FIX) mem_->solve.cancel = 1; /* solving: finish_solve logs "cancelled" */
     if (!searching()) return;
     GpsRxConfigMessage m;
     m.cmd = GpsRxConfigMessage::CMD_STOP;
@@ -2851,6 +2923,7 @@ void GpsView::solve_fix() {
     solve_max_rms_ = all_eph ? 30.0 : almanac_max_rms(fix_alm_age_d_);
     solve_max_dt_ = all_eph ? 60.0 : kAlmMaxDtS;
     solve_kind_ = 0;
+    solve_job_ = job_;
     mem_->solve.cancel = 0;
     log_solve_start(0);
     solver_done_ = false;
@@ -2911,6 +2984,10 @@ void GpsView::finish_solve() {
     if (solve_kind_ == 1) {
         solve_kind_ = 0;
         auto_finish_pvt();
+        if (job_ != JOB_AUTO) { /* a stopped run's solve returned: the job is over (active_job) */
+            view_fix_.show();
+            view_heard_.show();
+        }
         return;
     }
     const bool cancelled = mem_ && mem_->solve.cancel;
@@ -2925,6 +3002,7 @@ void GpsView::finish_solve() {
     }
     if (load_wanted_) start_load(); /* a Load pressed while solving */
     view_fix_.show();
+    view_heard_.show(); /* the job is over: a Search refused meanwhile may start now */
 }
 
 /* ---------------------------------------------------------------- autonomous */
@@ -3029,6 +3107,7 @@ void GpsView::auto_poll_m4() {
     solve_pvt_trx_ = auto_t_rx_guess(a, n);
     solve_prior_ = (fix_ok_ ? fix_.pos : (pos_valid_ ? rx_ : Vec3{0, 0, 0}));
     solve_kind_ = 1;
+    solve_job_ = JOB_AUTO;
     solve_sample_ = a.meas.sample;
     apply_iono();
     a.pvt.cancel = 0;

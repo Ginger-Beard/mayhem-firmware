@@ -3,7 +3,9 @@ SIGNATURE DETECT - SD CARD FILES
 (The app was called Drone Detect before 2026-11-12; its folder was /DRONEDET and
 its logs DRONEDET_*.CSV. For one release it still READS classes and PATTERNS.TXT
 from /DRONEDET when /SIGDET/SIGS is missing, and never writes there. Settings
-move from SETTINGS/rx_drone_detect.ini to rx_sig_detect.ini on first start.
+are read from SETTINGS/rx_drone_detect.ini on the first start (when
+rx_sig_detect.ini does not exist yet) and saved to rx_sig_detect.ini; the old
+file is left as it is.
 The Receive menu and the title bar show the short form "Sig Detect": the title
 bar fits 14 characters at most.)
 
@@ -20,11 +22,12 @@ SIGNATURE CLASSES (/SIGDET/SIGS)
 The "Sig" field on the main view (turn the wheel) picks the class:
 "Drones" is built in (every drone detector, as set in Setup > "Drones
 class..."; works without an SD card), then one entry per .TXT file in
-/SIGDET/SIGS, named after the file (up to 15 characters, up to 24 files;
+/SIGDET/SIGS, named after the file (up to 15 characters, of which the wheel
+shows the first 12, cut without a mark: keep those unique; up to 24 files;
 DRONES.TXT only documents the built-in class and is not listed). The choice is
 saved by name. The class changes once the wheel has rested for 1 s (each change
-drops every entry with its *_DROP row and writes a CLASS row), so turning past
-classes changes nothing.
+drops every entry of the old class and writes a CLASS row; see RX below for
+the rows), so turning past classes changes nothing.
 
 A class file decides which receivers run: BLE dwells when it has BLE rules,
 pattern dwells with PAT rules, energy sweeps of the bands its BAND and NB rules
@@ -82,9 +85,10 @@ NB   narrowband energy rule (up to 10 per class), from the energy sweep.
      Resolution: points are 81 kHz apart at 915 MHz, 276 kHz at 2.4 GHz,
      ~970 kHz at 5 GHz, (hi-lo)/(points-1) in a custom band; one look of the
      band takes a few ms (915: ~1-4 ms, 2.4 GHz: ~5-10 ms), so burst and
-     period are measured to about one look and only within one dwell (250-
-     300 ms). Narrower than a point, or closer than two points, cannot be
-     told apart.
+     period are measured to about one look and only within one dwell (150-
+     300 ms: 868 and 5.1 bands 150 ms, 915 250 ms, the others 300 ms, a
+     custom band as set). Narrower than a point, or closer than two points,
+     cannot be told apart.
      Example: NB,label=Mesh 925.375,kind=mesh,f=925.375,bw=250,db=10,valid=real
 
 BAND sweep band. Built-in: BAND,name=915 (2.4 5.8 5.3 1.2 915 868 5.1).
@@ -132,7 +136,9 @@ RX   receivers and built-in drone detectors a class asks for:
      Without rid / dji / rfcls those detectors list, log and beep nothing:
      Remote ID and DJI adverts then reach the survey as ordinary advertisers
      (BLE_SEEN with sd=FFFA for Remote ID). A class change drops every entry of
-     the old class from the list (with its *_DROP row).
+     the old class from the list: each gets its *_DROP row (SIG_DROP, RID_DROP,
+     DJI_DROP, PAT_DROP, DID_DROP, SCN_DROP), Z-Wave and FSK entries a ZW_SUM /
+     FSK_SUM row, and RF tracks (the sweep's drone classifiers) no row.
 
 FSK RULES
   One line per rule, up to 4 FSK + ZW rules per class (all lines up to 200
@@ -238,7 +244,8 @@ WHAT EACH SHIPPED CLASS RUNS
   ZWAVE              Z-Wave frames only (100 % on 908.42 MHz)
   ZWAVE_FSK          Z-Wave R1 as a generic FSK rule (no header checks; one
                      entry for the rule), R2 40 kb/s and R3 100 kb/s rules
-                     (documents only): two dwells, 908.42 and 916.00 MHz
+                     (documents only): three dwells (R1 and R2 differ in
+                     chip rate), 908.42 and 916.00 MHz
   LAND_MOBILE        two custom sweep bands, NB rules
   DECT               one custom sweep band, 1916-1930 MHz: DECT 6.0 base
                      beacons by energy (NB rules; not yet tested on the device)
@@ -314,10 +321,12 @@ INTERFERENCE SCAN (SCAN lines)
   the occupied channels of a raster such as FM broadcast: within 0.6 %, or
   within what one window's fit can tell, ~2 % for 6 teeth, when 5 of 6 teeth
   sit within 25 kHz of a 100 kHz multiple).
-  Emitters (steady, burst, drift, hum candidates): 48 slots, a reserve of 6
-  each for HF, 30-300 MHz, 300-1000 MHz and above 1 GHz (only the groups the
-  ranges reach), the rest shared; a one-off goes before a recurring carrier,
-  and a newcomer 3 dB stronger takes the weakest unreported slot of its
+  Emitters (steady, burst, drift, hum candidates): 48 slots, a reserve of
+  48 / (2 x groups) each for the groups the ranges reach among HF, 30-300 MHz,
+  300-1000 MHz and above 1 GHz (6 each when all four are reached, 8 with
+  three, 12 with two, 24 with one), the rest shared; a one-off goes before a
+  recurring carrier, and a newcomer 3 dB stronger takes the weakest
+  unreported slot of its
   group. Never emitters: FM broadcast (87.5-108 MHz: licensed carriers on a
   raster; they filled the table and every hum check) and lines within one
   point of a multiple of 10 MHz (the receiver's own clock: 30, 40, 80, 120
@@ -408,11 +417,11 @@ Setup, "Manual pos:" row:
            position with the source and time it came with; a POS_SAVE row
 The SD card is used only when Load or Save is pressed.
 
-/SETTINGS/position.ini is meant for every Mayhem app (a future GPS receiver
-app writes it with source 2). Same format as the apps' .ini files, one
-key=value per line, all integers:
-  lat_e7   latitude, 1e-7 degree (WGS84), e.g. 508704920 = 50.8704920
-  lon_e7   longitude, 1e-7 degree, e.g. -15622980 = -1.5622980
+/SETTINGS/position.ini is meant for every Mayhem app (the GPS receiver app's
+"Save pos" writes it with source 2, "HackRF GPS"). Same format as the apps'
+.ini files, one key=value per line, all integers:
+  lat_e7   latitude, 1e-7 degree (WGS84), e.g. 12345678 = 1.2345678
+  lon_e7   longitude, 1e-7 degree, e.g. -23456789 = -2.3456789
   alt_m    altitude, metres (0 = unknown)
   source   1 GPS (external module / shell), 2 HackRF as GPS receiver,
            3 typed in by hand, 4 picked on a map
@@ -429,11 +438,12 @@ LOG FILE (format 2)
 -------------------
 Tick "Log" on the main view. "Survey" (next to Sig) adds rows for what the app
 received but could NOT classify, to write signatures from later; ticking it
-ticks Log. Rows reach the card within 2 s (synced every 2 s), so a pulled
-battery loses at most the last 2 s. A write error shows "LOG! <why>" in red on
-the status line; the same file is reopened after 2, 4, 8, 16 s, then every
-30 s (a REOPEN row), and after 3 failures in a row a new part is started. Rows
-that could not be written meanwhile are counted (lost= in HB and STOP). The status line shows LOG
+ticks Log. Rows reach the card within about 3 s (synced when 2 s have passed,
+checked once a second), so a pulled battery loses at most the last 3 s. A
+write error shows "LOG! <why>" in red on the status line; the same file is
+reopened after 2, 4, 8, 16 s, then every 30 s (a REOPEN row), and after 3
+failures in a row a new part is started. Rows that could not be written
+meanwhile are counted (lost= in HB and STOP). The status line shows LOG
 (detections) or SRV (survey) while the file is open.
 
 Every row has the same 14 columns (plain CSV; no field contains a comma or a
@@ -455,7 +465,9 @@ bw_khz     width, kHz
 level      number in the unit of the next column
 unit       dBFS (on-board receivers, uncalibrated), dBm (ESP32), dB>floor (sweep)
 lat, lon   degrees: the drone's position (RID rows); our own position (GPS or
-           the manual one) in SIG, BLE_*, NRG_* and HB rows when known
+           the manual one) when known in SIG, SCN_*, BLE_SEEN / BLE_SUM,
+           NRG_*, ZW_*, FSK_*, TRK*, HB, HB2 and HB3 rows; the saved position
+           in POS_LOAD / POS_SAVE. Never in RF, PAT, DJI, DID, CAP rows
 detail     key=value pairs separated by ';' (keys below; empty ones left out)
 
 Events
@@ -471,21 +483,28 @@ Events
   HB3      the interference scan's heartbeat (classes with SCAN lines; see
            INTERFERENCE SCAN)
   HB, HB2  heartbeat every 60 s, two rows (each under 512 bytes; HB2 starts at
-           wifi_frames). detail: up_s, cyc_ms (cycle time), cpu (M4 %),
+           wifi_frames). HB detail: up_s, cyc_ms (cycle time), cpu (M4 %),
            ble_aa / ble_ok / ble_crc (BLE syncs, CRC good, CRC bad), rid_ok,
            rid_fwd, other_fwd / other_dup / other_lost (other adverts),
-           dji_ok, drops, drops_ble, qf (M4->M0 queue full), qf_rid, fsk_syncs / fsk_ok / fsk_bad (FSK rules incl. Z-Wave: patterns found, frames with a passing check, bad length / check or lost; were zw_*), wifi_frames,
-           wifi_fcs_ok, wifi_fcs_bad, wifi_beacon / _probe / _action, wifi_rid,
-           pat_hits, pat_rx, did_cands, did_dets, slices (sweep replies),
-           stalls, partial, i2c_faults, i2c_recov, clk_err, entities (list),
-           heap_core / heap_free (M0 bytes), rows / lost / log_err / bytes
-           (this log), srv_drop (survey rows over the rate limit), srv_ble /
-           srv_nrg (survey table entries), usb_drop, lna, vga, amp, fsk_nochk (frames
-           of FSK rules without a check), fsk_rx (FSK frames the app got), gps
-           (fix|nofix|none), survey, class_ok, class_bad_line, m0_stack_free_w (the
-           UI thread's stack never used since boot, in 4-byte words, as sysinfo),
-           evictions / requeues (list entries pushed out by a full 12 entry
-           table, and those back within 60 s, listed again without a NEW).
+           dji_ok, drops, drops_ble, drops_sweep, drops_switch, drops_pat,
+           drops_wifi (M4 messages dropped, in total and by receiver), qf
+           (M4->M0 queue full), qf_rid, fsk_syncs / fsk_ok / fsk_bad (FSK
+           rules incl. Z-Wave: patterns found, frames with a passing check,
+           bad length / check or lost; were zw_*), m0_stack_free_w (the UI
+           thread's stack never used since boot, in 4-byte words, as
+           sysinfo), rid_skip (Remote ID / DJI frames not taken as detections:
+           the class has no rid / dji), then gps (fix|nofix|none), survey,
+           class_ok, class_bad_line, evictions / requeues (list entries
+           pushed out by a full 12 entry table, and those back within 60 s,
+           listed again without a NEW), pos_src, pos_age_s.
+           HB2 detail: wifi_frames, wifi_fcs_ok, wifi_fcs_bad, wifi_beacon /
+           _probe / _action, wifi_rid, pat_hits, pat_rx, did_cands, did_dets,
+           slices (sweep replies), stalls, partial, i2c_faults, i2c_recov,
+           clk_err, entities (list), heap_core / heap_free (M0 bytes), rows /
+           lost / log_err / bytes (this log), srv_drop (survey rows over the
+           rate limit), srv_ble / srv_nrg (survey table entries), usb_drop,
+           lna, vga, amp, fsk_nochk (frames of FSK rules without a check),
+           fsk_rx (FSK frames the app got).
            rid_fwd counts every frame the BLE receiver queued as SOURCE_BLE:
            Remote ID, and also the Track view's BLE target / rule frames
            (rid_ok counts Remote ID only). Counters run from the app start.
@@ -516,7 +535,9 @@ Events
            stopped), requeued=1 (NEW never: an evicted entry heard again
            within 60 s is listed again silently, its first_s kept; its final
            DROP is logged again); NB: conf=low, duty, runs, burst_ms,
-           period_ms
+           period_ms;
+           BLE rules: pos=receiver (lat/lon are our own position, a presence
+           log: not where the device is); pos_src, pos_age_s (see above)
   POS_LOAD / POS_SAVE   Setup Load / Save of /SETTINGS/position.ini: label
            the source (GPS, HackRF GPS, Manual, Map), kind position, lat/lon
            the position; detail source (number), alt_m, age_s (-1 unknown),
@@ -540,13 +561,16 @@ Events
            settled to), viol (Manchester violations), hex (the first <= 8
            bytes: device identifiers, local only), frames.
   TRK_START / TRK / TRK_STOP   the Track view (fox hunt), TRK once a second:
-           src M (meter at a frequency) or B (BLE target); id frequency kHz,
-           address or rule<n>; label the target; kind track; freq_khz /
-           bw_khz (meter); level = strongest dBFS of that second; lat/lon own
-           position; detail peak_hold, min, max (dBFS), lna, vga, amp, clip
+           src M (meter at a frequency) or B (BLE or frame target); id
+           frequency kHz, BLE address, rule<n> (BLE rule), the home ID (hex,
+           Z-Wave network) or fsk<n> (FSK rule number); label the target;
+           kind track; freq_khz / bw_khz (meter); level = strongest dBFS
+           of that second; lat/lon own position; detail peak_hold, min,
+           max (dBFS), lna, vga, amp, clip
            (1 = near full scale in the last 2 s), meter: mean, floor,
-           pulse_ms (median pulse start to start), width_ms, reports; BLE:
-           pkt_s
+           pulse_ms (median pulse start to start), width_ms, reports; BLE,
+           Z-Wave and FSK targets (src B, no frequency or width): pkt_s
+           (frames a second); pos_src, pos_age_s
   Survey rows (Survey ticked; at most 30 at once, then 1 a second):
   BLE_SEEN an advertiser no detector or rule took, first heard (once per
            address per session: the last 64 addresses reported are remembered,
@@ -597,7 +621,7 @@ last unknowns: NRG energy events and unmatched BLE advertisers, newest first;
 Survey must be on to collect them). Signature Detect closes and its capture view
 opens with the stock capture baseband: the frequency field, gains, the stock
 bandwidth (= sample rate) options, the stock RecordView (record button, file
-name, time left on the card) and the stock waterfall. "Detect" returns to Drone
+name, time left on the card) and the stock waterfall. "Detect" returns to Sig
 Detect (a new log part is not started: a new session file).
 
   Rate:   preset from the target (2.5 x its width, at least 500k; BLE 2000k;
