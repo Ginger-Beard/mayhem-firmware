@@ -37,7 +37,9 @@
  *   width=    lo-hi ms of one burst
  *   duty=     lo-hi % on
  *   band=     lo-hi MHz where it is usually found
- *   comb=     lo-hi kHz spacing of its spectral lines
+ *   comb=     lo-hi kHz spacing of its spectral lines (the Comb measurement)
+ *   cdrift=   stable | drifts: whether the comb's lines move over a Comb run
+ *             (a crystal clock stays put, a switching supply moves with load)
  *   legit=1   probably a legitimate service, not a fault
  *   confirm=  the confirmation step, up to 63 characters, last on the line
  *             (may contain commas)
@@ -73,6 +75,7 @@ struct HintClass {
     uint8_t duty_lo, duty_hi;      /* % (0/0 unset) */
     uint32_t band_lo, band_hi;     /* kHz */
     uint16_t comb_lo, comb_hi;     /* kHz */
+    uint8_t cdrift;                /* 0 unset, 1 stable, 2 drifts */
     uint8_t legit;
     bool has_peaks;
 };
@@ -86,8 +89,10 @@ struct Observed {
     bool pulse_known;
     uint32_t period_us, width_us;
     uint32_t f_khz;
-    bool comb_known;
-    uint32_t comb_hz;
+    bool comb_known;    /* a Comb run finished */
+    uint32_t comb_hz;   /* its spacing, 0: no comb found */
+    bool comb_drift_known;
+    bool comb_drifting;
 };
 
 namespace hints_detail {
@@ -213,6 +218,14 @@ inline HintParse parse_hint(const char* line, uint8_t region, HintClass& h) {
             if (!parse_range(val, end, lo, hi, 0) || hi > 65535) return HintParse::Bad;
             h.comb_lo = static_cast<uint16_t>(lo);
             h.comb_hi = static_cast<uint16_t>(hi ? hi : 1);
+        } else if (key_is(p, "cdrift", val)) {
+            const size_t n = static_cast<size_t>(end - val);
+            if (n == 6 && !strncmp(val, "stable", 6))
+                h.cdrift = 1;
+            else if (n == 6 && !strncmp(val, "drifts", 6))
+                h.cdrift = 2;
+            else
+                return HintParse::Bad;
         } else if (key_is(p, "legit", val)) {
             h.legit = *val == '1';
         } else if (key_is(p, "valid", val)) {
@@ -247,8 +260,10 @@ inline uint8_t hum_kind(const sigdet::HumLevels& l, uint8_t region) {
  * puts the class out (-1000); one not measured yet holds it back (0), so a
  * class is offered (> 0) only on its own evidence: never out of its band,
  * never on another feature alone. Width and duty, measured with the period,
- * add or take a point. Matches score hum 3 (any 2), peaks 2, period 2,
- * comb 2, band 1. */
+ * and the comb's drift (cdrift=), measured with the comb, add or take a
+ * point. Matches score hum 3 (any 2), peaks 2, period 2, comb 2 (the spacing
+ * rounded to whole kHz), band 1. A Comb run that found no comb puts every
+ * comb= class out. */
 inline int32_t hint_score(const HintClass& h, const Observed& o) {
     int32_t s = 0;
     bool wait = false; /* a required feature not measured yet */
@@ -266,14 +281,27 @@ inline int32_t hint_score(const HintClass& h, const Observed& o) {
     if (s >= 0 && h.hum) need(o.hum_known, h.hum == HUM_ANY ? o.hum != HUM_NONE : o.hum == h.hum, h.hum == HUM_ANY ? 2 : 3);
     if (s >= 0 && h.has_peaks) need(o.fold_known, in(o.peaks, h.peaks_lo, h.peaks_hi), 2);
     if (s >= 0 && h.period_hi) need(o.pulse_known, in(o.period_us / 100, h.period_lo, h.period_hi), 2);
-    if (s >= 0 && h.comb_hi) need(o.comb_known, in(o.comb_hz / 1000, h.comb_lo, h.comb_hi), 2);
+    if (s >= 0 && h.comb_hi) need(o.comb_known, o.comb_hz && in((o.comb_hz + 500) / 1000, h.comb_lo, h.comb_hi), 2);
     if (s < 0) return -1000;
     if (wait || !s) return 0;
     if (o.pulse_known) {
         if (h.width_hi) s += in(o.width_us / 100, h.width_lo, h.width_hi) ? 1 : -1;
         if (h.duty_hi && o.period_us) s += in(o.width_us * 100 / o.period_us, h.duty_lo, h.duty_hi) ? 1 : -1;
     }
+    if (h.cdrift && o.comb_known && o.comb_hz && o.comb_drift_known) s += ((h.cdrift == 2) == o.comb_drifting) ? 1 : -1;
     return s > 0 ? s : 1;
+}
+
+/* Ranking of two offered classes: the higher score; on a tie a comb= range
+ * at most half as wide (an 85 kHz comb says more for a 79-90 kHz class than
+ * for a 10-200 kHz one; two broad ranges such as 10-200 and 39-200 keep
+ * their file order; a class without comb= counts as the widest), else the
+ * earlier line. */
+inline bool hint_better(int32_t v, const HintClass& h, int32_t v_other, const HintClass& other) {
+    if (v != v_other) return v > v_other;
+    const uint32_t w = h.comb_hi ? static_cast<uint32_t>(h.comb_hi - h.comb_lo) : 0x10000u;
+    const uint32_t wo = other.comb_hi ? static_cast<uint32_t>(other.comb_hi - other.comb_lo) : 0x10000u;
+    return w * 2 <= wo && w < wo;
 }
 
 /* Word wrap `text` into `nlines` rows of `cols` characters (row i at

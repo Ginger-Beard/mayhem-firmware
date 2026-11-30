@@ -7,9 +7,12 @@
 #
 # Everything a line names (band, hum, peaks, period, comb) is evidence the
 # class needs: a class is offered only once each of them has been measured
-# and matches, and never at a frequency outside its band. width= and duty=
-# only add or take a point. The app does not measure comb spacing yet, so
-# lines with comb= are not offered for now.
+# and matches, and never at a frequency outside its band. width=, duty= and
+# cdrift= only add or take a point. comb= lines need the Comb measurement on
+# the Characterise screen (press Comb): they are offered once a run finds a
+# comb whose spacing (rounded to whole kHz) is in range, and stay out when the
+# run finds a comb out of range or none at all. On equal scores a comb= range
+# at most half as wide as the other shows first.
 #
 # All numbers are from documents (valid=doc). None of them has been checked
 # against recordings yet, and the thresholds are untuned. Expect misses and
@@ -27,6 +30,9 @@
 #   duty=    lo-hi percent on
 #   band=    lo-hi MHz where it is usually found (up to 3 decimals)
 #   comb=    lo-hi kHz spacing of the spectral lines
+#   cdrift=  stable or drifts: whether the comb's lines move during a Comb
+#            run (a crystal clock stays put, a switching supply moves with
+#            load and heat)
 #   legit=1  probably a legitimate service, not a fault
 #   valid=   how the line was checked (doc: documents only)
 #   confirm= the step that confirms it: LAST on the line, up to 63
@@ -50,6 +56,11 @@ HINT,label=Half-wave rectifier,mains=any,hum=line,valid=doc,confirm=Unplug devic
 HINT,label=Grow light / HID,mains=any,hum=any,band=1.8-30,valid=doc,confirm=Switch lights off; compare the on/off schedule with the noise
 
 # --- Switching supplies and chargers (comb spacing)
+# Spacing = switching fundamental: SMPS 10-20 kHz in older notes and up to
+# ~200 kHz logged; PV inverters 18-60 kHz; optimisers 39-200 kHz (full sun);
+# Qi 110-205 kHz (frequency varies with the power drawn); EV wireless
+# charging 79-90 kHz (SAE J2954, nominal 85). Dithered supplies give smeared
+# humps rather than lines and may not measure as a comb.
 HINT,label=SMPS / LED driver,mains=any,comb=10-200,valid=doc,confirm=Breaker test on battery power, then one circuit at a time
 HINT,label=Solar inverter,mains=any,comb=18-60,valid=doc,confirm=Daylight only; ask the owner to switch the inverter off
 HINT,label=Solar optimiser,mains=any,comb=39-200,valid=doc,confirm=Daylight only; ask the owner to shut the array down
@@ -57,7 +68,9 @@ HINT,label=Qi wireless charger,mains=any,comb=110-205,valid=doc,confirm=Lift the
 HINT,label=EV wireless charging,mains=any,comb=79-90,valid=doc,confirm=Stop the charge session or remove the load from the pad
 
 # --- Wired networks
-HINT,label=Ethernet switch,mains=any,band=20-30,comb=55-65,valid=doc,confirm=Power off the router or switch, or unplug its cables
+# Ethernet: ~61 kHz steps between birdies of the 21 and 28 MHz clusters in
+# one published list (unit-to-unit variation of a few kHz); crystal clocked.
+HINT,label=Ethernet switch,mains=any,band=20-30,comb=55-65,cdrift=stable,valid=doc,confirm=Power off the router or switch, or unplug its cables
 HINT,label=Powerline adapter,mains=any,band=2-86,valid=doc,confirm=Unplug the powerline adapters
 HINT,label=VDSL2 line,mains=any,band=0.1-17.7,valid=doc,confirm=Check the national band plan; ask the line operator
 HINT,label=Cable TV leakage,mains=any,band=108-137,valid=doc,confirm=Ask the cable operator for a leakage patrol

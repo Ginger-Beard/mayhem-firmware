@@ -950,8 +950,11 @@ HeardView::HeardView(GpsView& main, Rect r)
         main_.set_sys_view(static_cast<uint8_t>(i));
     };
     button_stop_.on_select = [this](Button&) {
-        main_.log_ui("heard_stop", main_.job_ == GpsView::JOB_AUTO ? "ignored: autonomous runs" : "");
-        if (main_.job_ != GpsView::JOB_AUTO) main_.stop_search(); /* Autonomous: stopped on the Fix tab */
+        /* Autonomous (running, or waiting for the sky): stopped on the Fix tab. Anything
+         * else stops in every state: waiting for the sky or the image, or searching */
+        const bool aut = main_.job_ == GpsView::JOB_AUTO || main_.want_job_ == GpsView::JOB_AUTO;
+        main_.log_ui("heard_stop", aut ? "ignored: autonomous runs" : (main_.want_job_ != GpsView::JOB_NONE ? "waiting for the sky" : (main_.searching() ? "searching" : "")));
+        if (!aut) main_.stop_search();
         show();
     };
     field_depth_.set_selected_index(main_.depth_ ? 1 : 0, false);
@@ -968,9 +971,11 @@ HeardView::HeardView(GpsView& main, Rect r)
             main_.select(GpsView::SEL_GPS, idx);
     };
     button_search_.on_select = [this](Button&) {
-        main_.log_ui("heard_search", main_.solving() ? "ignored: solving" : (main_.job_ == GpsView::JOB_AUTO ? "ignored: autonomous runs" : (main_.depth_ ? "20ms" : "10ms")));
-        if (main_.solving()) return;                 /* the fix's solver still uses the orbits */
-        if (main_.job_ == GpsView::JOB_AUTO) return; /* the tracking loops run: Stop on the Fix tab first */
+        /* an Autonomous Get fix waiting for the sky counts as running: Search would replace it */
+        const bool aut = main_.job_ == GpsView::JOB_AUTO || main_.want_job_ == GpsView::JOB_AUTO;
+        main_.log_ui("heard_search", main_.solving() ? "ignored: solving" : (aut ? "ignored: autonomous runs" : (main_.depth_ ? "20ms" : "10ms")));
+        if (main_.solving()) return; /* the fix's solver still uses the orbits */
+        if (aut) return;             /* the tracking loops run: Stop on the Fix tab first */
         main_.request_search(GpsView::JOB_HEARD, main_.depth_ ? 20 : 10);
         show();
     };
@@ -1489,8 +1494,7 @@ FixView::FixView(GpsView& main, Rect r)
         /* the button reads "Stop" while a search or the solver runs */
         if (main_.searching() || main_.want_job_ == GpsView::JOB_FIX) {
             main_.log_ui("stop", "snapshot search");
-            main_.want_job_ = GpsView::JOB_NONE;
-            main_.stop_search();
+            main_.stop_search(); /* also the search waiting for the sky */
             show();
             return;
         }
@@ -2645,6 +2649,7 @@ void GpsView::stop_auto() {
 }
 
 void GpsView::stop_search() {
+    want_job_ = JOB_NONE;    /* a search waiting for the sky cache (geo_step would start it) */
     pending_search_ = false; /* a search waiting for the acquisition image */
     if (job_ == JOB_AUTO) {
         stop_auto();

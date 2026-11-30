@@ -28,6 +28,10 @@
  *   stored reference (A) drawn over it, the match is the circular
  *   correlation at the best lag.
  * - Bursts from the meter's pulse timing.
+ * - Comb (button): a run of kSnaps snapshots over ~9 s, each a fine and a
+ *   coarse narrow sweep around the target (rfi_comb.hpp); the meter stops
+ *   while it runs. Spacing, lines on the grid and drift on one row, the full
+ *   result in the log (COMB). Press again (Stop) to end it early.
  * - Verify: two narrow sweeps with the target at different places in the
  *   tuned slice (LO shift), then an 8 dB LNA step on the meter (gain step).
  * - Hints: the best two classes of /RFIHUNT/HINTS.TXT for what was measured,
@@ -120,9 +124,10 @@ void FoldScope::paint(Painter& painter) {
 CharView::CharView(NavigationView& nav, RfiHuntView& main)
     : nav_{nav}, main_{main} {
     add_children({&labels_, &field_lna_, &field_vga_, &field_amp_, &field_region_, &field_bw_, &bars_, &scope_, &text_,
-                  &button_store_, &button_clear_, &button_verify_, &button_back_});
+                  &button_store_, &button_clear_, &button_comb_, &button_verify_, &button_back_});
     field_region_.set_by_value(main_.region_);
     field_region_.on_change = [this](size_t, OptionsField::value_t v) {
+        stop_comb(true); /* the meter takes the radio back */
         main_.region_ = static_cast<uint8_t>(v);
         bars_.region = main_.region_;
         scope_.region = main_.region_;
@@ -133,6 +138,7 @@ CharView::CharView(NavigationView& nav, RfiHuntView& main)
     };
     field_bw_.set_selected_index(main_.bw_, false);
     field_bw_.on_change = [this](size_t i, OptionsField::value_t) {
+        stop_comb(true);
         main_.bw_ = static_cast<uint8_t>(i);
         if (main_.scratch()) main_.scratch()->fold.reset();
         fold_valid_ = false;
@@ -150,6 +156,7 @@ CharView::CharView(NavigationView& nav, RfiHuntView& main)
         scope_.set_dirty();
         refresh();
     };
+    button_comb_.on_select = [this](Button&) { toggle_comb(); };
     button_verify_.on_select = [this](Button&) { start_verify(); };
     button_back_.on_select = [this](Button&) { nav_.pop(); };
     if (main_.scratch()) main_.scratch()->fold.reset();
@@ -228,7 +235,7 @@ void CharView::store_ref() {
 /* ---- Verify ---- */
 
 void CharView::start_verify() {
-    if (step_ != Step::Idle && step_ != Step::Done) return;
+    if (verifying() || combing()) return;
     main_.set_ladder_paused(true);
     g_saved_ = main_.gains();
     step_v_ = StepVerdict::None;
@@ -248,6 +255,10 @@ void CharView::lo_sweep(uint8_t i) {
 }
 
 void CharView::on_sweep(const int16_t* pts, uint16_t n) {
+    if (combing()) {
+        comb_on_sweep(pts, n);
+        return;
+    }
     if (step_ != Step::LoA && step_ != Step::LoB) return;
     if (++sweeps_ < 2) return; /* the first after the rate switch settles */
     auto* s = main_.scratch();
@@ -321,6 +332,140 @@ void CharView::verify_frame(uint32_t now) {
     refresh();
 }
 
+/* ---- Comb ---- */
+
+void CharView::toggle_comb() {
+    if (combing()) {
+        stop_comb(true);
+        return;
+    }
+    if (verifying() || !main_.scratch()) return;
+    comb_run_.reset();
+    comb_ = comb_run_.result(false);
+    comb_t0_ = main_.now_ms();
+    button_comb_.set_text("Stop");
+    comb_sweep(0);
+    refresh();
+}
+
+void CharView::comb_sweep(uint8_t geom) {
+    auto* s = main_.scratch();
+    if (!s) return;
+    const uint64_t f = main_.target();
+    const uint64_t span = comb_tune::kSpanHz[geom];
+    comb_geom_ = geom;
+    comb_step_ = CombStep::Sweep;
+    comb_skip_ = 1; /* the first after the rate switch settles */
+    comb_ms_ = main_.now_ms();
+    s->comb.begin(comb_tune::kPoints);
+    main_.start_sweep(f > span / 2 ? f - span / 2 : 0, span, comb_tune::kPoints, true, comb_tune::kAvg);
+}
+
+void CharView::comb_on_sweep(const int16_t* pts, uint16_t n) {
+    auto* s = main_.scratch();
+    if (comb_step_ != CombStep::Sweep || !s) return;
+    const uint32_t now = main_.now_ms();
+    comb_ms_ = now;
+    if (comb_skip_) {
+        comb_skip_--;
+        return;
+    }
+    if (s->comb.add(pts, n)) return;
+    const auto& prm = s->sweep.params();
+    comb_snap_[comb_geom_] = comb_analyse(s->comb, prm.start, prm.span, comb_geom_, main_.target());
+    if (comb_geom_ + 1u < comb_tune::kGeoms) {
+        comb_sweep(static_cast<uint8_t>(comb_geom_ + 1));
+        return;
+    }
+    comb_run_.add(comb_snap_, comb_tune::kGeoms, now);
+    comb_ = comb_run_.result(false);
+    if (comb_run_.snaps() >= comb_tune::kSnaps) {
+        stop_comb(true);
+        return;
+    }
+    /* idle until the next snapshot's slot */
+    s->sweep.stop();
+    comb_step_ = CombStep::Wait;
+    refresh();
+}
+
+void CharView::comb_frame(uint32_t now) {
+    if (comb_step_ == CombStep::Wait) {
+        if (now - comb_t0_ >= comb_run_.snaps() * comb_tune::kSnapMs) comb_sweep(0);
+    } else if (comb_step_ == CombStep::Sweep && now - comb_ms_ > 4000) {
+        /* no complete sweep: give the radio back to the meter */
+        comb_step_ = CombStep::NoData;
+        button_comb_.set_text("Comb");
+        main_.set_radio(RfiHuntView::Radio::Char);
+        refresh();
+    }
+}
+
+/* Ends a run: keep the result when asked and 2 snapshots or more were taken,
+ * else forget it. The meter (hum, fold) takes the radio back. */
+void CharView::stop_comb(bool keep) {
+    if (!combing()) return;
+    const bool enough = keep && comb_run_.snaps() >= 2;
+    comb_step_ = enough ? CombStep::Done : CombStep::Idle;
+    comb_ = enough ? comb_run_.result(true) : CombResult{};
+    button_comb_.set_text("Comb");
+    main_.set_radio(RfiHuntView::Radio::Char);
+    if (enough && main_.logging()) {
+        char d[160];
+        Fmt f{d, sizeof(d)};
+        if (comb_.state == CS_FOUND) {
+            f.s("spacing_hz=").d(static_cast<int32_t>(comb_.sp_hz)).s(";lines=").d(comb_.lines).s(";conf=").d(comb_.conf);
+            f.s(";drift=").s(!comb_.drift_known ? "unknown" : (comb_.drifting ? "drifts" : "stable"));
+            f.s(";drift_sp_hz=").d(static_cast<int32_t>(comb_.drift_sp_hz)).s(";drift_line_hz=").d(static_cast<int32_t>(comb_.drift_line_hz));
+            f.s(";tol_hz=").d(static_cast<int32_t>(comb_.tol_hz)).s(";res_hz=").d(static_cast<int32_t>(comb_.res_hz));
+            f.s(";tooth_khz=").d(static_cast<int32_t>(comb_.tooth_hz / 1000)).c(';');
+        }
+        f.s("snaps=").d(comb_.snaps).s(";found=").d(comb_.found).s(";secs=").d(static_cast<int32_t>(comb_.secs));
+        const bool found = comb_.state == CS_FOUND;
+        main_.log_row("COMB", "M", nullptr, nullptr, found ? (comb_.pulsed ? "pcomb" : "comb") : "none", found ? comb_.level * 50 : kNoLevel, found ? "dB" : nullptr, d);
+    }
+    refresh();
+}
+
+/* The comb row: "Comb 61.03k 14ln stable", "Comb 9.975k 30ln drift 1.2k",
+ * "No comb found (8 snapshots)", or the run's progress. */
+void CharView::comb_line(Line& l) const {
+    Fmt f{l.text, sizeof(l.text)};
+    char hz[12];
+    l.color = Theme::getInstance()->fg_medium->foreground;
+    switch (comb_step_) {
+        case CombStep::Idle:
+            f.s("Comb: press Comb to measure");
+            return;
+        case CombStep::NoData:
+            f.s("Comb: no sweep, try again");
+            l.color = Color::yellow();
+            return;
+        default:
+            break;
+    }
+    if (comb_.state == CS_FOUND) {
+        comb_hz_text(hz, sizeof(hz), comb_.sp_hz);
+        f.s("Comb ").s(hz).c(' ').d(comb_.lines).s("ln");
+        if (comb_.drift_known && comb_.drifting) {
+            const bool line_moves = static_cast<uint64_t>(comb_.drift_line_hz) * 2 > comb_.res_hz;
+            comb_hz_text(hz, sizeof(hz), line_moves ? comb_.drift_line_hz : comb_.drift_sp_hz);
+            f.s(" drift ").s(hz);
+        } else if (comb_.drift_known) {
+            f.s(" stable");
+        } else if (combing()) {
+            f.c(' ').d(comb_run_.snaps()).c('/').d(comb_tune::kSnaps);
+        }
+        l.color = comb_.conf >= 60 ? Color::green() : (comb_.conf >= 30 ? Color::yellow() : Color::white());
+    } else if (comb_.state == CS_ABSENT) {
+        f.s("No comb found (").d(comb_.snaps).s(" snapshots)");
+        l.color = Color::white();
+    } else {
+        f.s("Comb: sweeping ").d(comb_run_.snaps() + 1).c('/').d(comb_tune::kSnaps);
+        l.color = Color::yellow();
+    }
+}
+
 /* ---- hints ---- */
 
 void CharView::load_hints() {
@@ -383,16 +528,20 @@ void CharView::match_hints() {
     o.period_us = period_us_;
     o.width_us = width_us_;
     o.f_khz = static_cast<uint32_t>(main_.target() / 1000);
+    o.comb_known = comb_step_ == CombStep::Done;
+    o.comb_hz = comb_.state == CS_FOUND ? comb_.sp_hz : 0;
+    o.comb_drift_known = comb_.drift_known;
+    o.comb_drifting = comb_.drifting;
     int32_t sc[2] = {0, 0};
     for (size_t i = 0; i < s->nhints; i++) {
         const int32_t v = hint_score(s->hints[i], o);
         if (v <= 0) continue;
-        if (best_[0] < 0 || v > sc[0]) {
+        if (best_[0] < 0 || hint_better(v, s->hints[i], sc[0], s->hints[best_[0]])) {
             best_[1] = best_[0];
             sc[1] = sc[0];
             best_[0] = static_cast<int8_t>(i);
             sc[0] = v;
-        } else if (best_[1] < 0 || v > sc[1]) {
+        } else if (best_[1] < 0 || hint_better(v, s->hints[i], sc[1], s->hints[best_[1]])) {
             best_[1] = static_cast<int8_t>(i);
             sc[1] = v;
         }
@@ -406,6 +555,7 @@ void CharView::frame(uint32_t now) {
         refresh();
     }
     verify_frame(now);
+    comb_frame(now);
 }
 
 void CharView::second() {
@@ -469,54 +619,55 @@ void CharView::refresh() {
         }
         lines_[3].color = Color::white();
     }
+    comb_line(lines_[4]);
     {
-        Fmt f{lines_[4].text, sizeof(lines_[4].text)};
-        Fmt g{lines_[5].text, sizeof(lines_[5].text)};
+        Fmt f{lines_[5].text, sizeof(lines_[5].text)};
+        Fmt g{lines_[6].text, sizeof(lines_[6].text)};
         switch (step_) {
             case Step::Idle:
                 f.s("Verify: press to test");
-                lines_[4].color = Theme::getInstance()->fg_medium->foreground;
+                lines_[5].color = Theme::getInstance()->fg_medium->foreground;
                 break;
             case Step::LoA:
             case Step::LoB:
                 f.s("Verify: LO shift sweep ").d(step_ == Step::LoA ? 1 : 2);
-                lines_[4].color = Color::yellow();
+                lines_[5].color = Color::yellow();
                 break;
             case Step::GainA:
             case Step::GainB:
                 f.s("Verify: gain step ").d(step_ == Step::GainA ? 1 : 2);
-                lines_[4].color = Color::yellow();
+                lines_[5].color = Color::yellow();
                 break;
             case Step::Done:
                 f.s("Gain ").d2to1(ratio_x100_).s("x: ").s(step_verdict_text(step_v_));
                 g.s("LO: ").s(lo_verdict_text(lo_v_));
-                lines_[4].color = step_v_ == StepVerdict::Linear ? Color::green() : (step_v_ == StepVerdict::Weak || step_v_ == StepVerdict::None ? Color::white() : Color::orange());
-                lines_[5].color = lo_v_ == LoVerdict::Stays ? Color::green() : (lo_v_ == LoVerdict::Moves ? Color::orange() : Color::white());
+                lines_[5].color = step_v_ == StepVerdict::Linear ? Color::green() : (step_v_ == StepVerdict::Weak || step_v_ == StepVerdict::None ? Color::white() : Color::orange());
+                lines_[6].color = lo_v_ == LoVerdict::Stays ? Color::green() : (lo_v_ == LoVerdict::Moves ? Color::orange() : Color::white());
                 break;
         }
     }
     {
         auto* s = main_.scratch();
-        Fmt f{lines_[6].text, sizeof(lines_[6].text)};
+        Fmt f{lines_[7].text, sizeof(lines_[7].text)};
         if (!s || !hints_loaded_) {
             f.s("Hints: loading");
         } else if (!s->nhints) {
             f.s(hint_bad_ ? "HINTS.TXT bad line " : "No /RFIHUNT/HINTS.TXT");
             if (hint_bad_) f.d(hint_bad_);
-            lines_[6].color = Color::yellow();
+            lines_[7].color = Color::yellow();
         } else if (best_[0] < 0) {
             f.s("Hint: none matches yet");
-            lines_[6].color = Theme::getInstance()->fg_medium->foreground;
+            lines_[7].color = Theme::getInstance()->fg_medium->foreground;
         } else {
             const HintClass& h = s->hints[best_[0]];
             f.s("Hint: ").s(h.label).s(h.legit ? " (legit)" : "");
-            lines_[6].color = Color::cyan();
+            lines_[7].color = Color::cyan();
             /* the confirm step, word wrapped over the last two lines (the
              * runner-up on the second when the step fits on one) */
             static_assert(sizeof(lines_[0]) == sizeof(Line), "rows are Line structs");
-            const size_t used = wrap_words(h.confirm, lines_[7].text, sizeof(Line), 2, Line::kCols);
-            if (used < 2 && best_[1] >= 0) Fmt{lines_[8].text, sizeof(lines_[8].text)}.s("or ").s(s->hints[best_[1]].label);
-            lines_[7].color = lines_[8].color = Theme::getInstance()->fg_light->foreground;
+            const size_t used = wrap_words(h.confirm, lines_[8].text, sizeof(Line), 2, Line::kCols);
+            if (used < 2 && best_[1] >= 0) Fmt{lines_[9].text, sizeof(lines_[9].text)}.s("or ").s(s->hints[best_[1]].label);
+            lines_[8].color = lines_[9].color = Theme::getInstance()->fg_light->foreground;
         }
     }
     (void)now;

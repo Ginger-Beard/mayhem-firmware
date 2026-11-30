@@ -26,7 +26,8 @@
  *     gain ladder, the trend, and with a GPS fix "go this way" guidance and a
  *     location estimate;
  *   Characterise: mains hum ladder, mains-synchronous fold with a stored A/B
- *     reference, burst timing, Verify (gain step, LO shift, clip), class
+ *     reference, burst timing, the comb of lines around the target (spacing,
+ *     lines, drift: rfi_comb.hpp), Verify (gain step, LO shift, clip), class
  *     hints from /RFIHUNT/HINTS.TXT;
  *   Survey: swept spectrum with live / max / min, noise floor and the
  *     emissions over it, a peak picked as the target;
@@ -79,6 +80,7 @@
 #include "rfi_geo.hpp"
 #include "rfi_verify.hpp"
 #include "rfi_hints.hpp"
+#include "rfi_comb.hpp"
 #include "rfi_pos.hpp"
 #include "rfi_fold.hpp"
 #endif
@@ -166,6 +168,7 @@ struct Scratch {
     uint16_t npolar{0};
     MarkRec marks[kMarksMax]{};
     uint8_t nmarks{0};
+    CombWork comb{}; /* Characterise's comb sweeps */
 };
 
 /* Main view drawing pieces. */
@@ -250,7 +253,7 @@ class RfiHuntView : public View {
     rf::Frequency target() const { return portapack::receiver_model.target_frequency(); }
     uint8_t bw() const { return bw_; }
     uint32_t bw_khz() const;
-    void start_sweep(uint64_t start, uint64_t span, uint16_t points, bool peak);
+    void start_sweep(uint64_t start, uint64_t span, uint16_t points, bool peak, uint16_t avg = 1);
     Scratch* scratch() { return scr_; }
     uint32_t now_ms() const;
     uint32_t now_s() const { return now_ms() / 1000; }
@@ -521,6 +524,22 @@ class CharView : public View, public Screen {
     StepVerdict step_v_{StepVerdict::None};
     LoVerdict lo_v_{LoVerdict::None};
     int32_t ratio_x100_{0};
+    /* Comb: a run of snapshots, each a fine and a coarse sweep (rfi_comb.hpp) */
+    enum class CombStep : uint8_t {
+        Idle,
+        Sweep, /* collecting the sweeps of geometry comb_geom_ */
+        Wait,  /* between snapshots */
+        Done,
+        NoData, /* no sweep came */
+    };
+    CombStep comb_step_{CombStep::Idle};
+    uint8_t comb_geom_{0};
+    uint8_t comb_skip_{0};  /* sweeps still to drop after a rate switch */
+    uint32_t comb_ms_{0};   /* the last sweep, or the start of the wait */
+    uint32_t comb_t0_{0};   /* the run's start */
+    CombSnap comb_snap_[comb_tune::kGeoms]{};
+    CombRun comb_run_{};
+    CombResult comb_{};
     /* hints */
     bool hints_loaded_{false};
     uint8_t hint_bad_{0};
@@ -529,6 +548,14 @@ class CharView : public View, public Screen {
 
     void start_verify();
     void verify_frame(uint32_t now);
+    bool verifying() const { return step_ != Step::Idle && step_ != Step::Done; }
+    bool combing() const { return comb_step_ == CombStep::Sweep || comb_step_ == CombStep::Wait; }
+    void toggle_comb();
+    void comb_sweep(uint8_t geom);
+    void comb_on_sweep(const int16_t* pts, uint16_t n);
+    void comb_frame(uint32_t now);
+    void stop_comb(bool keep);
+    void comb_line(Line& l) const;
     void lo_sweep(uint8_t i);
     void load_hints();
     void match_hints();
@@ -546,13 +573,17 @@ class CharView : public View, public Screen {
     OptionsField field_region_{{UI_POS_X(6), UI_POS_Y(1)}, 5, {{"60 Hz", 60}, {"50 Hz", 50}}};
     OptionsField field_bw_{{UI_POS_X(15), UI_POS_Y(1)}, 4, {{"890k", 0}, {"220k", 1}, {" 55k", 2}, {" 14k", 3}}};
     HumBars bars_{{0, UI_POS_Y(2), UI_POS_MAXWIDTH, 34}};
-    FoldScope scope_{{0, UI_POS_Y(2) + 36, UI_POS_MAXWIDTH, 56}};
-    Line lines_[9]{};
-    LinesWidget text_{{0, UI_POS_Y(2) + 94, UI_POS_MAXWIDTH, UI_POS_HEIGHT(9)}, lines_, 9};
-    Button button_store_{{UI_POS_X_TABLE(4, 0), UI_POS_Y_BOTTOM(3), (Dim)(UI_POS_WIDTH_PERCENT(25) - kButtonGap), UI_POS_HEIGHT(2)}, "Set A"};
-    Button button_clear_{{UI_POS_X_TABLE(4, 1), UI_POS_Y_BOTTOM(3), (Dim)(UI_POS_WIDTH_PERCENT(25) - kButtonGap), UI_POS_HEIGHT(2)}, "Clr A"};
-    Button button_verify_{{UI_POS_X_TABLE(4, 2), UI_POS_Y_BOTTOM(3), (Dim)(UI_POS_WIDTH_PERCENT(25) - kButtonGap), UI_POS_HEIGHT(2)}, "Verify"};
-    Button button_back_{{UI_POS_X_TABLE(4, 3), UI_POS_Y_BOTTOM(3), (Dim)(UI_POS_WIDTH_PERCENT(25) - kButtonGap), UI_POS_HEIGHT(2)}, "Back"};
+    FoldScope scope_{{0, UI_POS_Y(2) + 36, UI_POS_MAXWIDTH, 40}};
+    /* rows: hum, fold, mains, bursts, comb, Verify x2, hint + its confirm x2 */
+    Line lines_[10]{};
+    LinesWidget text_{{0, UI_POS_Y(2) + 78, UI_POS_MAXWIDTH, UI_POS_HEIGHT(10)}, lines_, 10};
+    /* five buttons: columns of 6, 6, 5, 7 and 6 characters, so each label
+     * keeps 8 px from its neighbours */
+    Button button_store_{{UI_POS_X(0), UI_POS_Y_BOTTOM(3), (Dim)(UI_POS_WIDTH(6) - kButtonGap), UI_POS_HEIGHT(2)}, "Set A"};
+    Button button_clear_{{UI_POS_X(6), UI_POS_Y_BOTTOM(3), (Dim)(UI_POS_WIDTH(6) - kButtonGap), UI_POS_HEIGHT(2)}, "Clr A"};
+    Button button_comb_{{UI_POS_X(12), UI_POS_Y_BOTTOM(3), (Dim)(UI_POS_WIDTH(5) - kButtonGap), UI_POS_HEIGHT(2)}, "Comb"};
+    Button button_verify_{{UI_POS_X(17), UI_POS_Y_BOTTOM(3), (Dim)(UI_POS_WIDTH(7) - kButtonGap), UI_POS_HEIGHT(2)}, "Verify"};
+    Button button_back_{{UI_POS_X(24), UI_POS_Y_BOTTOM(3), (Dim)(UI_POS_WIDTH(6) - kButtonGap), UI_POS_HEIGHT(2)}, "Back"};
 };
 
 /* ---- Survey ---- */

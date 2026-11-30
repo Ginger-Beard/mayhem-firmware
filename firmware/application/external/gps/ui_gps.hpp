@@ -1062,7 +1062,8 @@ class GpsView : public View {
                                 SK_FULL,         /* all 32 PRNs, +-7 kHz (no orbits or position) */
                                 SK_FULL_AFTER }; /* all 32 after an assisted search found none */
     SearchKind search_kind_{SK_NONE};
-    /* Stop a running search (the M4 drops it at its next work unit). */
+    /* Stop a search in any state: waiting for the sky cache or the acquisition
+     * image, or running (the M4 drops it at its next work unit). */
     void stop_search();
     bool searching() const { return job_ != JOB_NONE && !done_; }
     bool assisted_possible() const;

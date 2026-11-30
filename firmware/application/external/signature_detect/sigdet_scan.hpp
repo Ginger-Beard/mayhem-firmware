@@ -60,6 +60,7 @@
 #include <cstdint>
 
 #include "sigdet_hum.hpp"
+#include "sigdet_comb.hpp"
 
 namespace ui::external_app::signature_detect {
 
@@ -201,7 +202,7 @@ class ScanEngine {
     static constexpr size_t kMaxEmitters = 48; /* 32 until 2026-11-14 (M4 lent RAM: the map's part, see scan_memory) */
     static constexpr size_t kMaxCombs = 8;
     static constexpr size_t kMaxFloors = 4;
-    static constexpr size_t kMaxLines = 40;
+    static constexpr size_t kMaxLines = sigdet::kCombMaxLines;
     static constexpr size_t kPieces = 8;
 
     using Notify = void (*)(void* ctx, const ScanEvent& e);
@@ -276,23 +277,9 @@ class ScanEngine {
         uint8_t fill;    /* wide runs: % within 3 dB of the plateau */
         bool comb;       /* holds a tooth of the window's comb */
     };
-    struct Line {
-        uint32_t p16; /* position, 1/16 point */
-        uint8_t ex;   /* over floor, 0.5 dB */
-        uint8_t duty; /* % of looks >= floor + 6 dB */
-        bool pulsed;  /* from the max hold, not always on */
-    };
-    struct CombFit {
-        bool ok;
-        bool pulsed;
-        uint32_t sp16;    /* spacing, 1/16 point */
-        uint32_t first16; /* first tooth */
-        uint16_t teeth;   /* matched */
-        uint16_t places;  /* grid places from first to last */
-        uint8_t level;    /* mean tooth over floor, 0.5 dB */
-        uint8_t step;     /* median neighbour step, 0.5 dB */
-        uint8_t duty;     /* mean of the teeth's duty, % */
-    };
+    /* The comb search's types (common/sigdet_comb.hpp, shared with RFI Hunt). */
+    using Line = sigdet::CombLine;
+    using CombFit = sigdet::CombFit;
     static constexpr size_t kMaxRuns = 24;
     size_t run_count() const { return nruns_; }
     const Run& run(size_t i) const { return runs_[i]; }

@@ -512,14 +512,14 @@ void RfiHuntView::set_radio(Radio r) {
     smooth_.reset();
 }
 
-void RfiHuntView::start_sweep(uint64_t start, uint64_t span, uint16_t points, bool peak) {
+void RfiHuntView::start_sweep(uint64_t start, uint64_t span, uint16_t points, bool peak, uint16_t avg) {
     if (!scr_) return;
     radio_ = Radio::Sweep;
     spec_an::Sweep::Params p{};
     p.start = start;
     p.span = span;
     p.points = points;
-    p.avg = 1;
+    p.avg = avg ? avg : 1;
     p.detector = peak ? spec_an::Detector::Peak : spec_an::Detector::Average;
     /* a range within one tune repeats its capture every DMA buffer: paced */
     p.frame_paced = span < 12000000;

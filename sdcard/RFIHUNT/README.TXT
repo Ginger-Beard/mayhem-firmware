@@ -29,7 +29,8 @@ The target is one frequency plus one meter bandwidth (890, 220, 55 or 14 kHz).
 All five screens share it, so what you pick on one is what the next one uses.
 
 Hunt        the main screen: level bar, history graph, tone, gain, guidance.
-Characterise  what is the target? Mains hum, fold scope, bursts, Verify, hints.
+Characterise  what is the target? Mains hum, fold scope, bursts, comb, Verify,
+              hints.
 Survey      a swept spectrum with a noise floor; pick an emission as target.
 Bearings    save compass bearings, or turn on the spot; least squares fix.
 Log         log state, marks, KML / GPX export, setup values.
@@ -96,6 +97,27 @@ Set A        keeps the current fold as the reference signature (saved in the
              circular correlation at the best lag.
 Mains        the mains frequency estimate, and the burst period, width and
              duty from the meter's pulse timing (one block is 0.256 ms).
+Comb         press Comb to measure the comb of regularly spaced lines around
+             the target (a switching supply, an inverter, a charger, a
+             clocked network). A run takes about 9 s: 8 snapshots, each a
+             fine sweep (400 kHz wide, points 1.25 kHz apart) and a coarse one
+             (2 MHz, 6.27 kHz apart) centred on the target. The hum ladder and
+             fold pause meanwhile. Press again (Stop) to end it early. The
+             row shows the spacing, the lines on the grid and the drift:
+               Comb 61.03k 33ln stable     a steady comb (crystal clocked)
+               Comb 40.04k 50ln drift 14.00k  the line nearest the target
+                                              moved 14 kHz during the run
+               No comb found (8 snapshots)
+             Green: confidence 60 % or more, yellow 30 % or more (teeth, how
+             well they fill the grid, their level, and the share of snapshots
+             that found the comb; the number is in the log). The spacing it
+             can see: about 10 to 400 kHz (6 teeth or more filling 70 % of
+             their grid, at most a fifth of the sweep apart; under 10 kHz only
+             the 40 strongest teeth count). "Stable" needs the line followed
+             in 3 snapshots and within half a point (0.6 kHz fine, 3.1 kHz
+             coarse) and the spacing within its precision. A dithered supply
+             smears its lines into humps and may not measure as a comb. The
+             comb search is Signature Detect's (its interference scan).
 Verify       a short sequence that guards against false emitters: two narrow
              sweeps with the target at different places in the tuned slice
              (the LO shift), then an 8 dB LNA step on the meter (down, or up
@@ -108,8 +130,11 @@ Verify       a short sequence that guards against false emitters: two narrow
 Hints        the two best classes from /RFIHUNT/HINTS.TXT for what has been
              measured so far, each with its confirm step. A class shows only
              once everything its line names has been measured and matches,
-             and never outside its band. A hint is not a verdict: do the
-             confirm step.
+             and never outside its band. Classes with a comb spacing need a
+             finished Comb run whose spacing falls in their range; a run that
+             finds no comb, or one out of range, keeps them out. On equal
+             scores a comb range at most half as wide as the other shows
+             first. A hint is not a verdict: do the confirm step.
 
 The mains region (60 Hz or 50 Hz) is set on the Characterise screen and in
 Log > Setup. It decides which harmonic ladder is bright, the fold period, and
@@ -177,6 +202,12 @@ key=value pairs separated by ';'. Events:
   HUM       hum verdict: gate, line or none, harmonics, best dB, clip count
   FOLD_REF  a reference fold was stored: peaks and contrast
   VERIFY    gain-step and LO-shift verdicts, ratio, SNR, clip
+  COMB      a finished (or stopped) Comb run: kind comb, pcomb (lines not on
+            in every sweep) or none; level = mean tooth over the floor (dB);
+            spacing_hz, lines, conf (0-100), drift (stable, drifts or
+            unknown), drift_sp_hz and drift_line_hz (max - min during the
+            run), tol_hz (spacing precision), res_hz (point spacing),
+            tooth_khz (the line followed), snaps, found, secs
   EMIS      a Survey emission picked: SNR, width, occupancy, swing
   BRG       a bearing saved: bearing, x, y, position and heading source
   FIX       the bearing fix: x, y, rms, bearings used
