@@ -811,11 +811,14 @@ static void cmd_appstart(BaseSequentialStream* chp, int argc, char* argv[]) {
     if (!top_widget) return;
     auto nav = static_cast<ui::SystemView*>(top_widget)->get_navigation_view();
     if (!nav) return;
-    if (nav->StartAppByName(argv[0])) {
-        chprintf(chp, "ok\r\n");
-        return;
-    }
-    bool ret = ui::ExternalItemsMenuLoader::run_external_app(*nav, argv[0]);
+    // Start the app with the UI thread parked at a safe point, as ui_tree and screenframe do. This
+    // shell thread runs at a higher priority than the UI thread, so without this the push can land
+    // while the UI thread is preempted in the middle of a paint pass: it then paints the home view
+    // that was just detached, and has_focus() on one of its buttons stops the firmware with
+    // "parent_ is null". The new view's message handlers also stay quiet until it is fully built.
+    evtd->enter_shell_working_mode();
+    const bool ret = nav->StartAppByName(argv[0]) || ui::ExternalItemsMenuLoader::run_external_app(*nav, argv[0]);
+    evtd->exit_shell_working_mode();
     if (!ret) {
         chprintf(chp, "error\r\n");
         return;
