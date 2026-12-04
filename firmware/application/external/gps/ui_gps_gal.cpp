@@ -211,7 +211,7 @@ bool GpsView::gal_in_fix(int prn) const {
 void GpsView::gal_fix_text(char* b, size_t n, bool alone) const {
     Fmt f{b, n};
     if (alone && alone_n_) {
-        f.s("E alone: ").u(alone_n_).s(" sat ");
+        f.s("E alone ").u(alone_n_).s(": "); /* "E alone 4: 16 m off" (<= 22) */
         if (alone_dm_ == 0xFFFF)
             f.s("no GPS");
         else

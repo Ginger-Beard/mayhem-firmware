@@ -102,10 +102,11 @@ void GpsView::log_header() {
 
 void GpsView::log_start_row() {
     Fmt f = log_row("START");
-    char lbl[8];
-    std::memcpy(lbl, VERSION_STRING, std::min(sizeof(lbl) - 1, std::strlen(VERSION_STRING)));
-    lbl[std::min(sizeof(lbl) - 1, std::strlen(VERSION_STRING))] = 0;
-    f.c(',').s(lbl).c(',').u(static_cast<uint32_t>(receiver_model.lna())).c(',').u(static_cast<uint32_t>(receiver_model.vga())).c(',').u(receiver_model.rf_amp() ? 1u : 0u);
+    /* the whole version string (it was cut to 7 characters); builds with one
+     * version string differ in the build column (compile date and time) */
+    f.c(',');
+    put_text(f, VERSION_STRING);
+    f.c(',').u(static_cast<uint32_t>(receiver_model.lna())).c(',').u(static_cast<uint32_t>(receiver_model.vga())).c(',').u(receiver_model.rf_amp() ? 1u : 0u);
     f.c(',').u(portapack::get_antenna_bias() ? 1u : 0u).c(',').d(utc_off_min_).c(',').u(pos_valid_ ? 1u : 0u);
     if (pos_valid_) {
         f.c(',').u(pos_.source).c(',').d(saved_position::age_s(pos_.time, saved_position::now_fat())).c(',').u(pos_.acc_m).c(',').d(pos_.lat_e7).c(',').d(pos_.lon_e7).c(',').d(pos_.alt_m);
@@ -121,6 +122,18 @@ void GpsView::log_start_row() {
     f.c(',').u(static_cast<uint32_t>(heap)).c(',').u(static_cast<uint32_t>(sizeof(GpsScratch)));
     f.c(',').u(view_fix_.method()).c(',').u(tab_view_.selected()).c(',').s(log_name_);
     f.c(',').u(gal_on_ ? 1u : 0u).c(',').u(sys_view_).c(',').u(iq_conj_);
+    f.c(',');
+    put_text(f, __DATE__ " " __TIME__);
+    log_end(f);
+}
+
+/* The log ends (app exit, Log unticked): rows = rows of this log so far, this
+ * one included (the header lines are not counted), dropped = rows the ring
+ * had no room for, errors = card errors. */
+void GpsView::log_stop_row(const char* why) {
+    if (!log_active()) return;
+    Fmt f = log_row("STOP");
+    f.c(',').s(why).c(',').u(mem_->log.rows - log_rows0_ + 1).c(',').u(mem_->log.dropped).c(',').u(log_errs_);
     log_end(f);
 }
 
@@ -202,6 +215,7 @@ void GpsView::log_open() {
         return;
     }
     log_pos_ = static_cast<uint32_t>(log_file_->size());
+    if (!log_pos_) log_rows0_ = mem_ ? mem_->log.rows : 0; /* a new file: STOP's rows count from here */
     log_err_ = nullptr;
     if (!log_started_) {
         log_started_ = true;

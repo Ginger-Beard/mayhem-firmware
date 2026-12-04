@@ -34,7 +34,7 @@ whole APPS folder after every firmware update. The app loads the search
 image when it opens and swaps to the tracking image (and back) by itself;
 the swap takes a fraction of a second. If a file is missing, damaged or from
 another build, the Fix and Heard tabs say so in red ("GPS_L1A.BIN:
-missing", "... other firmware version", "... damaged") and searching is
+missing", "... other firmware", "... damaged") and searching is
 off; the Passes tab still works. Copy the files and press Get fix (or
 Search) again.
 
@@ -42,14 +42,19 @@ The bundled almanac
 -------------------
 ALMANAC.TXT is the US Coast Guard NAVCEN almanac downloaded 2026-11-13: GPS
 week 2445, time of applicability 61440 s = 2026-11-15 17:04 UTC. The app
-shows its age in days (Passes tab: "Alm 31 3d"; Fix tab: "almanac 3 d old").
+shows its age in days (Passes tab: "Alm 31 3d"; Fix tab, Snapshot: "Coarse
+fix: almanac 3 d old" before a fix, "almanac 3 d, est. +/-600 m" with one).
 How good a coarse fix is, by almanac age (measured with this app's own code
 against a day of broadcast ephemerides, 2020 and 2026, 7 satellites heard):
   under 2 days   about 0.4 km typical, 0.7 km for 9 fixes in 10
   1 week         about 1.5 km typical, 3 km
   2 weeks        about 3 km typical, 10 km
   1 month        about 10 km typical, 30 km; many fixes refused
-  over 30 days   refused ("Almanac is 45 d old, max 30")
+  over 30 days   refused: Snapshot's Get fix says "Almanac is 45 d old, max
+                 30:" "too old for a fix" and does not start (unless a
+                 fresh EPHEM.RNX gives the orbits). Autonomous still runs:
+                 it skips the coarse fix and waits for the ephemerides it
+                 decodes itself.
 So this file gives fixes until about 2026-12-15 (the Fix tab shows "until
 15 Dec"), good to a km or two until about 2026-11-25: REPLACE IT ABOUT ONCE A
 MONTH to keep the coarse fix working. The sky plot, the search and the
@@ -66,14 +71,15 @@ Better accuracy (optional): EPHEM.RNX
 A broadcast ephemeris holds exact orbits, each valid for about 4 hours; a
 daily file holds every 2-hour update of the day, so a file for TODAY (UTC)
 covers the whole day and the Fix tab then says "Precise". An older file is
-ignored ("EPHEM.RNX is 2d00 old (max 4h)") and the almanac is used. Sources:
+ignored and the almanac is used; the Fix tab (Snapshot) then says "EPHEM.RNX
+2d old (max 4h)" (or "... 5h20 old ...", "EPHEM.RNX is for a later day").
+Sources:
   BKG (no login): https://igs.bkg.bund.de/root_ftp/IGS/BRDC/<year>/<day of year>/
      BRDC00WRD_R_<year><doy>0000_01D_MN.rnx.gz  (multi-GNSS; GPS records used)
   NASA CDDIS (Earthdata login): https://cddis.nasa.gov/archive/gnss/data/daily/
      <year>/brdc/brdc<doy>0.<yy>n.gz  (GPS only, RINEX 2)
-Unzip (gzip) and save as /GPS/EPHEM.RNX. A PC helper does the BKG download:
-mayhem-build/tools/gps_fetch_ephemeris.sh (prints the URL it uses). Only GPS
-records are read; a multi-GNSS file (about 10 MB) takes a while to read.
+Unzip (gzip) and save as /GPS/EPHEM.RNX. Only GPS records are read; a
+multi-GNSS file (about 10 MB) takes a while to read.
 RINEX 4 is not supported.
 
 TLE.TXT (two-line elements)
@@ -92,7 +98,7 @@ Meteor) days to two weeks. The ISS also changes orbit with each reboost, after
 which an older set is minutes off at once. Pass times drift by seconds per
 day at first, then faster; the Doppler correction suffers in proportion (see
 "Follow"). The satellite page shows the age yellow after 7 days and red "too
-old to point by" after 14; the Passes tab says "TLE 20 d old: refresh (max
+old to point by" after 14; the Passes tab says "TLE 20d old: refresh (max
 14)". Refresh about weekly before you go out, by copying (no login):
   https://celestrak.org/NORAD/elements/gp.php?GROUP=amateur&FORMAT=TLE
   (all amateur satellites; the SATFREQ ones are kept, see above) and, for the
@@ -133,7 +139,7 @@ Passes, the sky plot and the fix need your rough position and UTC:
   standard time and the app uses it. With that setting OFF, the clock shows
   whatever you set: enter the offset in force (-4 in US summer, -5 in winter).
   The tab shows "Local" (the clock) and "UTC" (what the app computes with);
-  with Zone 0 it warns "Zone 0: clock must be UTC!". Check the UTC line
+  with Zone 0 it warns "Zone 0 needs a UTC clock". Check the UTC line
   against a phone. The fix needs UTC within about 30 s.
 
 Autonomous fix (Fix tab, method "Autonomous")
@@ -145,6 +151,22 @@ from the almanac at once if one is on the card, then "Upgrading: n of 4
 ephemerides" while it tracks (each satellite needs about 30 s of clean signal),
 then "PRECISE" (a few metres; "Err est." is an estimate). Keep it outdoors with
 open sky and the active antenna powered. Stop works at any time.
+One job at a time: the receiver serves either a Heard search, a Snapshot fix
+or an Autonomous run, from the moment it is asked for (also while it waits:
+"Preparing: sky first...") until it ends or is stopped. Get fix reads "Stop"
+while the Fix tab's job runs or waits, whichever method the wheel shows: turn
+the wheel to Snapshot during an Autonomous run and the tab keeps showing the
+Autonomous run, the bottom row says "Autonomous runs: Stop first", and the
+button stops that run (it does not start a Snapshot fix; press Get fix again
+for that). The same holds the other way ("Snapshot runs: Stop first"). A new
+request never replaces the job that runs or waits, on either tab: with a
+Heard search running or waiting, Get fix does nothing and the Fix tab's
+bottom row says "Busy: search on Heard tab"; with a Fix tab job running or
+waiting, Heard's Search and Stop do nothing and Heard's second row says
+"Busy: Snapshot on Fix tab" (or "Busy: Autonomous on Fix tab"). The Heard
+tab shows a Fix tab search as "Fix tab: sky first..." and "Fix: Assisted
+5/9 40%". Stop it on the tab that started it. A finished Heard or Snapshot
+search (its result on screen) is not a job: the next request simply starts.
 With fewer than 6 heard there is no coarse fix: the tab then says "Heard 3,
 4 needed: tracking" (or "Heard 5: waiting for eph" with 4 or more tracked)
 and shows per tracked satellite which of subframes 1-3 it has so far
@@ -203,13 +225,18 @@ the shell command "asyncmsg enable".
 Every row starts with ms (since power-on), utc (unix seconds: from the
 satellites once the app has GPS time, else clock minus Zone) and a type. The
 file starts with a header line and one "#TYPE,..." line per row type. Types:
-  START   fw build, LNA, VGA, amp, antenna power as read (0/1), Zone minutes,
+  START   fw (the whole version string), LNA, VGA, amp, antenna power as
+          read (0/1), Zone minutes,
           saved position (valid, source, age s, accuracy m, lat/lon 1e-7 deg,
           alt m), almanac count and age (days x10), ephemerides, TLEs, clock
           (yyyymmddhhmmss as shown), clock UTC (unix s), free heap, lent RAM
           bytes, Fix method (0 snapshot, 1 autonomous), tab, file name, E1 box
           (0/1), System wheel (0 All L1, 1 GPS, 2 Galileo, 3 BeiDou,
-          4 GLONASS, 5 SBAS), I/Q correction (0/1)
+          4 GLONASS, 5 SBAS), I/Q correction (0/1), build (the app's compile
+          date and time: builds with one version string differ here)
+  STOP    the log closed: why (exit | log_off), rows (this log's rows, the
+          STOP row included, the header lines not counted), dropped (rows the
+          RAM queue had no room for), errors (card errors)
   SEC     every second: job (0 none, 1 Heard, 2 Fix, 3 Autonomous), done,
           tracking, search (1 assisted, 2 full, 3 full after assisted), baseband
           state (0 idle, 1 capturing, 2 searching, 3 refining, 4 done,
@@ -255,6 +282,8 @@ file starts with a header line and one "#TYPE,..." line per row type. Types:
   UI      what you did, in order with the rest: event (getfix / stop /
           method / tab / e1 / log / setclock / savepos / heard_search /
           heard_stop / ant_power: switched by you, read only here), detail
+          ("refused: ..." when another job ran or waited and the press did
+          nothing; see "One job at a time" under "Autonomous fix")
   SR      each search result (after every search): search number, search
           kind, snapshot ms, PRN, searched, detected, seen once only, refined,
           peak/mean x100, threshold x100, C/N0 x10, Doppler Hz, code phase
@@ -299,7 +328,8 @@ file starts with a header line and one "#TYPE,..." line per row type. Types:
           1e-7 deg, alt m, speed cm/s; PVT also: satellites below the 5 deg
           mask left out, mean troposphere and ionosphere corrections m x10,
           ionosphere source (0 none, 1 decoded off the air, 2 cached),
-          systems in it (G GPS / GE GPS + Galileo), Galileo satellites used
+          systems in it (G GPS / GE GPS + Galileo / E Galileo only),
+          Galileo satellites used
   IONO    the ionosphere source in use changed: none / air / cache, age of
           the cached set h, alpha0-3 x1e9, beta0-3
   SCREEN  the Fix tab's rows (joined by |) whenever they change, with the
@@ -405,14 +435,16 @@ The log holds your position: keep it to yourself.
 
 System wheel (Heard and Passes)
 -------------------------------
-The "System" field (top of Heard, above the list on Passes; turn the wheel
-on it) chooses what the two tabs show: All L1 (default), GPS, Galileo,
-BeiDou, GLONASS, SBAS. Rows carry the system's letter: G GPS, E Galileo,
+The System field (no label: the field reading "All L1", "GPS", ... at the
+top of Heard and above the list on Passes; turn the wheel on it) chooses
+what the two tabs show: All L1 (default), GPS, Galileo, BeiDou, GLONASS,
+SBAS. Rows carry the system's letter: G GPS, E Galileo,
 C BeiDou, R GLONASS, S SBAS (S131 = PRN 131). What each system is today:
   GPS      received and decoded (search, tracking, fix).
   Galileo  predictions, and with the "E1" box (Heard, top row) an aided
-           search: heard / not found with C/N0, then tracking (see "Galileo
-           E1 search" below); not decoded yet, not in the fix.
+           search: heard / not found with C/N0, then tracking; the pages are
+           decoded and tracked Galileo satellites are in the fix by default
+           (gal_fix=1; see "Galileo E1 search" below).
   BeiDou   predictions only. Its L1 signal B1C comes only from the BDS-3
            satellites C19-C58; B1I (1561 MHz) needs its own tuning.
   GLONASS  predictions only: its signals are at 1598-1606 MHz, a tuning of
@@ -443,8 +475,8 @@ the receiver looks for the Galileo satellites that GNSSALM.TXT puts above
 predicted from the fix, GPS time and the orbit, and only a small window
 around them is searched, in the M4 time the GPS tracking leaves (32 ms of
 signal per satellite; with 8 GPS channels it takes ~1-3 s per satellite,
-well under a minute for all). System wheel on Galileo: "E31 38 dB-Hz
-heard", "E23 not found", "searching".
+well under a minute for all). System wheel on Galileo: "E31 el62 38 dB-Hz
+heard", "E23 el40 not found", "E05 el12 searching" (el = elevation, deg).
 A satellite heard goes on to a Galileo tracking channel when the M4 has
 time for it: "E31 el62 40 dB trk CS" (E1C C/N0; CS = its pilot's secondary
 code found: a verified Galileo signal; then " N" once its navigation pages
@@ -475,7 +507,7 @@ residuals no worse; else the GPS-only fix stays. The Fix tab says which:
 "Used G6+E3 HDOP 1.1 chk T" and "Galileo in fix: G6+E3 own clk" (offset
 solved) or "... GGTO", else "Galileo fix: waiting ephemeris" (or why it is
 out). The System wheel on Galileo also solves Galileo alone when 4 or more
-are in the input (Heard Galileo page: "E alone: 4 sat 16 m off" = its
+are in the input (Heard Galileo page: "E alone 4: 16 m off" = its
 distance from the GPS-only fix; with 4 satellites it cannot be checked).
 To keep Galileo out of the fix (tracking and pages still logged): set
 gal_fix=0 in /SETTINGS/rx_gps.ini (default 1).
@@ -497,10 +529,11 @@ the satellites that should be up, around their expected Doppler (faster);
 without them all 32 (slow; the list says why). A satellite is reported as
 heard only when a SECOND snapshot, taken after the first search, finds it
 again at the same Doppler with its code phase moved as that Doppler predicts
-("Confirming ..."). One-off peaks are listed grey as "G13? once, not
-confirmed" and not counted. The list shows each confirmed satellite with a
+("Confirming ..."). One-off peaks are listed grey as "G13? once,
+unconfirmed" and not counted. The list shows each confirmed satellite with a
 C/N0 bar (dB-Hz; 38 and up is good) and its Doppler in kHz; the top line
-says "Heard 3 of 6 for a fix" until there are enough.
+says "Heard 3 of 6, assisted" (or ", full search": what was searched) until
+there are enough for a fix, then "Heard 7, assisted".
 The second line is the measured input level ("Level x.x LSB", rms per
 component, DC removed). Target 4-30 LSB: below 1.5 LSB the ADC is starved
 and the app does not search ("Signal too low"); below 4 the list ends with
@@ -517,8 +550,10 @@ bar or Settings > Radio).
 
 Fix tab (your position)
 -----------------------
-"Get fix" records 20 ms, searches the satellites that should be up, confirms
-them and solves the position. 6 or more satellites are needed (the sixth
+Method wheel (top left): Autonomous (the tab opens on it; see "Autonomous
+fix" above) or Snapshot, one step left. Snapshot: "Get fix" records 20 ms,
+searches the satellites that should be up, confirms them and solves the
+position. 6 or more satellites are needed (the sixth
 checks the other five). Two kinds of result:
 - COARSE (default, from the bundled almanac): "COARSE fix from the almanac",
   "almanac 3 d, est. +/-600 m" (about 2 fixes in 3 are within the estimate).
@@ -532,13 +567,13 @@ the screen and touch keep working ("Stop" cancels). "Save pos" writes
 acc_m: e.g. 600 for a coarse fix), which Signature Detect's Setup "Load" and
 the Passes tab use. When something is missing the tab says what, why and
 what to do (no position, no almanac, almanac too old, too few satellites).
-"Autonomous" (decoding the orbits from the satellites, no files) is not
-available yet; the tab says so.
+Only one job runs at a time (see "Autonomous fix" above: what Get fix does
+while an Autonomous run or a Heard search runs or waits).
 
 Passes tab
 ----------
 Top: your position, the clock (Local), UTC, Zone, what was loaded ("Alm 31
-3d Eph 0 TLE 5": counts, almanac age). Sky plot ("GPS now"): GPS satellites
+3d Eph 0 TLE 5": counts, almanac age). Sky plot ("Sky now"): GPS satellites
 above the horizon (green, PRN numbers) and TLE satellites (orange). Right:
 GPS satellites up (PRN, elevation, azimuth). Bottom: the next pass of each
 TLE satellite in the next 24 h, soonest first: "in 1h05 47d 9m" = rises in
@@ -606,8 +641,10 @@ goes to the menu. Receive only; the antenna-power setting is never changed
   polarisation turns; rotating a linear panel by 90 deg often brings it back.
   A transmitter that just stops (repeater idle, ISS crew not talking) drops
   in one step and gives no hint.
-- "TLE 3 d, Doppler err ~0.3 kHz": the estimated tuning error, from a clock
-  error of 5 s (the PortaPack clock is set by hand and drifts), the TLE age
+- "TLE 3 d, Doppler err ~300 Hz" (from 1 kHz up in kHz: "~1.2 kHz"; "TLE
+  15 d: too old, refresh" in red after 14 days): the estimated tuning error,
+  from a clock error of 5 s (the PortaPack clock is set by hand and drifts),
+  the TLE age
   (about 1 km + 1.5 km per day along the orbit) and a 5 km position error, at
   the present Doppler rate. Measured on an ISS pass (max 13 deg) with this
   app's code: 5 s of clock error gives up to 280 Hz at 437.8 MHz (93 Hz at

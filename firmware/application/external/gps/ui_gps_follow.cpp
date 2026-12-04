@@ -124,6 +124,26 @@ void FollowView::HistStrip::paint(Painter& painter) {
     }
 }
 
+void FollowView::MeterBar::getAccessibilityText(std::string& result) {
+    char b[56];
+    Fmt f{b, sizeof(b)};
+    if (!m_.any())
+        f.s("no level");
+    else
+        f.s("level ").d(m_.level()).s(" peak ").d(static_cast<int32_t>(std::lround(m_.peak()))).s(" min ").d(m_.min()).s(" max ").d(m_.max());
+    if (sq_ > kSqOff) f.s(" sq ").d(sq_);
+    result.assign(b, f.len());
+}
+
+void FollowView::HistStrip::getAccessibilityText(std::string& result) {
+    char b[24];
+    Fmt f{b, sizeof(b)};
+    const uint32_t n = m_.columns_done();
+    f.s("cols ").u(n < static_cast<uint32_t>(Meter::kHist) ? n : static_cast<uint32_t>(Meter::kHist));
+    if (n) f.s(" last ").d(m_.hist(Meter::kHist - 1));
+    result.assign(b, f.len());
+}
+
 /* ---------------------------------------------------------------- view */
 
 FollowView::FollowView(NavigationView& nav, FollowCtx* ctx)
@@ -134,7 +154,8 @@ FollowView::FollowView(NavigationView& nav, FollowCtx* ctx)
           app_settings::Mode::RX,
           {{"snd"sv, &snd_},
            {"sq_db"sv, &sq_db_}}},
-      text_name_{{0, UI_POS_Y(1), UI_POS_WIDTH(13), UI_POS_HEIGHT(1)}, name_, 1, &ui::font::fixed_8x16},
+      /* the small font: a 16-character TLE name fits beside the downlink field (20 columns) */
+      text_name_{{0, UI_POS_Y(1) + 4, UI_POS_WIDTH(13), 8}, name_, 1, &ui::font::fixed_5x8},
       field_dl_{{UI_POS_X(14), UI_POS_Y(1)}, 16, {}},
       text_freq_{{0, UI_POS_Y(2), UI_POS_MAXWIDTH, UI_POS_HEIGHT(1)}, freq_, 1, &ui::font::fixed_8x16},
       big_dir_{{0, UI_POS_Y(4), UI_POS_MAXWIDTH, 32}},
