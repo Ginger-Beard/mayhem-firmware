@@ -45,6 +45,7 @@
 #include "sigdet_sig.hpp"
 #include "sigdet_survey.hpp"
 #include "sigdet_track.hpp"
+#include "sigdet_pulse.hpp"
 #include "sigdet_zwnet.hpp"
 #include "sigdet_capture.hpp"
 #include "sigdet_log.hpp"
@@ -832,6 +833,7 @@ class TrackView : public View {
     bool clip_{false};
     bool audio_started_{false};
     SignatureDetectMeterMessage last_{};
+    sigdet::PulseGate pulse_{}; /* the meter's pulse timing, only when regular (sigdet_pulse.hpp) */
     uint32_t meter_rx_{0};
 
     void retune();

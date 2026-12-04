@@ -18,4 +18,6 @@ NB,label=ACARS 131.725,kind=radio,f=131.725,bw=25,db=8,duty=1-60,valid=doc
 # VDL mode 2 common signalling channel.
 NB,label=VDL2 136.975,kind=radio,f=136.975,bw=25,db=8,duty=1-60,valid=doc
 # Emergency / guard frequency (any carrier there: voice or a beacon).
-NB,label=Guard 121.5,kind=radio,f=121.500,bw=25,db=8,valid=doc
+# Guard is AM voice or an ELT sweep tone, both long: min=50 (50 ms of
+# looks in a row). ACARS / VDL2 / ADS-B bursts are short: no min=.
+NB,label=Guard 121.5,kind=radio,f=121.500,bw=25,db=8,min=50,valid=doc

@@ -16,4 +16,6 @@ NB,label=P25 CC example,kind=radio,f=851.025,bw=25,db=6,duty=80-100,valid=doc
 # Replace f= and the timing with what a local system does.
 NB,label=NXDN example,kind=radio,f=451.000,bw=25,db=8,duty=1-60,valid=doc
 # EXAMPLE placeholder: a narrow carrier that keys up now and then.
-NB,label=UHF example,kind=radio,f=455.000,bw=25,db=8,valid=doc
+# Analog voice: min=50 (50 ms of looks in a row). The control channels
+# already need 80 % duty; NXDN example keeps duty= only.
+NB,label=UHF example,kind=radio,f=455.000,bw=25,db=8,min=50,valid=doc

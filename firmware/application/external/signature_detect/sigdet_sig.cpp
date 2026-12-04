@@ -684,6 +684,9 @@ const char* SigParser::parse_line(const char* line, size_t len) {
                 if (!parse_range(f.vb, f.ve, 60000, lo, hi) || !hi) return "burst: lo-hi ms";
                 r.burst_lo = static_cast<uint16_t>(lo);
                 r.burst_hi = static_cast<uint16_t>(hi);
+            } else if (f.key("min")) {
+                if (!parse_uint(f.vb, f.ve, kNbMinMsMax, v)) return "min not 0..250 ms";
+                r.min_ms = static_cast<uint8_t>(v);
             } else if (f.key("period")) {
                 if (!parse_range(f.vb, f.ve, 60000, lo, hi) || !hi) return "period: lo-hi ms";
                 r.period_lo = static_cast<uint16_t>(lo);
@@ -969,6 +972,12 @@ void SigParser::finish() {
             reject(r.line, "no band holds f");
             continue;
         }
+        /* min= is measured within one dwell: it must be shorter. */
+        const uint32_t dwell_ms = (r.band >= BAND_X0 ? c.bands[r.band - BAND_X0].dwell_cs : kBands[r.band].dwell_cs) * 10u;
+        if (r.min_ms && r.min_ms >= dwell_ms) {
+            reject(r.line, "min: over the dwell");
+            continue;
+        }
         c.band_bits |= static_cast<uint16_t>(1u << r.band);
         c.nb[keep++] = r;
         c.report.nb++;
@@ -1077,12 +1086,13 @@ void nb_look(const SigClass& cls, NbState* st, const int16_t* cdb, const RfEngin
             if (rel > best) best = rel;
         }
         if (best > s.max_cdb) s.max_cdb = static_cast<int16_t>(best > 32767 ? 32767 : best);
-        if (s.n >= NbState::kLooks) continue;
-        if (best >= cls.nb[i].min_db * 100) {
+        /* Every look counts in n (the look time); the first kLooks are
+         * kept as bits. */
+        if (s.n < NbState::kLooks && best >= cls.nb[i].min_db * 100) {
             s.bits[s.n >> 3] |= static_cast<uint8_t>(1u << (s.n & 7));
             s.on++;
         }
-        s.n++;
+        if (s.n < 0xFFFF) s.n++;
     }
 }
 
@@ -1090,13 +1100,14 @@ NbResult nb_eval(const NbRule& r, const NbState& s, uint16_t dwell_ms) {
     NbResult res{};
     res.max_cdb = s.max_cdb;
     if (!s.active || !s.n) return res;
-    res.duty = static_cast<uint8_t>(s.on * 100u / s.n);
+    const size_t rec = s.n < NbState::kLooks ? s.n : NbState::kLooks; /* looks kept as bits */
+    res.duty = static_cast<uint8_t>(s.on * 100u / rec);
     /* Runs of looks with energy: whole ones (not touching the dwell's ends)
      * give the burst length, run starts the period. */
-    uint32_t whole = 0, whole_len = 0, starts = 0, first = 0, last = 0;
+    uint32_t whole = 0, whole_len = 0, starts = 0, first = 0, last = 0, longest = 0;
     size_t run = 0;
-    for (size_t k = 0; k <= s.n; k++) {
-        const bool on = k < s.n && ((s.bits[k >> 3] >> (k & 7)) & 1);
+    for (size_t k = 0; k <= rec; k++) {
+        const bool on = k < rec && ((s.bits[k >> 3] >> (k & 7)) & 1);
         if (on) {
             if (!run) {
                 if (k > 0) {
@@ -1107,7 +1118,8 @@ NbResult nb_eval(const NbRule& r, const NbState& s, uint16_t dwell_ms) {
             }
             run++;
         } else if (run) {
-            if (k < s.n && k - run > 0) {
+            if (run > longest) longest = static_cast<uint32_t>(run);
+            if (k < rec && k - run > 0) {
                 whole++;
                 whole_len += run;
             }
@@ -1115,14 +1127,22 @@ NbResult nb_eval(const NbRule& r, const NbState& s, uint16_t dwell_ms) {
             run = 0;
         }
     }
+    /* The look time from every look of the dwell (the bits stop at kLooks). */
     const uint32_t look_us = dwell_ms * 1000u / s.n;
     if (whole) res.burst_ms = static_cast<uint16_t>(whole_len * look_us / whole / 1000u);
     if (starts >= 2) res.period_ms = static_cast<uint16_t>((last - first) * look_us / (starts - 1) / 1000u);
+    /* Longest run: k looks in a row prove (k - 1) look times of energy (the
+     * burst may have begun just before the first and ended just after the
+     * last, or not); one over every look of the dwell, the dwell. */
+    const bool all = longest == s.n; /* every look of the dwell (not only every kept one) */
+    const uint32_t run_us = all ? dwell_ms * 1000u : (longest ? (longest - 1) * look_us : 0);
+    res.run_ms = static_cast<uint8_t>(run_us / 1000u > 255 ? 255 : run_us / 1000u);
     /* Two looks at least: one noise peak over db= is not a signal. */
     if (res.max_cdb < r.min_db * 100 || s.on < 2) return res;
     if (res.duty < r.duty_lo || res.duty > r.duty_hi) return res;
     if (r.burst_hi && (!whole || res.burst_ms < r.burst_lo || res.burst_ms > r.burst_hi)) return res;
     if (r.period_hi && (starts < 2 || res.period_ms < r.period_lo || res.period_ms > r.period_hi)) return res;
+    if (r.min_ms && !all && run_us < r.min_ms * 1000u) return res;
     res.match = true;
     return res;
 }

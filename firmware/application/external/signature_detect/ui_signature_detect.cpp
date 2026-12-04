@@ -2831,7 +2831,7 @@ void SignatureDetectView::report_sig(Tracker::Event ev, const Entity& e) {
         if (drop && e.requeued) f.s(";requeued=1"); /* pairs with the NEW and the DROP why=evicted before it */
         if (nr) {
             const NbResult& r = sig_mem_->nb_last[e.why];
-            f.s(";conf=low;duty=").d(r.duty).s(";runs=").d(r.runs).s(";burst_ms=").d(r.burst_ms).s(";period_ms=").d(r.period_ms);
+            f.s(";conf=low;duty=").d(r.duty).s(";runs=").d(r.runs).s(";burst_ms=").d(r.burst_ms).s(";period_ms=").d(r.period_ms).s(";run_ms=").d(r.run_ms);
         }
         if (br) f.s(";pos=receiver"); /* lat/lon: own position, presence only */
         put_pos_src(f);
@@ -3537,7 +3537,11 @@ void DetailView::refresh() {
             const uint32_t fr = r.f_khz % 1000;
             line(3).s("f ").d(r.f_khz / 1000).c('.').s(fr < 100 ? (fr < 10 ? "00" : "0") : "").d(fr).s(" bw ").d(r.bw_khz).s("k ").s(kBands[r.band].name);
             line(4).s("duty ").d(res.duty).s("% burst ").d(res.burst_ms).s(" per ").d(res.period_ms).s("ms");
-            line(5).s("valid: ").s(sig_valid_name(r.valid));
+            {
+                Fmt f5 = line(5);
+                f5.s("valid: ").s(sig_valid_name(r.valid));
+                if (r.min_ms) f5.s(" run ").d(res.run_ms).s("ms"); /* min= rules: the longest run */
+            }
             line(6).s("?: energy at this frequency");
             line(7).s("only; protocol not checked");
             for (size_t i = 6; i < 8; i++) lines_[i].color = Theme::getInstance()->fg_medium->foreground;
@@ -4139,6 +4143,7 @@ void TrackView::focus() {
 
 void TrackView::retune() {
     static constexpr uint8_t kChannels[3] = {37, 39, 38};
+    pulse_.reset(); /* a new frequency or bandwidth: no pulse history */
     main_.track_radio(target_, kChannels[ble_idx_ % 3]);
 }
 
@@ -4165,6 +4170,7 @@ void TrackView::on_meter(const SignatureDetectMeterMessage& m) {
     const uint32_t now = main_.uptime_ms();
     meter_rx_++;
     memcpy(reinterpret_cast<uint8_t*>(&last_) + sizeof(Message), reinterpret_cast<const uint8_t*>(&m) + sizeof(Message), sizeof(last_) - sizeof(Message));
+    pulse_.feed(m.t_ms, m.pulses, m.period_us, m.last_period_us, m.width_us, m.log2d);
     const bool clip = m.clip >= 4; /* a few samples at |x| >= 120 of 127 in 50 ms */
     if (clip) clip_s_ = main_.clip_s_ = main_.now_s();
     if (clip != clip_) {
@@ -4235,10 +4241,11 @@ void TrackView::update_status() {
         f.s("CLIP! lower LNA / VGA, AMP off");
         l.color = Color::red();
     } else if (target_.kind == TrackTarget::FREQ) {
-        if (last_.period_us)
-            f.s("pulse ~").d1(static_cast<int32_t>(last_.period_us / 100)).s(" ms  w ").d1(static_cast<int32_t>(last_.width_us / 100)).s(" ms");
+        /* Only a regular, current pulse train (sigdet_pulse.hpp). */
+        if (pulse_.valid())
+            f.s("pulse ~").d1(static_cast<int32_t>(pulse_.period_us() / 100)).s(" ms  w ").d1(static_cast<int32_t>(pulse_.width_us() / 100)).s(" ms");
         else
-            f.s("no pulse train");
+            f.s(pulse_.state() == sigdet::PulseGate::IRREGULAR ? "no pulse train (irregular)" : "no pulse train");
         l.color = Color::white();
     } else {
         const uint32_t r = rate_.rate100(now_ms);
@@ -4259,7 +4266,9 @@ void TrackView::second() {
 
 /* TRK row, once a second while the log is on (and TRK_START / TRK_STOP):
  * the target, the strongest level of the second, peak hold / min / max,
- * gains, CLIP, pulses (frequency) or packets (BLE); own position in lat/lon. */
+ * gains, CLIP, pulses (frequency: pulse_ms / width_ms 0 unless the gate holds
+ * a regular train, pulse_st none | wait | irr | ok) or packets (BLE); own
+ * position in lat/lon. */
 void TrackView::log_row(const char* event) {
     if (!main_.log_on()) return;
     const bool freq = target_.kind == TrackTarget::FREQ;
@@ -4303,7 +4312,8 @@ void TrackView::log_row(const char* event) {
     f.s(";clip=").d(clip_s_ && main_.now_s() - clip_s_ < 2);
     if (freq) {
         f.s(";mean=").d(last_.mean_cdb / 100).s(";floor=").d(last_.floor_cdb / 100);
-        f.s(";pulse_ms=").d1(static_cast<int32_t>(last_.period_us / 100)).s(";width_ms=").d1(static_cast<int32_t>(last_.width_us / 100));
+        f.s(";pulse_ms=").d1(static_cast<int32_t>(pulse_.period_us() / 100)).s(";width_ms=").d1(static_cast<int32_t>(pulse_.width_us() / 100));
+        f.s(";pulse_st=").s(sigdet::PulseGate::state_name(pulse_.state()));
         f.s(";reports=").d(meter_rx_);
     } else {
         const uint32_t r = rate_.rate100(main_.uptime_ms());
