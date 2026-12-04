@@ -53,6 +53,7 @@
 #include <cstring>
 
 #include "sigdet_hum.hpp"
+#include "sigdet_pulse.hpp"
 
 namespace ui::external_app::rfi_hunt {
 
@@ -95,6 +96,15 @@ struct Observed {
     bool comb_drift_known;
     bool comb_drifting;
 };
+
+/* The meter's pulse timing as evidence: known only while the pulse gate holds
+ * a regular, current train (common/sigdet_pulse.hpp), so a stale or random
+ * period can neither earn a period= class its points nor rule one out. */
+inline void observe_pulse(Observed& o, const sigdet::PulseGate& g) {
+    o.pulse_known = g.valid();
+    o.period_us = g.period_us();
+    o.width_us = g.width_us();
+}
 
 /* A comb found with less confidence than this (the Characterise screen paints
  * it white, under the yellow threshold) is no evidence for a comb= class. */

@@ -328,6 +328,7 @@ class RfiHuntView : public View {
     uint32_t tone_ms_{0};
     bool audio_on_{false};
     SignatureDetectMeterMessage last_{};
+    sigdet::PulseGate pulse_{}; /* the meter's pulse timing, only when regular (sigdet_pulse.hpp); reset by set_radio() */
     uint32_t meter_ms_{0};
     uint32_t meter_rx_{0};
     int32_t sec_max_{kNoLevel}; /* strongest level this second (track samples, LVL rows) */
@@ -505,7 +506,7 @@ class CharView : public View, public Screen {
     bool fold_valid_{false};
     int32_t match_{0}, match_lag_{0};
     rfi::FoldShape shape_{};
-    uint32_t period_us_{0}, width_us_{0}, clip_{0};
+    uint32_t clip_{0};
     int32_t mean_cdb_{kNoLevel};
     /* Verify */
     enum class Step : uint8_t {

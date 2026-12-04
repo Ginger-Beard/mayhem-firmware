@@ -102,7 +102,13 @@ Set A        keeps the current fold as the reference signature (saved in the
              draws it over the live fold and shows the A/B match in %, the
              circular correlation at the best lag.
 Mains        the mains frequency estimate, and the burst period, width and
-             duty from the meter's pulse timing (one block is 0.256 ms).
+             duty from the meter's pulse timing (one block is 0.256 ms),
+             shown only for a regular, current train: the latest burst gap
+             agreed with the median within 20 % for 4 new bursts in a row;
+             cleared when no burst comes within 3 periods (0.25-5 s), on
+             retune and bandwidth change. "No burst train (irregular)":
+             bursts at random gaps (noise blips, arcing). Only a shown period
+             counts for or against a hint.
 Comb         press Comb to measure the comb of regularly spaced lines around
              the target (a switching supply, an inverter, a charger, a
              clocked network). A run takes about 9 s: 8 snapshots, each a

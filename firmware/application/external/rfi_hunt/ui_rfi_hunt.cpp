@@ -496,6 +496,7 @@ void RfiHuntView::set_target(rf::Frequency f, uint8_t bw) {
 
 void RfiHuntView::set_radio(Radio r) {
     radio_ = r;
+    pulse_.reset(); /* retune, bandwidth, region, meter reconfigure or a sweep: no pulse history */
     if (scr_ && scr_->sweep.sweeping()) scr_->sweep.stop();
     if (r == Radio::Sweep) return; /* start_sweep() configures it */
     if (scr_) scr_->sweep.invalidate_rates();
@@ -553,6 +554,7 @@ void RfiHuntView::on_meter(const SignatureDetectMeterMessage& m) {
     const uint32_t now = now_ms();
     meter_rx_++;
     memcpy(reinterpret_cast<uint8_t*>(&last_) + sizeof(Message), reinterpret_cast<const uint8_t*>(&m) + sizeof(Message), sizeof(last_) - sizeof(Message));
+    pulse_.feed(m.t_ms, m.pulses, m.period_us, m.last_period_us, m.width_us, m.log2d);
     meter_ms_ = now;
     if (m.clip >= ladder_.config().clip_limit) clip_ms_ = now;
     if (auto_ && !ladder_paused_ && radio_ != Radio::Sweep) {

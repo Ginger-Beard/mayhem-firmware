@@ -27,7 +27,8 @@
  * - Fold: one mains cycle in 64 phase bins, windows aligned and averaged; the
  *   stored reference (A) drawn over it, the match is the circular
  *   correlation at the best lag.
- * - Bursts from the meter's pulse timing.
+ * - Bursts from the meter's pulse timing, only while it is regular and
+ *   current (common/sigdet_pulse.hpp, fed and reset by the main view).
  * - Comb (button): a run of kSnaps snapshots over ~9 s, each a fine and a
  *   coarse narrow sweep around the target (rfi_comb.hpp); the meter stops
  *   while it runs. Spacing, lines on the grid and drift on one row, the full
@@ -207,8 +208,6 @@ void CharView::on_fold(const SignatureDetectFoldMessage& m) {
 }
 
 void CharView::on_meter(const SignatureDetectMeterMessage& m) {
-    period_us_ = m.period_us;
-    width_us_ = m.width_us;
     clip_ += m.clip;
     mean_cdb_ = m.mean_cdb;
     const uint32_t now = main_.now_ms();
@@ -530,9 +529,7 @@ void CharView::match_hints() {
     o.hum = hum_kind_;
     o.fold_known = fold_valid_ && hum_kind_ != HUM_NONE;
     o.peaks = shape_.peaks;
-    o.pulse_known = period_us_ != 0;
-    o.period_us = period_us_;
-    o.width_us = width_us_;
+    observe_pulse(o, main_.pulse_); /* a period only from a regular, current train */
     o.f_khz = static_cast<uint32_t>(main_.target() / 1000);
     o.comb_known = comb_step_ == CombStep::Done;
     o.comb_hz = comb_.state == CS_FOUND ? comb_.sp_hz : 0;
@@ -653,10 +650,11 @@ void CharView::refresh() {
     }
     {
         Fmt f{lines_[3].text, sizeof(lines_[3].text)};
-        if (period_us_) {
-            f.s("Burst ").d1(static_cast<int32_t>(period_us_ / 100)).s("ms w ").d1(static_cast<int32_t>(width_us_ / 100)).s(" duty ").d(static_cast<int32_t>(width_us_ * 100 / period_us_)).c('%');
+        const sigdet::PulseGate& g = main_.pulse_;
+        if (g.valid()) {
+            f.s("Burst ").d1(static_cast<int32_t>(g.period_us() / 100)).s("ms w ").d1(static_cast<int32_t>(g.width_us() / 100)).s(" duty ").d(static_cast<int32_t>(g.width_us() * 100 / g.period_us())).c('%');
         } else {
-            f.s("No burst train");
+            f.s(g.state() == sigdet::PulseGate::IRREGULAR ? "No burst train (irregular)" : "No burst train");
         }
         lines_[3].color = Color::white();
     }
