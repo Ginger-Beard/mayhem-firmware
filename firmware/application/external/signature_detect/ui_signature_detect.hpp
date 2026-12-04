@@ -36,6 +36,7 @@
 #include "signal.hpp"
 
 #include "sigdet_model.hpp"
+#include "sigdet_rows.hpp"
 #include "sigdet_esp.hpp"
 #include "sigdet_demo.hpp"
 #include "sigdet_rf.hpp"
@@ -46,6 +47,7 @@
 #include "sigdet_track.hpp"
 #include "sigdet_zwnet.hpp"
 #include "sigdet_capture.hpp"
+#include "sigdet_log.hpp"
 #include "ui_record_view.hpp"
 #include "ui_spectrum.hpp"
 #include "ui_freq_field.hpp"
@@ -74,7 +76,8 @@ struct Line {
 };
 
 /* Fixed lines of text painted straight from char buffers (no std::string per
- * line); cut at the widget's width. */
+ * line); cut at the widget's width. ui_tree: type "Lines", every row as
+ * painted (cut), rows joined by '\n'. */
 class TextLines : public Widget {
    public:
     TextLines(Rect parent_rect, Line* lines, size_t rows)
@@ -83,10 +86,71 @@ class TextLines : public Widget {
     TextLines& operator=(const TextLines&) = delete;
 
     void paint(Painter& painter) override;
+    void getAccessibilityText(std::string& result) override;
+    void getWidgetName(std::string& result) override { result = "Lines"; }
 
    private:
     Line* lines_;
     size_t rows_;
+};
+
+/* The detection list: the columns' names, then a row per listed entity, live
+ * or gone (Tracker ghosts: grey, last values, age since last heard), in a
+ * stable order (RowOrder: the newest on top, a row keeps its place, the
+ * cursor is an entity key; no rows come in while the wheel or a touch was on
+ * the list within RowOrder::kBusyMs). set_dirty() draws only the rows whose
+ * text or state changed; a parent's paint, invalidate() or a new parent draw
+ * everything. ui_tree: type "DetList", one line per listed row (top to
+ * bottom, '\n' between): flags, a space, the row as painted without its
+ * trailing spaces. Flags: '>' cursor (drawn inverted), 'g' grey (not heard
+ * for kStaleSeconds, or dropped), 'd' dropped (gone, kept as a ghost),
+ * '-' none. No header line; empty when nothing is listed. One emitter is
+ * one row: when the Tracker folds two keys into one (Tracker::rename, an
+ * emitter's UAS ID arriving) the rows are re-keyed first (RowOrder::rekey),
+ * so a row, and the cursor, stay on their emitter. Select opens the cursor's
+ * entity only if it is the one whose row was on the cursor before the sync
+ * (else the moved cursor is shown first). */
+class DetectionList : public Widget {
+   public:
+    DetectionList(Tracker& tracker, RecentEntriesColumns& columns);
+    DetectionList(const DetectionList&) = delete;
+    DetectionList& operator=(const DetectionList&) = delete;
+
+    std::function<void(Entity::Key)> on_select{};
+
+    void paint(Painter& painter) override;
+    void getAccessibilityText(std::string& result) override;
+    void getWidgetName(std::string& result) override { result = "DetList"; }
+    bool on_encoder(EncoderEvent delta) override;
+    bool on_key(KeyEvent key) override;
+    bool on_touch(TouchEvent event) override;
+    void on_focus() override { set_dirty(); }
+    void on_blur() override { set_dirty(); }
+    void invalidate() {
+        full_ = true;
+        set_dirty();
+    }
+    bool empty() {
+        sync();
+        return rows_.empty();
+    }
+
+   private:
+    static constexpr size_t kMaxRows = 16;
+    static constexpr Dim kHeaderH = 16;
+    Tracker& tracker_;
+    RecentEntriesColumns& columns_;
+    RowOrder<Tracker::kSlots> rows_{};
+    uint16_t drawn_[kMaxRows]{}; /* row_hash16 of what each screen row shows, 0: nothing */
+    uint32_t renames_{0};        /* Tracker renames applied to the rows so far */
+    bool full_{true};
+
+    size_t visible_rows() const;
+    /* Screen row k: its text (padded to the width) in buf, and its state:
+     * bit 0 cursor, bit 1 grey, bit 2 empty row, bit 3 dropped (a ghost). */
+    uint32_t row_text(size_t k, char* buf, size_t cap);
+    void sync();
+    void moved();
 };
 
 /* Persistent options (SettingsManager, "rx_sig_detect"). The first 8
@@ -217,6 +281,11 @@ class SignatureDetectView : public View {
     EspFeed esp_{};
 #if SIGDET_FULL
     DemoDrones demo_{};
+    /* The Demo's own second count (its frame schedule): now_s() comes from
+     * the system tick, the second tick from the RTC; where their seconds
+     * line up, now_s() may repeat or skip a value from one tick to the next,
+     * and drone A's Basic ID (every 4th second) could miss turns. */
+    uint32_t demo_s_{0};
 #endif
     /* CSV log (format 2, sdcard/SIGDET/README.TXT): one file per session,
      * LOGS/SIGDET_<date time>.CSV (a new part past kLogPartBytes); rows are
@@ -232,7 +301,7 @@ class SignatureDetectView : public View {
     uint32_t log_sync_ms_{0}; /* last sync */
     uint32_t log_retry_s_{0}; /* after an error: try again at this time (0: no) */
     uint8_t log_fail_{0};     /* errors in a row (reset by a good sync) */
-    uint32_t log_rows_{0};    /* rows written (session) */
+    uint32_t log_rows_{0};    /* rows written to this file after its header */
     uint32_t log_lost_{0};    /* rows lost: no file (error, no memory) */
     uint32_t log_errs_{0};    /* write / sync / open errors */
     uint32_t log_bytes_{0};   /* bytes in the current part */
@@ -388,6 +457,11 @@ class SignatureDetectView : public View {
     bool reset_pending_{false}; /* FLAG_RESET_STATS for the next BLE dwell */
     bool demo_on_{false};
     SignatureDetectStatsMessage stats_{}; /* the latest, as sent */
+    /* The M4's 16-bit drop / queue counters as 32-bit totals (sigdet_log.hpp
+     * Wide16), for the heartbeat: the message keeps them 16-bit (PSDT is
+     * near its size limit). */
+    Wide16 w_drops_{}, w_drops_ble_{}, w_drops_sweep_{}, w_drops_switch_{}, w_drops_pat_{}, w_drops_wifi_{};
+    Wide16 w_qf_{}, w_qf_rid_{}, w_other_dup_{}, w_other_qf_{};
     uint32_t beep_s_{0};
     bool audio_on_{false};
 
@@ -441,7 +515,7 @@ class SignatureDetectView : public View {
          {"dB", 4},
          {"Dist", 4}, /* list format: 999m 9.9k 999k */
          {"Age", 3}}};
-    RecentEntriesView<Tracker> list_{columns_, tracker_};
+    DetectionList list_{tracker_, columns_};
     Button button_map_{
         {UI_POS_X_TABLE(4, 0), UI_POS_Y_BOTTOM(3), UI_POS_WIDTH_PERCENT(25), UI_POS_HEIGHT(2)},
         "Map"};
@@ -502,7 +576,7 @@ class SignatureDetectView : public View {
     static void on_scan_event(void* ctx, const ScanEvent& e);
     void scan_event(const ScanEvent& e);
     void report_scan(Tracker::Event ev, const Entity& e);
-    void scan_row(const char* event, const ScanEvent& e, const char* drop_why = nullptr);
+    void scan_row(const char* event, const ScanEvent& e, const char* drop_why = nullptr, bool requeued = false);
     void on_slice(const SpecAnSliceMessage& message);
     void on_rf(RfEngine::Event ev, const RfTrack& t);
     static void on_rf_event(void* ctx, RfEngine::Event ev, const RfTrack& t);
@@ -589,6 +663,7 @@ class SignatureDetectView : public View {
     void refresh_status();
     void beep();
     void report(Tracker::Event ev, const Entity& e);
+    void report_rid(Tracker::Event ev, const Entity& e);
     void raw_line(const SignatureDetectRidMessage& message, bool odid);
     static void on_tracker_event(void* ctx, Tracker::Event ev, const Entity& e);
 
@@ -696,12 +771,16 @@ class DetailView : public View {
         "Back"};
 };
 
-/* Track view meter: big level digits and a bar with peak hold, min, max. */
+/* Track view meter: big level digits and a bar with peak hold, min, max.
+ * ui_tree: type "TrackLevel", "level L peak P min N max X" (dB as painted,
+ * '-' without a value), " CLIP" appended while the level is drawn red. */
 class TrackLevel : public Widget {
    public:
     TrackLevel(Rect parent_rect, const TrackStats& stats)
         : Widget{parent_rect}, stats_{stats} {}
     void paint(Painter& painter) override;
+    void getAccessibilityText(std::string& result) override;
+    void getWidgetName(std::string& result) override { result = "TrackLevel"; }
     int16_t mean_cdb{TrackStats::kNone}; /* small text: interval mean (frequency targets) */
     bool clip{false};
 
@@ -860,7 +939,7 @@ class SigdetCaptureView : public View {
     std::string title() const override { return "Sig Capture"; };
 
    private:
-    static constexpr Dim header_height = 5 * 16;
+    static constexpr Dim header_height = 6 * 16;
 
     NavigationView& nav_;
     CaptureContext ctx_;
@@ -882,7 +961,8 @@ class SigdetCaptureView : public View {
     void prepare_and_start();
     void finish_step();
     void recover();
-    void stage(const char* text, const Style* style);
+    /* The status, two lines of 22 columns (more is cut), one colour. */
+    void stage(const char* text, const Style* style, const char* more = "");
     void show_size();
     void log_row(const char* event, uint32_t duration_ms, uint64_t bytes);
     uint32_t duration_ms() const;
@@ -947,8 +1027,11 @@ class SigdetCaptureView : public View {
         RecordView::FileType::RawS16,
         kWriteSize,
         3};
-    Text text_status_{{UI_POS_X(0), UI_POS_Y(4), UI_POS_WIDTH(22), UI_POS_HEIGHT(1)}, ""};
-    Button button_dd_{{UI_POS_X(23), UI_POS_Y(4), UI_POS_WIDTH(7), UI_POS_HEIGHT(1)}, "Detect"};
+    /* Status: two lines beside a two-line Detect button (22 columns each:
+     * sizes on the first, free space on the second, or a step's two parts). */
+    Line status_[2]{};
+    TextLines text_status_{{UI_POS_X(0), UI_POS_Y(4), UI_POS_WIDTH(22), UI_POS_HEIGHT(2)}, status_, 2};
+    Button button_dd_{{UI_POS_X(23), UI_POS_Y(4), UI_POS_WIDTH(7), UI_POS_HEIGHT(2)}, "Detect"};
     spectrum::WaterfallView waterfall_{};
 
     /* No MessageHandlerRegistration in this view: the event loop allows ONE

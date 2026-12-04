@@ -22,6 +22,7 @@
 #include "sigdet_model.hpp"
 #include "sigdet_fmt.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstring>
 
@@ -78,9 +79,49 @@ char Entity::trend() const {
 }
 
 Entity* Tracker::find_key(Entity::Key key) {
-    for (auto& e : *this)
-        if (e.id == key) return &e;
+    for (size_t hop = 0; key != Entity::invalid_key && hop <= kRenames; hop++) {
+        for (size_t i = 0; i < count_ + ghosts_; i++)
+            if (items_[i].id == key) return &items_[i];
+        /* folded into another: a key goes once (it is never handed out
+         * again), so at most one rename has it as from */
+        Entity::Key to = Entity::invalid_key;
+        for (const auto& r : renames_)
+            if (r.from == key) to = r.to;
+        key = to;
+    }
     return nullptr;
+}
+
+bool Tracker::rename(uint32_t n, Entity::Key& from, Entity::Key& to) const {
+    if (n >= rename_n_ || rename_n_ - n > kRenames) return false;
+    const Rename& r = renames_[n % kRenames];
+    from = r.from;
+    to = r.to;
+    return from != Entity::invalid_key;
+}
+
+void Tracker::renamed(Entity::Key from, Entity::Key to) {
+    renames_[rename_n_ % kRenames] = Rename{from, to};
+    rename_n_++;
+    if (keep_ == from) keep_ = to;
+}
+
+/* Only the key and the listing change: no event, the live entities as before. */
+void Tracker::take_ghost_key(Entity& e) {
+    if (!e.rid || !has_id(*e.rid) || !ghosts_) return;
+    char name[sizeof(e.label)];
+    entity_name(e, name, sizeof(name));
+    for (size_t i = count_; i < count_ + ghosts_; i++) {
+        const Entity& g = items_[i];
+        /* a Remote ID ghost's label is its name (the UAS ID, or its address
+         * hex when it went without one); the ESP32 keeps kUasIdMatch characters */
+        if (g.kind != Kind::RemoteId || strncmp(g.label, name, kUasIdMatch) != 0) continue;
+        const Entity::Key from = e.id, to = g.id;
+        unlist(i); /* a ghost: e (live, before it) does not move */
+        e.id = to;
+        renamed(from, to);
+        return;
+    }
 }
 
 Entity* Tracker::find_mac(const uint8_t* mac) {
@@ -104,8 +145,10 @@ size_t Tracker::active_rid() const {
 
 void Tracker::clear() {
     count_ = 0;
+    ghosts_ = 0;
     rid_used_ = 0;
     for (auto& r : recent_) r = Recent{};
+    for (auto& r : renames_) r = Rename{};
 }
 
 const char* Tracker::drop_why_name(uint8_t why) {
@@ -126,13 +169,48 @@ bool Tracker::attach_rid(Entity& e) {
     return false;
 }
 
-void Tracker::remove(size_t index, bool report, DropWhy why) {
+void Tracker::remove(size_t index, bool report, DropWhy why, bool ghost) {
     Entity& e = items_[index];
     drop_why_ = why;
     if (report && e.confirmed) emit(EV_DROPPED, e);
-    if (e.rid) rid_used_ &= ~(1u << (e.rid - rids_));
-    for (size_t i = index; i + 1 < count_; i++) items_[i] = items_[i + 1];
+    if (e.rid) {
+        /* A ghost keeps its name (the UAS ID) without the record, whose
+         * slot is free now. */
+        if (ghost) {
+            char name[sizeof(e.label)];
+            entity_name(e, name, sizeof(name));
+            memcpy(e.label, name, sizeof(name));
+        }
+        rid_used_ &= ~(1u << (e.rid - rids_));
+        e.rid = nullptr;
+    }
+    if (ghost) {
+        /* to the first ghost slot (bytes rotated: no Entity on the stack) */
+        e.stale = true;
+        uint8_t* p = reinterpret_cast<uint8_t*>(items_);
+        std::rotate(p + index * sizeof(Entity), p + (index + 1) * sizeof(Entity), p + count_ * sizeof(Entity));
+        count_--;
+        ghosts_++;
+        return;
+    }
+    for (size_t i = index; i + 1 < count_ + ghosts_; i++) items_[i] = items_[i + 1];
     count_--;
+}
+
+void Tracker::unlist(size_t index) {
+    for (size_t i = index; i + 1 < count_ + ghosts_; i++) items_[i] = items_[i + 1];
+    ghosts_--;
+}
+
+/* Heard longest ago; in a tie the one gone longest (ghosts are newest
+ * gone first). */
+bool Tracker::unlist_oldest_ghost() {
+    size_t victim = count_ + ghosts_;
+    for (size_t i = count_; i < count_ + ghosts_; i++)
+        if (items_[i].id != keep_ && (victim == count_ + ghosts_ || items_[i].last_s <= items_[victim].last_s)) victim = i;
+    if (victim == count_ + ghosts_) return false;
+    unlist(victim);
+    return true;
 }
 
 /* The table is full: the entity heard longest ago goes. last_s has a 1 s
@@ -145,7 +223,9 @@ void Tracker::remove(size_t index, bool report, DropWhy why) {
  * again). A Remote ID newcomer may still take the place of another kind
  * heard in this second, not of one created in it. An evicted confirmed
  * entity is remembered (recent_) so that its return within kExpireSeconds is
- * not a new detection; its DROP (why=evicted) is logged once. */
+ * not a new detection; its DROP (why=evicted) is logged once, its final
+ * DROP is marked requeued. A class change forgets the memory of the kinds it
+ * drops (drop_kind). */
 bool Tracker::evict_oldest(bool rid_only, uint32_t now, bool for_rid) {
     size_t victim = count_;
     for (size_t i = count_; i-- > 0;) { /* oldest listed first: it wins a full tie */
@@ -178,7 +258,7 @@ bool Tracker::evict_oldest(bool rid_only, uint32_t now, bool for_rid) {
         r.first_s = e.first_s;
     }
     evictions_++;
-    remove(victim, !e.requeued, DROP_EVICTED);
+    remove(victim, !e.requeued, DROP_EVICTED, true);
     return true;
 }
 
@@ -187,13 +267,27 @@ Entity* Tracker::create(Kind kind, const uint8_t* mac, uint32_t now) {
     if (count_ == kMaxEntities && !evict_oldest(false, now, rid)) return nullptr;
     if (rid && rid_used_ == (1u << kMaxRid) - 1 && !evict_oldest(true, now, rid)) return nullptr;
     if (count_ == kMaxEntities) return nullptr;
+    /* A ghost of this address hands over its key: its row is live again
+     * where it was. Then a ghost may have to make room. */
+    Entity::Key key = Entity::invalid_key;
+    for (size_t i = count_; i < count_ + ghosts_; i++)
+        if (items_[i].kind == kind && memcmp(items_[i].mac, mac, 6) == 0) {
+            key = items_[i].id;
+            unlist(i);
+            break;
+        }
+    if (count_ + ghosts_ == kSlots && !unlist_oldest_ghost()) return nullptr;
 
-    for (size_t i = count_; i > 0; i--) items_[i] = items_[i - 1];
+    for (size_t i = count_ + ghosts_; i > 0; i--) items_[i] = items_[i - 1];
     count_++;
     Entity& e = items_[0];
     e = Entity{};
-    e.id = next_key_++;
-    if (next_key_ == Entity::invalid_key) next_key_ = 1;
+    if (key != Entity::invalid_key) {
+        e.id = key;
+    } else {
+        e.id = next_key_++;
+        if (next_key_ == Entity::invalid_key) next_key_ = 1;
+    }
     e.kind = kind;
     e.first_s = e.last_s = now;
     memcpy(e.mac, mac, 6);
@@ -205,7 +299,12 @@ Entity* Tracker::create(Kind kind, const uint8_t* mac, uint32_t now) {
     for (auto& r : recent_) {
         if (!r.used || r.kind != kind || memcmp(r.mac, mac, 6) != 0) continue;
         if (now - r.evicted_s < kExpireSeconds) {
-            e.confirmed = true; /* silently: its NEW was logged, and its DROP (why=evicted) */
+            /* Back after its DROP (why=evicted): listed again silently (no
+             * second NEW: a crowd larger than the table would otherwise
+             * log a NEW / DROP pair at every eviction), first_s kept; its
+             * final DROP says requeued=1 (it pairs with the NEW and the
+             * DROP why=evicted before it). */
+            e.confirmed = true;
             e.requeued = true;
             e.first_s = r.first_s;
             e.loc_report_s = now;
@@ -259,7 +358,9 @@ Entity* Tracker::merge(Entity* a, Entity* b, uint8_t fresh) {
     }
 
     const Entity::Key key = keep->id;
+    const Entity::Key folded = gone->id;
     remove(static_cast<size_t>(gone - items_), false);
+    renamed(folded, key);
     return find_key(key);
 }
 
@@ -302,6 +403,7 @@ Entity* Tracker::ingest_odid(uint8_t source, const uint8_t* mac, int8_t rssi, bo
     if (applied & MSG_BASIC) {
         Entity* other = find_uas(e->rid->uas_id, e);
         if (other) e = merge(other, e, applied);
+        take_ghost_key(*e);
     }
     const bool first_fix = (!had_pos && odid_pos_valid(e->rid->lat_e7, e->rid->lon_e7)) ||
                            (!had_op && odid_pos_valid(e->rid->op_lat_e7, e->rid->op_lon_e7));
@@ -346,6 +448,7 @@ Entity* Tracker::ingest_summary(const Summary& s, uint32_t now) {
     if (s.id[0]) {
         Entity* other = find_uas(r.uas_id, e);
         if (other) e = merge(other, e, 0);
+        take_ghost_key(*e);
     }
     if (!e->confirmed && has_id(*e->rid))
         confirm(*e, now);
@@ -365,7 +468,7 @@ Entity* Tracker::ingest_rf(const uint8_t* mac, int8_t level, uint32_t now) {
 
 void Tracker::drop_rf(const uint8_t* mac) {
     Entity* e = find_mac(mac);
-    if (e) remove(static_cast<size_t>(e - items_), false);
+    if (e) remove(static_cast<size_t>(e - items_), false, DROP_EXPIRED, true);
 }
 
 Entity* Tracker::ingest_pattern(const uint8_t* mac, int8_t rssi, uint32_t now) {
@@ -378,7 +481,7 @@ Entity* Tracker::ingest_pattern(const uint8_t* mac, int8_t rssi, uint32_t now) {
 
 void Tracker::drop_pattern(const uint8_t* mac) {
     Entity* e = find_mac(mac);
-    if (e) remove(static_cast<size_t>(e - items_), true, DROP_GONE);
+    if (e) remove(static_cast<size_t>(e - items_), true, DROP_GONE, true);
 }
 
 Entity* Tracker::ingest_vendor(const uint8_t* mac, int8_t rssi, uint8_t why, uint8_t pdu_type, const uint8_t* name, size_t name_len, uint32_t now) {
@@ -448,7 +551,7 @@ void Tracker::tick(uint32_t now, bool own_valid, int32_t own_lat, int32_t own_lo
         Entity& e = items_[i];
         const uint32_t age = now - e.last_s;
         if (age >= kExpireSeconds) {
-            remove(i, true, DROP_EXPIRED);
+            remove(i, true, DROP_EXPIRED, true);
             continue;
         }
         e.stale = age >= kStaleSeconds;
@@ -462,8 +565,18 @@ void Tracker::tick(uint32_t now, bool own_valid, int32_t own_lat, int32_t own_lo
 }
 
 void Tracker::drop_kind(Kind kind, DropWhy why) {
+    const bool ghost = why != DROP_CLASS;
     for (size_t i = count_; i-- > 0;)
-        if (items_[i].kind == kind) remove(i, true, why);
+        if (items_[i].kind == kind) remove(i, true, why, ghost);
+    if (!ghost) {
+        for (size_t i = count_ + ghosts_; i-- > count_;)
+            if (items_[i].kind == kind) unlist(i);
+        /* A class change: an address (or NB<n> rule index) evicted under the
+         * old class is not taken back by the new one (no NEW, the old first_s
+         * kept); it is a new detection there. */
+        for (auto& r : recent_)
+            if (r.used && r.kind == kind) r = Recent{};
+    }
 }
 
 void entity_name(const Entity& e, char* out, size_t cap) {

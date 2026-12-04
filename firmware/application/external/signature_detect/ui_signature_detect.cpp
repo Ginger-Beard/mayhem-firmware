@@ -32,6 +32,7 @@
 #include "sigdet_fmt.hpp"
 #include "sigdet_ble_vendor.hpp"
 #include "sigdet_log.hpp"
+#include "sigdet_phase.hpp"
 #include "apps/analog_audio_app.hpp"
 #include "apps/ui_freqman.hpp"
 #include "ui_textentry.hpp"
@@ -93,17 +94,10 @@ bool usb_send(void*, const uint8_t* data, size_t len) {
 }  // namespace
 }  // namespace ui::external_app::signature_detect
 
-namespace ui {
+namespace ui::external_app::signature_detect {
 
-template <>
-void RecentEntriesTable<external_app::signature_detect::Tracker>::draw(
-    const Entry& entry,
-    const Rect& target_rect,
-    Painter& painter,
-    const Style& style,
-    RecentEntriesColumns& columns) {
-    using namespace external_app::signature_detect;
-
+/* One row of the detection list, padded to `width` characters. */
+static void format_row(const Entity& entry, RecentEntriesColumns& columns, size_t width, char* line, size_t cap) {
     /* A signature hit has no source letters or distance to show: its label
      * takes the Src column too, its kind tag (TRKR ...) the Dist column. */
     const bool sig = entry.kind == Kind::Sig || entry.kind == Kind::Zwave || entry.kind == Kind::Fsk || entry.kind == Kind::Scan;
@@ -113,8 +107,7 @@ void RecentEntriesTable<external_app::signature_detect::Tracker>::draw(
     const size_t name_w = sig ? col + 1 + columns.at(1).second : col;
     if (name_w < sizeof(name)) name[name_w] = 0;
 
-    char line[Line::kCols + 1];
-    Fmt f{line, sizeof(line)};
+    Fmt f{line, cap};
     f.s(name).pad(col + 1);
     col += 1 + columns.at(1).second;
     const bool rf = entry.kind == Kind::Rf;
@@ -152,14 +145,178 @@ void RecentEntriesTable<external_app::signature_detect::Tracker>::draw(
     else
         f.c('-');
     f.pad(col + 1);
-    f.d(clock_s() - entry.last_s).c('s');
-    f.pad(target_rect.width() / UI_POS_DEFAULT_WIDTH);
-
-    const Style dim{style.font, style.background, Theme::getInstance()->fg_medium->foreground};
-    painter.draw_string(target_rect.location(), entry.stale ? dim : style, line);
+    /* Since last heard, in 3 characters: a live entity is under 60 s; a ghost
+     * goes on to minutes and hours. */
+    const uint32_t age = clock_s() - entry.last_s;
+    if (age < 100)
+        f.d(age).c('s');
+    else if (age < 6000)
+        f.d(age / 60).c('m');
+    else
+        f.d(age < 356400 ? age / 3600 : 99).c('h');
+    f.pad(width);
 }
 
-}  // namespace ui
+/* A zero width column takes what the others leave of the screen width (as
+ * RecentEntriesView does). */
+DetectionList::DetectionList(Tracker& tracker, RecentEntriesColumns& columns)
+    : tracker_{tracker}, columns_{columns} {
+    size_t used = columns.size() - 1; /* the spaces between */
+    for (const auto& c : columns) used += c.second;
+    const size_t chars = screen_width / UI_POS_DEFAULT_WIDTH;
+    for (size_t i = 0; i < columns.size(); i++)
+        if (columns.at(i).second == 0) {
+            columns.set(i, columns.at(i).first, chars > used ? chars - used : 0);
+            break;
+        }
+}
+
+size_t DetectionList::visible_rows() const {
+    const Dim h = screen_rect().height();
+    const size_t n = h > kHeaderH ? (h - kHeaderH) / style().font.line_height() : 0;
+    return n < kMaxRows ? n : kMaxRows;
+}
+
+uint32_t DetectionList::row_text(size_t k, char* buf, size_t cap) {
+    buf[0] = 0;
+    const Entity* e = tracker_.find_key(rows_.key(rows_.top() + k));
+    if (!e) return 4;
+    format_row(*e, columns_, screen_rect().width() / UI_POS_DEFAULT_WIDTH, buf, cap);
+    /* the row's key, not the entity's: the cursor is a row */
+    return (rows_.key(rows_.top() + k) == rows_.selected() && has_focus() ? 1 : 0) | (e->stale ? 2 : 0) | (tracker_.gone(*e) ? 8 : 0);
+}
+
+/* The rows as last synced by paint (no sync here: what the screen shows). */
+void DetectionList::getAccessibilityText(std::string& result) {
+    result.clear();
+    char b[Line::kCols + 1];
+    const size_t n = visible_rows();
+    for (size_t k = 0; k < n; k++) {
+        const uint32_t state = row_text(k, b, sizeof(b));
+        if (state & 4) continue;
+        size_t len = strlen(b);
+        while (len && b[len - 1] == ' ') len--;
+        if (!result.empty()) result += '\n';
+        if (state & 1) result += '>';
+        if (state & 2) result += 'g';
+        if (state & 8) result += 'd';
+        if (!(state & 11)) result += '-';
+        result += ' ';
+        result.append(b, len);
+    }
+}
+
+/* The rows as the Tracker lists them now (no new ones while the user is at
+ * the list); the Tracker keeps the cursor's ghost. */
+void DetectionList::sync() {
+    rows_.set_window(visible_rows());
+    /* keys folded into others first: those rows are re-keyed, not removed */
+    for (; renames_ != tracker_.renames(); renames_++) {
+        Entity::Key from, to;
+        if (tracker_.rename(renames_, from, to)) rows_.rekey(from, to);
+    }
+    rows_.sync_front(tracker_.all_begin(), tracker_.all_end(), [](const Entity& e) { return e.id; }, rows_.busy(chTimeNow()));
+    tracker_.set_keep(rows_.selected());
+    set_focusable(!rows_.empty());
+}
+
+/* The cursor moved (the user: no rows come in for a while). */
+void DetectionList::moved() {
+    rows_.input(chTimeNow());
+    tracker_.set_keep(rows_.selected());
+    set_dirty();
+}
+
+void DetectionList::paint(Painter& painter) {
+    sync();
+    const auto r = screen_rect();
+    const auto& s = style();
+    const Dim lh = s.font.line_height();
+    const bool full = full_ || parent_painting<Widget>(*this);
+    full_ = false;
+    char line[Line::kCols + 1];
+
+    if (full) {
+        /* the header, as RecentEntriesHeader draws it */
+        const Style hs{s.font, *Theme::getInstance()->bg_table_header, s.foreground};
+        Point p = r.location();
+        for (const auto& column : columns_) {
+            Fmt f{line, sizeof(line)};
+            f.s(column.first.c_str()).pad(column.second);
+            painter.draw_string(p, hs, std::string_view{line, f.len()});
+            p += {static_cast<Coord>(column.second * 8 + 8), 0};
+        }
+    }
+
+    const size_t n = visible_rows();
+    for (size_t k = 0; k < n; k++) {
+        const Point at{r.left(), static_cast<Coord>(r.top() + kHeaderH + k * lh)};
+        const uint32_t state = row_text(k, line, sizeof(line)) & 7; /* not bit 3: a ghost looks as when it went grey */
+        const uint16_t h = row_hash16(line, state);
+        if (!full && drawn_[k] == h) continue;
+        drawn_[k] = h;
+        if (state & 4) {
+            painter.fill_rectangle({at.x(), at.y(), r.width(), lh}, s.background);
+            continue;
+        }
+        const Style item = (state & 1) ? s.invert() : s;
+        const Style dim{item.font, item.background, Theme::getInstance()->fg_medium->foreground};
+        painter.draw_string(at, (state & 2) ? dim : item, std::string_view{line});
+    }
+    if (full) {
+        const Coord y = r.top() + kHeaderH + n * lh;
+        if (y < r.bottom()) painter.fill_rectangle({r.left(), y, r.width(), static_cast<Dim>(r.bottom() - y)}, s.background);
+    }
+}
+
+bool DetectionList::on_encoder(EncoderEvent delta) {
+    sync();
+    if (rows_.move(delta))
+        moved();
+    else
+        rows_.input(chTimeNow());
+    return true;
+}
+
+bool DetectionList::on_key(KeyEvent key) {
+    /* The entity on the cursor row as painted (a renamed key finds the
+     * entity it went on as) */
+    const Entity* shown = tracker_.find_key(rows_.selected());
+    const Entity::Key shown_key = shown ? shown->id : Entity::invalid_key;
+    sync();
+    if (key == KeyEvent::Select) {
+        const Entity::Key k = rows_.selected();
+        if (k == Entity::invalid_key || !on_select) return false;
+        if (k != shown_key) {
+            /* that row went in the sync and the cursor moved: show where
+             * before opening anything */
+            set_dirty();
+            return true;
+        }
+        on_select(k);
+        return true;
+    }
+    if (key == KeyEvent::Up || key == KeyEvent::Down) {
+        if (!rows_.move(key == KeyEvent::Up ? -1 : 1)) return false; /* an end: focus moves on */
+        moved();
+        return true;
+    }
+    return false;
+}
+
+bool DetectionList::on_touch(TouchEvent event) {
+    if (event.type != TouchEvent::Type::Start) return true;
+    sync();
+    const Coord y = event.point.y() - screen_rect().top() - kHeaderH;
+    if (y >= 0 && rows_.select_screen_row(static_cast<size_t>(y / style().font.line_height())))
+        moved();
+    else
+        rows_.input(chTimeNow());
+    focus();
+    return true;
+}
+
+}  // namespace ui::external_app::signature_detect
 
 namespace ui::external_app::signature_detect {
 
@@ -168,8 +325,10 @@ namespace {
 using namespace std::literals;
 
 #if SIGDET_FULL
-constexpr int32_t kDemoLat = 515007000; /* demo centre without own position */
-constexpr int32_t kDemoLon = -1246000;
+/* Demo centre without own position: 1.0000000 N, 2.0000000 W, open sea (Gulf
+ * of Guinea), so a screenshot of the Demo shows no real place. */
+constexpr int32_t kDemoLat = 10000000;
+constexpr int32_t kDemoLon = -20000000;
 #endif
 /* Setup band bits swept (SIGDET_FULL 0: no 5.3 and 1.2 GHz); bit 5 (5.1 GHz) is
  * stored inverted, so that settings saved before it sweep it too. */
@@ -287,6 +446,20 @@ class SigdetMapView : public GeoMapView {
     /* Map views that exist (main map or the Setup position picker). */
     static uint8_t alive() { return alive_; }
 
+    /* Prompt mode (the position picker): the stock OK button sits on the
+     * GeoPos strip's top row; it goes to a bottom button row instead (right
+     * half, two lines, as the app's other views) and the map ends above it.
+     * Found by their stock rects: the members are GeoMapView's own. */
+    void prompt_layout() {
+        for (Widget* w : children()) {
+            const Rect r = w->parent_rect();
+            if (r.top() == GEOMAP_BANNER_HEIGHT)
+                w->set_parent_rect({0, GEOMAP_BANNER_HEIGHT, screen_width, static_cast<Dim>(UI_POS_Y_BOTTOM(3) - GEOMAP_BANNER_HEIGHT)});
+            else if (r.top() == 0 && r.height() == UI_POS_HEIGHT(1))
+                w->set_parent_rect({UI_POS_X_TABLE(2, 1), UI_POS_Y_BOTTOM(3), UI_POS_WIDTH_PERCENT(50), UI_POS_HEIGHT(2)});
+        }
+    }
+
    private:
     static inline void* slot_{nullptr};
     static inline size_t slot_size_{0};
@@ -312,6 +485,16 @@ void TextLines::paint(Painter& painter) {
         const Point p{r.left(), static_cast<Coord>(r.top() + i * UI_POS_DEFAULT_HEIGHT)};
         const int w = n ? painter.draw_string(p, s.font, l.color, s.background, std::string_view{l.text, n}) : 0;
         painter.fill_rectangle({p.x() + w, p.y(), r.width() - w, UI_POS_DEFAULT_HEIGHT}, s.background);
+    }
+}
+
+void TextLines::getAccessibilityText(std::string& result) {
+    const size_t cols = screen_rect().width() / UI_POS_DEFAULT_WIDTH;
+    result.clear();
+    for (size_t i = 0; i < rows_; i++) {
+        if (i) result += '\n';
+        const size_t n = strlen(lines_[i].text);
+        result.append(lines_[i].text, n > cols ? cols : n);
     }
 }
 
@@ -381,8 +564,8 @@ SignatureDetectView::SignatureDetectView(NavigationView& nav)
         sig_pick_pending_ = true;
     };
 
-    list_.on_select = [this](const Entity& e) {
-        detail_ = nav_.push<DetailView>(*this, e.key());
+    list_.on_select = [this](Entity::Key key) {
+        detail_ = nav_.push<DetailView>(*this, key);
     };
     button_map_.on_select = [this](Button&) {
         open_map(Entity::invalid_key);
@@ -465,7 +648,7 @@ void SignatureDetectView::usb_release() {
 }
 
 void SignatureDetectView::focus() {
-    if (tracker_.empty())
+    if (list_.empty())
         button_setup_.focus();
     else
         list_.focus();
@@ -584,7 +767,7 @@ void SignatureDetectView::update_columns() {
     auto it = columns_.begin() + 3;
     if (it->first == name) return;
     columns_.set(3, name, 4);
-    list_.set_dirty();
+    list_.invalidate();
 }
 
 /* CSV log, format 2 (sdcard/SIGDET/README.TXT): a new file per session,
@@ -611,7 +794,10 @@ void SignatureDetectView::open_log() {
     log_error_[0] = 0;
     log_retry_s_ = 0;
     log_bytes_ = log_->size();
-    if (log_bytes_ == 0) log_line(kCsvHeader);
+    if (log_bytes_ == 0) {
+        log_line(kCsvHeader);
+        log_rows_ = 0; /* rows= (STOP, HB2): this file's rows after the header */
+    }
     start_row(log_fail_ ? "REOPEN" : "START");
     hb_s_ = now_s();
     refresh_status();
@@ -654,8 +840,8 @@ void SignatureDetectView::close_log() {
 /* The log stops (app exit, Log unticked): a SIG_DROP (why=stop) for every
  * signature entry still listed and an SCN_DROP (drop=stop) for every scan
  * finding, so that each NEW in the file has its summary; the survey's last
- * summaries; then the STOP row (rows counts itself). The entries stay
- * listed. */
+ * summaries; then the STOP row (rows: this file's rows, this one
+ * included, the header line not counted). The entries stay listed. */
 void SignatureDetectView::stop_row(const char* why) {
     if (!log_) return;
     drop_stop_ = true;
@@ -819,6 +1005,8 @@ void SignatureDetectView::pause_rf(bool on) {
     if (on == rf_paused_) return;
     rf_paused_ = on;
     if (on) {
+        /* next_phase() never picks a sweep, scan window or hum dwell while
+         * rf_paused_ (sweeps_on() / scan_on() are off) */
         if (sweeping() || phase_band_ == kDid || phase_band_ == kHum) next_phase();
         scan_memory(false, Tracker::DROP_GONE); /* a map takes its RAM back */
         rf_memory(false);
@@ -940,15 +1128,9 @@ uint8_t SignatureDetectView::next_band(bool advance) {
  * their checks. A DJI DroneID dwell (15.36 Msps) cuts in at any boundary
  * when due; after it the cycle goes on from the phase before it. */
 void SignatureDetectView::next_phase() {
-    enum Next : uint8_t {
-        BLE,
-        PAT,
-        SWEEP,
-        WIFI,
-        DID,
-        ZW,
-        HUM
-    };
+    using Next = PhasePick;
+    constexpr Next PAT = PhasePick::PAT, SWEEP = PhasePick::SWEEP, WIFI = PhasePick::WIFI, DID = PhasePick::DID, ZW = PhasePick::ZW;
+    bool hum = false; /* the scan's hum check takes the sweep's turn */
     const uint8_t prev = phase_band_;
     const bool from_sweep = sweeping();
     end_phase();
@@ -971,25 +1153,15 @@ void SignatureDetectView::next_phase() {
     /* Z-Wave dwells (a class with a ZW rule): after Wi-Fi, before the
      * pattern dwell; with nothing else on, back to back. */
     const bool zw = zw_on();
-    Next next;
-    if (droneid_due()) {
-        next = DID;
-    } else if (from == kBle) {
-        next = wifi_due() ? WIFI : (zw ? ZW : (pat ? PAT : (sweeps ? SWEEP : BLE)));
-    } else if (from == kWifi) {
-        next = zw ? ZW : (pat ? PAT : (sweeps ? SWEEP : (ble || !wifi ? BLE : WIFI)));
-    } else if (from == kZw) {
-        next = pat ? PAT : (sweeps ? SWEEP : (ble ? BLE : (wifi ? WIFI : ZW)));
-    } else if (from == kPat) {
-        next = sweeps ? SWEEP : (ble ? BLE : (wifi ? WIFI : (zw ? ZW : PAT)));
-    } else {
-        next = ble ? BLE : (wifi ? WIFI : (zw ? ZW : (pat ? PAT : SWEEP)));
-    }
-    if (next == BLE && !ble) next = wifi ? WIFI : (zw ? ZW : (pat ? PAT : BLE)); /* nothing else left on: BLE after all */
-    if (next == SWEEP && !rf_memory(true)) next = ble ? BLE : (wifi ? WIFI : (zw ? ZW : (pat ? PAT : BLE)));
+    const PhaseOn on{droneid_due(), from == kBle && wifi_due(), ble, pat, sweeps, wifi, zw};
+    const PhaseFrom pf = from == kBle ? PhaseFrom::Ble : (from == kWifi ? PhaseFrom::Wifi : (from == kZw ? PhaseFrom::Zw : (from == kPat ? PhaseFrom::Pat : PhaseFrom::Other)));
+    /* Never a sweep (or scan window) while sweeps are off, above all while a
+     * map has the RF paused (sigdet_phase.hpp); nor without its memory. */
+    Next next = phase_pick(pf, on);
+    if (next == SWEEP && !rf_memory(true)) next = phase_no_sweep(on);
     /* The scan's hum check takes the sweep's turn when one is due (bounded:
      * hum_due()). After it the cycle goes on as after a sweep. */
-    if (next == SWEEP && scan_on() && hum_due()) next = HUM;
+    if (next == SWEEP && scan_on() && hum_due()) hum = true;
 
     if (next == DID) {
         did_resume_ = from;
@@ -998,7 +1170,7 @@ void SignatureDetectView::next_phase() {
          * detector. From a sweep: its SignatureDetectConfig stops the engine. */
         if (!from_sweep) baseband::set_signature_detect(tune::kDidSampleRate, SignatureDetectConfigMessage::MODE_IDLE, channel_, 0);
         start_droneid();
-    } else if (next == SWEEP) {
+    } else if (next == SWEEP && !hum) {
         /* From a 4 Msps dwell: stop demodulating before the sweep raises the
          * sample rate (20 Msps buffers take the 4 Msps demodulator longer
          * than they last, each one a lost buffer, until the SpecAnConfig). */
@@ -1007,7 +1179,7 @@ void SignatureDetectView::next_phase() {
             start_scan();
         else
             start_sweep(next_band(true));
-    } else if (next == HUM) {
+    } else if (next == SWEEP) {
         start_hum(rate_switch);
     } else if (next == PAT) {
         start_pattern(rate_switch);
@@ -1261,6 +1433,10 @@ void SignatureDetectView::load_patterns() {
 }
 
 void SignatureDetectView::start_sweep(uint8_t band) {
+    if (!sweep_) { /* next_phase() calls it only with rf_memory(true): never without the sweep */
+        start_ble(true);
+        return;
+    }
     const BandDef& d = kBands[band];
     phase_band_ = band;
     phase_dwell_ms_ = d.dwell_cs * 10u;
@@ -1295,7 +1471,7 @@ void SignatureDetectView::start_sweep(uint8_t band) {
 }
 
 void SignatureDetectView::end_sweep() {
-    sweep_->stop();
+    if (sweep_) sweep_->stop();
     const uint8_t b = phase_band_;
     const uint16_t ms = chTimeNow() - phase_t0_;
     sweep_ms_ += ms;
@@ -1699,7 +1875,7 @@ void SignatureDetectView::scan_event(const ScanEvent& e) {
 /* SCN_NEW / SCN_DROP / SCN_SRV: id SC<uid>, label, kind noise, centre and
  * width, level dB over the floor; detail: class, type, conf, why, the range
  * and what was measured. */
-void SignatureDetectView::scan_row(const char* event, const ScanEvent& e, const char* drop_why) {
+void SignatureDetectView::scan_row(const char* event, const ScanEvent& e, const char* drop_why, bool requeued) {
     char label[kSigLabelLen];
     scan_label(e, label, sizeof(label));
     char row[300];
@@ -1722,6 +1898,7 @@ void SignatureDetectView::scan_row(const char* event, const ScanEvent& e, const 
     f.s(";passes=").d(e.passes).s(";duty=").d(e.duty).s(";width_pts=").d(e.width_pts).s(";pt_hz=").d(static_cast<int32_t>(e.res_hz));
     if (e.type == ST_COMB || e.type == ST_PCOMB) f.s(";tooth_khz=").d(static_cast<int32_t>(e.anchor_khz));
     if (drop_why) f.s(";drop=").s(drop_why);
+    if (requeued) f.s(";requeued=1");
     put_pos_src(f);
     log_line(row);
 }
@@ -1744,7 +1921,7 @@ void SignatureDetectView::report_scan(Tracker::Event ev, const Entity& e) {
         s.hi_khz = s.lo_khz + e.bw_khz;
         s.level_cdb = static_cast<int16_t>((e.rssi_max != kNoRssi ? e.rssi_max : 0) * 100);
     }
-    if (log_on() || drop_stop_) scan_row(drop ? "SCN_DROP" : "SCN_NEW", s, drop ? Tracker::drop_why_name(drop_stop_ ? Tracker::DROP_STOP : tracker_.drop_why()) : nullptr);
+    if (log_on() || drop_stop_) scan_row(drop ? "SCN_DROP" : "SCN_NEW", s, drop ? Tracker::drop_why_name(drop_stop_ ? Tracker::DROP_STOP : tracker_.drop_why()) : nullptr, drop && e.requeued);
     if (opt_.json && !drop_stop_) {
         char label[kSigLabelLen];
         scan_label(s, label, sizeof(label));
@@ -1858,7 +2035,7 @@ void SignatureDetectView::on_frame_sync() {
     if (sig_file_ && !sig_loaded_ && !sig_load_failed_ && sig_mem_ && !SigdetMapView::alive()) load_class();
     if (pat_load_pending_ && !sig_file_) load_patterns();
     if (log_open_ && !SigdetMapView::alive() && !sig_scan_pending_) open_log(); /* not into the heap an open map still needs */
-    if (sweeping()) sweep_->on_frame();
+    if (sweeping() && sweep_) sweep_->on_frame();
     /* Dwells by the clock: the frame rate differs between LCDs. While the
      * track view is open the cycle stays paused (kTrack). */
     const systime_t now = chTimeNow();
@@ -1883,6 +2060,7 @@ void SignatureDetectView::on_tick_second() {
     const uint32_t now = now_s();
 
 #if SIGDET_FULL
+    const uint32_t ds = demo_s_++; /* counts while the Demo is off too: B's address moves on */
     if (demo_on_) {
         /* Same path as received frames: on_rid -> odid_find_ble -> Tracker. */
         SignatureDetectRidMessage m{};
@@ -1891,7 +2069,7 @@ void SignatureDetectView::on_tick_second() {
         m.adv_len = DemoDrones::kAdvLen;
         for (size_t i = 0; i < DemoDrones::kFramesPerSecond; i++) {
             m.chan = channel_;
-            m.rssi_cdb = demo_.frame(now, i, m.addr, m.adv) * 100;
+            m.rssi_cdb = demo_.frame(ds, i, m.addr, m.adv) * 100;
             on_rid(m);
         }
     }
@@ -2118,6 +2296,17 @@ void SignatureDetectView::on_stats(const SignatureDetectStatsMessage& message) {
     /* All but the Message header (its const id is the same anyway). */
     memcpy(reinterpret_cast<uint8_t*>(&stats_) + sizeof(Message), reinterpret_cast<const uint8_t*>(&message) + sizeof(Message),
            sizeof(stats_) - sizeof(Message));
+    const auto& m = stats_;
+    w_drops_.add(m.drops);
+    w_drops_ble_.add(m.drops_ble);
+    w_drops_sweep_.add(m.drops_sweep);
+    w_drops_switch_.add(m.drops_switch);
+    w_drops_pat_.add(m.drops_pat);
+    w_drops_wifi_.add(m.drops_wifi);
+    w_qf_.add(m.q_fail);
+    w_qf_rid_.add(m.qf_rid);
+    w_other_dup_.add(m.other_dup);
+    w_other_qf_.add(m.other_qf);
 }
 
 /* What the ESP32 module sends (i2cdev_ppmod forwards it as is): 200/200 (the
@@ -2268,7 +2457,14 @@ void SignatureDetectView::report(Tracker::Event ev, const Entity& e) {
         return;
     }
     if (e.kind == Kind::Rf || (!log_on() && !opt_.json)) return;
+    report_rid(ev, e);
+}
 
+/* Remote ID rows and JSON. Out of line: its ~750 byte frame (buf[360], a
+ * RidRecord, the value tables) sat under every report_sig / report_scan /
+ * report_other call on the UI thread's 4 KB stack (2026-12-04: a heartbeat
+ * logged m0_stack_free_w=197, ~3.3 KB used). */
+__attribute__((noinline)) void SignatureDetectView::report_rid(Tracker::Event ev, const Entity& e) {
     using I = int32_t;
     constexpr I N = Fmt::kNone;
     RidRecord none{};
@@ -2326,6 +2522,7 @@ void SignatureDetectView::report(Tracker::Event ev, const Entity& e) {
         }
         if (r.operator_id[0]) f.s(";operator_id=").s(r.operator_id, Fmt::Esc::Kv);
         if (r.self_id[0]) f.s(";self_id=").s(r.self_id, Fmt::Esc::Kv);
+        if (evi == 2 && e.requeued) f.s(";requeued=1");
         log_line(buf);
     }
 
@@ -2410,6 +2607,7 @@ void SignatureDetectView::report_other(Tracker::Event ev, const Entity& e) {
             else
                 f.c(ch == ',' ? ';' : (ch == ':' ? '=' : ch));
         }
+        if (drop && e.requeued) f.s(";requeued=1"); /* pairs with the NEW and the DROP why=evicted before it */
         log_line(buf);
     }
     if (opt_.json) {
@@ -2630,7 +2828,7 @@ void SignatureDetectView::report_sig(Tracker::Event ev, const Entity& e) {
         f.s(",class=").s(sig_name_.c_str(), Fmt::Esc::Kv).s(";rule=").d(e.why).s(";valid=").s(sig_valid_name(valid));
         f.s(";frames=").d(e.frames).s(";seen_s=").d(e.last_s - e.first_s);
         if (drop) f.s(";max=").d(e.rssi_max).s(";why=").s(Tracker::drop_why_name(drop_stop_ ? Tracker::DROP_STOP : tracker_.drop_why()));
-        if (!drop && e.requeued) f.s(";requeued=1");
+        if (drop && e.requeued) f.s(";requeued=1"); /* pairs with the NEW and the DROP why=evicted before it */
         if (nr) {
             const NbResult& r = sig_mem_->nb_last[e.why];
             f.s(";conf=low;duty=").d(r.duty).s(";runs=").d(r.runs).s(";burst_ms=").d(r.burst_ms).s(";period_ms=").d(r.period_ms);
@@ -2807,7 +3005,8 @@ void SignatureDetectView::heartbeat_row() {
         "clk_err", "entities", "heap_core", "heap_free", "rows", "lost", "log_err", "bytes", "srv_drop", "srv_ble", "srv_nrg", "usb_drop",
         "lna", "vga", "amp", "fsk_nochk", "fsk_rx"};
     const I v[] = {I(now_s()), cycle_ms_, m.cpu_pct, I(m.aa_hits), I(m.ok), I(m.crc_bad), I(m.rid_ok), I(m.rid_fwd), I(m.other_fwd),
-                   m.other_dup, m.other_qf, I(m.vendor_ok), m.drops, m.drops_ble, m.drops_sweep, m.drops_switch, m.drops_pat, m.drops_wifi, m.q_fail, m.qf_rid, I(m.fsk_syncs), I(m.fsk_ok), I(m.fsk_bad + m.fsk_qf), I(get_free_stack_space()), I(rid_skip_), I(m.wifi_frames), I(m.wifi_fcs_ok),
+                   I(w_other_dup_.total), I(w_other_qf_.total), I(m.vendor_ok), I(w_drops_.total), I(w_drops_ble_.total), I(w_drops_sweep_.total),
+                   I(w_drops_switch_.total), I(w_drops_pat_.total), I(w_drops_wifi_.total), I(w_qf_.total), I(w_qf_rid_.total), I(m.fsk_syncs), I(m.fsk_ok), I(m.fsk_bad + m.fsk_qf), I(get_free_stack_space()), I(rid_skip_), I(m.wifi_frames), I(m.wifi_fcs_ok),
                    I(m.wifi_fcs_bad), I(m.wifi_beacon), I(m.wifi_probe), I(m.wifi_action), I(m.wifi_rid), I(m.pat_hits),
                    I(pat_hits_rx_), I(m.did_cands), I(m.did_dets), I(slice_rx_), stalls_, partial_, I(i2c.faults), I(i2c.recoveries),
                    I(portapack::clock_manager.sampling_frequency_errors()), I(tracker_.size()), I(chCoreStatus()), I(heap_free),
@@ -3038,6 +3237,7 @@ void SignatureDetectView::refresh_map() {
     else
         map_->update_my_position(INVALID_LAT_LON, INVALID_LAT_LON, 0);
 
+    if (const Entity* m = tracker_.find_key(map_key_)) map_key_ = m->id; /* renamed: follow it */
     map_->clear_markers();
     GeoMarker marker{};
     for (const auto& x : tracker_) {
@@ -3127,6 +3327,7 @@ void DetailView::focus() {
 
 void DetailView::refresh() {
     const Entity* e = main_.tracker_.find_key(key_);
+    if (e) key_ = e->id; /* renamed (folded into its older entity): follow it */
     if (!e) {
         /* Expired: keep the last values on screen. */
         Line& l = lines_[10];
@@ -3355,6 +3556,8 @@ void DetailView::refresh() {
             line(4).s("valid: ").s(sig_valid_name(r.valid));
         }
         line(8).s("frames ").d(e->frames).s(" first ").d(main_.now_s() - e->first_s).s("s ago");
+    } else if (e->kind == Kind::RemoteId) {
+        line(1).s("Remote ID (lost: record freed)"); /* a ghost keeps the name only */
     } else {
         line(1).s("Drone maker WiFi (ESP32)");
     }
@@ -3368,6 +3571,7 @@ void DetailView::refresh() {
             f.c('-');
         }
         f.s(" age ").d(main_.now_s() - e->last_s).c('s');
+        if (main_.tracker_.gone(*e)) f.s(" lost");
         if (e->stale) lines_[10].color = Theme::getInstance()->fg_medium->foreground;
     }
     {
@@ -3782,6 +3986,28 @@ void TrackLevel::paint(Painter& painter) {
     }
     for (const int16_t v : {stats_.min(), stats_.max()})
         if (v != TrackStats::kNone) painter.fill_rectangle({r.left() + scale_x(v, w - 2), by + bh - 5, 2, 5}, Color::yellow());
+}
+
+void TrackLevel::getAccessibilityText(std::string& result) {
+    char b[48];
+    Fmt f{b, sizeof(b)};
+    const int16_t lv = stats_.level();
+    f.s("level ");
+    if (lv == TrackStats::kNone)
+        f.c('-');
+    else
+        f.d((lv - (lv < 0 ? 50 : -50)) / 100); /* rounded, as the digits */
+    const char* const tags[3] = {" peak ", " min ", " max "};
+    const int16_t vals[3] = {stats_.peak_hold(), stats_.min(), stats_.max()};
+    for (size_t i = 0; i < 3; i++) {
+        f.s(tags[i]);
+        if (vals[i] == TrackStats::kNone)
+            f.c('-');
+        else
+            f.d(vals[i] / 100);
+    }
+    if (clip) f.s(" CLIP");
+    result.assign(b, f.len());
 }
 
 void TrackHistory::paint(Painter& painter) {
@@ -4474,31 +4700,42 @@ uint32_t SigdetCaptureView::duration_ms() const {
     return static_cast<uint32_t>(option_dur_.selected_index_value()) * 1000u;
 }
 
-/* Bytes a second, size of one capture at the chosen duration, free space. */
+/* Line 1: bytes a second, format, size of one capture at the chosen duration
+ * (a minute's when manual); red above kCapWarnBytes. Line 2: free space, red
+ * with "SD FULL?" when one capture (+10 %) would not fit. At most 22
+ * characters each up to 99.9 MB/s: "11000kB/s C8 660MB/min", "40.0MB/s C8
+ * 2400MB/min", "SD FULL? 9999MB free". */
 void SigdetCaptureView::show_size() {
     if (record_view_.is_active()) return;
     const uint32_t bps = cap_bytes_per_s(rate_);
     const uint32_t d = duration_ms() / 1000;
     const uint64_t need = static_cast<uint64_t>(bps) * (d ? d : 60);
     const auto sp = std::filesystem::space(u"");
-    char b[32];
-    Fmt f{b, sizeof(b)};
-    f.d(static_cast<int32_t>(bps / 1000)).s("kB/s ").s(cap_is_c8(rate_) ? "C8 " : "C16 ");
-    f.d(static_cast<int32_t>(need / 1000000)).s(d ? "MB " : "MB/min ");
-    const bool low = sp.free < need + need / 10;
-    if (low)
-        f.s("SD FULL?");
+    Fmt f{status_[0].text, sizeof(status_[0].text)};
+    if (bps < 10000000)
+        f.d(static_cast<int32_t>(bps / 1000)).s("kB/s ");
     else
-        f.d(static_cast<int32_t>(sp.free / 1000000000ull)).s("GB free");
-    text_status_.set_style(low || need > kCapWarnBytes ? Theme::getInstance()->fg_red : Theme::getInstance()->fg_light);
-    text_status_.set(std::string{b, f.len()});
+        f.d1(static_cast<int32_t>(bps / 100000)).s("MB/s ");
+    f.s(cap_is_c8(rate_) ? "C8 " : "C16 ").d(static_cast<int32_t>(need / 1000000)).s(d ? "MB" : "MB/min");
+    const bool low = sp.free < need + need / 10;
+    Fmt g{status_[1].text, sizeof(status_[1].text)};
+    if (low) g.s("SD FULL? ");
+    if (sp.free < 10000000000ull)
+        g.d(static_cast<int32_t>(sp.free / 1000000)).s("MB free");
+    else
+        g.d(static_cast<int32_t>(sp.free / 1000000000ull)).s("GB free");
+    status_[0].color = (need > kCapWarnBytes ? Theme::getInstance()->fg_red : Theme::getInstance()->fg_light)->foreground;
+    status_[1].color = (low ? Theme::getInstance()->fg_red : Theme::getInstance()->fg_light)->foreground;
+    text_status_.set_dirty();
 }
 
-/* The step on the status line (stays until the next one): after a halt the
+/* The step on the status lines (stays until the next one): after a halt the
  * last screen frame / accessibility read shows where it was. */
-void SigdetCaptureView::stage(const char* text, const Style* style) {
-    text_status_.set_style(style);
-    text_status_.set(text);
+void SigdetCaptureView::stage(const char* text, const Style* style, const char* more) {
+    Fmt{status_[0].text, sizeof(status_[0].text)}.s(text);
+    Fmt{status_[1].text, sizeof(status_[1].text)}.s(more);
+    status_[0].color = status_[1].color = style->foreground;
+    text_status_.set_dirty();
 }
 
 /* Dropped share of the recording from the capture thread's byte counters:
@@ -4518,7 +4755,7 @@ bool SigdetCaptureView::before_start() {
         step_ = STEP_PREP;
         stage("rec: preparing", Theme::getInstance()->fg_yellow);
     } else if (step_ != STEP_PREP) {
-        stage("busy: saving, try again", Theme::getInstance()->fg_orange);
+        stage("busy: saving", Theme::getInstance()->fg_orange, "try again");
     }
     return false;
 }
@@ -4543,9 +4780,9 @@ void SigdetCaptureView::poll() {
         }
         const uint32_t el = chTimeNow() * 1000u / CH_FREQUENCY - t0_ms_;
         const uint32_t pct = drop_pct();
-        Fmt s{buf_, 48};
-        s.s(duration_ms() ? "REC auto " : "REC ").d(static_cast<int32_t>(el / 1000)).s("s drop ").d(static_cast<int32_t>(pct)).c('%');
-        stage(buf_, pct > 1 ? Theme::getInstance()->fg_red : Theme::getInstance()->fg_yellow);
+        Fmt{buf_, 24}.s(duration_ms() ? "REC auto " : "REC ").d(static_cast<int32_t>(el / 1000)).c('s');
+        Fmt{buf_ + 24, 24}.s("drop ").d(static_cast<int32_t>(pct)).c('%');
+        stage(buf_, pct > 1 ? Theme::getInstance()->fg_red : Theme::getInstance()->fg_yellow, buf_ + 24);
         if (duration_ms() && el >= duration_ms()) {
             wall_ms_ = el;
             record_view_.stop();
@@ -4682,10 +4919,21 @@ void SigdetCaptureView::finish_step() {
         log_row("CAP_STOP", sc_.duration_ms, bytes_);
         step_ = STEP_IDLE;
         /* red: not saved, or samples dropped (> 1 %: no use for timing) */
-        Fmt s{buf_, 48};
-        s.s(moved_ && sig_ok_ ? "saved " : "SAVE FAILED ").s(base_).c(' ').d1(static_cast<int32_t>(sc_.duration_ms / 100)).s("s ").d(static_cast<int32_t>(bytes_ / 1000000)).s("MB");
-        s.s(" drop ").d(static_cast<int32_t>(dropped_pct_)).s("% stk").d(static_cast<int32_t>(get_free_stack_space()));
-        stage(buf_, moved_ && sig_ok_ && dropped_pct_ <= 1 ? Theme::getInstance()->fg_green : Theme::getInstance()->fg_red);
+        /* "saved P01_OFF stk300" / "10.0s 24MB drop 0%": the free stack on the
+         * first line with room for it in 22 columns (else left out) */
+        Fmt a{buf_, 24};
+        a.s(moved_ && sig_ok_ ? "saved " : "SAVE FAILED ").s(base_);
+        Fmt s{buf_ + 24, 48};
+        s.d1(static_cast<int32_t>(sc_.duration_ms / 100)).s("s ").d(static_cast<int32_t>(bytes_ / 1000000)).s("MB");
+        s.s(" drop ").d(static_cast<int32_t>(dropped_pct_)).c('%');
+        char* const stk = buf_ + 72;
+        Fmt k{stk, 16};
+        k.s(" stk").d(static_cast<int32_t>(get_free_stack_space()));
+        if (a.len() + k.len() <= 22)
+            a.s(stk);
+        else if (s.len() + k.len() <= 22)
+            s.s(stk);
+        stage(buf_, moved_ && sig_ok_ && dropped_pct_ <= 1 ? Theme::getInstance()->fg_green : Theme::getInstance()->fg_red, buf_ + 24);
     }
 }
 
@@ -4719,8 +4967,8 @@ void SigdetCaptureView::recover() {
         }
     }
     if (n) {
-        Fmt{buf_, 40}.s("recovered CAPTMP -> RECOVERED_").d(n);
-        stage(buf_, Theme::getInstance()->fg_orange);
+        Fmt{buf_, 24}.s("RECOVERED_").d(n);
+        stage("recovered CAPTMP as", Theme::getInstance()->fg_orange, buf_);
     }
 }
 
@@ -4770,7 +5018,7 @@ SettingsView::SettingsView(NavigationView& nav, SignatureDetectView& main)
         int32_t lat = 0, lon = 0;
         main_.own_position(lat, lon);
         main_.pause_rf(true); /* as for the map; on_show() resumes */
-        nav.push<SigdetMapView>(
+        auto* map = nav.push<SigdetMapView>(
             0, GeoPos::alt_unit::METERS, GeoPos::spd_unit::HIDDEN, deg(lat), deg(lon),
             [this](int32_t, float lat, float lon, int32_t) {
                 main_.opt_.man_lat = to_e7(lat);
@@ -4779,6 +5027,7 @@ SettingsView::SettingsView(NavigationView& nav, SignatureDetectView& main)
                 text_msg_.set("");
                 show_position();
             });
+        if (map) map->prompt_layout();
     };
     button_clear_.on_select = [this](Button&) {
         main_.opt_.man_lat = main_.opt_.man_lon = 0;
