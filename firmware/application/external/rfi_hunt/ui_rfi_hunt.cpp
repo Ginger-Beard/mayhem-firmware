@@ -293,7 +293,7 @@ RfiHuntView::RfiHuntView(NavigationView& nav)
         if (v)
             open_log();
         else
-            close_log();
+            stop_log("log_off");
         refresh_lines();
     };
     field_freq_.set_step(receiver_model.frequency_step());
@@ -384,8 +384,7 @@ RfiHuntView::~RfiHuntView() {
     } else {
         ref_fold_str_.clear();
     }
-    log_row("STOP", "M", nullptr, nullptr, nullptr, kNoLevel, nullptr, nullptr);
-    close_log();
+    stop_log("exit");
     audio(false);
     receiver_model.disable();
     if (scr_) {
@@ -694,6 +693,16 @@ void RfiHuntView::second(uint32_t now) {
         }
     }
     if (log_on_ && !log_ && !log_err_[0]) open_log();
+    if (log_) {
+        /* the ESP32 add-on came, went, got or lost its fix or compass */
+        const uint8_t a = addon_state(now);
+        if (a != addon_logged_) {
+            char d[48];
+            addon_text(d, sizeof(d), a);
+            addon_logged_ = a;
+            log_row("ADDON", "G", nullptr, nullptr, nullptr, kNoLevel, nullptr, d);
+        }
+    }
     sec_max_ = kNoLevel;
     if (screen_)
         screen_->second();
@@ -870,10 +879,56 @@ void RfiHuntView::open_log() {
         return;
     }
     log_err_[0] = 0;
-    if (log_->size() == 0) write_line(kCsvHeader);
-    char d[64];
-    Fmt{d, sizeof(d)}.s("app=rfi_hunt;gain=").d(gain_db(gains())).s(";ref_gain=").d(comp_ref_db_).s(";region=").d(region_).s(";det=").s(det_ ? "mean" : "peak");
+    if (log_->size() == 0) {
+        write_line(kCsvHeader);
+        log_rows_ = 0; /* rows= (STOP): this file's rows after the header */
+        if (!log_) return;
+    }
+    /* fw / build as in Signature Detect's START (builds with one version
+     * string differ in the compile time), then the add-on's state */
+    char d[160];
+    Fmt f{d, sizeof(d)};
+    f.s("app=rfi_hunt;fw=");
+#ifdef VERSION_STRING
+    f.s(VERSION_STRING, Fmt::Esc::Kv);
+#else
+    f.s("?");
+#endif
+    f.s(";build=").s(__DATE__ " " __TIME__, Fmt::Esc::Kv);
+    f.s(";gain=").d(gain_db(gains())).s(";ref_gain=").d(comp_ref_db_).s(";region=").d(region_).s(";det=").s(det_ ? "mean" : "peak").c(';');
+    addon_logged_ = addon_state(now_ms());
+    char a[48];
+    addon_text(a, sizeof(a), addon_logged_);
+    f.s(a);
     log_row("START", "M", nullptr, nullptr, nullptr, kNoLevel, nullptr, d);
+}
+
+/* The log ends (app exit, Log unticked): a STOP row, then f_close. rows: the
+ * rows written since the log opened, this one included, not the header. */
+void RfiHuntView::stop_log(const char* why) {
+    if (log_) {
+        char d[64];
+        Fmt{d, sizeof(d)}.s("rows=").d(static_cast<int32_t>(log_rows_ + 1)).s(";lost=").d(static_cast<int32_t>(log_lost_)).s(";why=").s(why);
+        log_row("STOP", "M", nullptr, nullptr, nullptr, kNoLevel, nullptr, d);
+    }
+    close_log();
+}
+
+/* ESP32 add-on: module (absent / present / failing) x GPS (fix / nofix /
+ * none) x compass (ok / nohdg: fitted, no fresh heading / none), one byte. */
+uint8_t RfiHuntView::addon_state(uint32_t now) const {
+    const uint8_t mod = static_cast<uint8_t>(pos_.module());
+    const uint8_t gps = pos_.fix(now) ? 0 : ((pos_.gps_talking(now) || (pos_.module() == PosSource::Module::Present && pos_.has_gps_feature())) ? 1 : 2);
+    const uint8_t cmp = pos_.heading(now) ? 0 : ((pos_.module() == PosSource::Module::Present && pos_.has_compass_feature()) ? 1 : 2);
+    return static_cast<uint8_t>(mod * 9 + gps * 3 + cmp);
+}
+
+void RfiHuntView::addon_text(char* out, size_t cap, uint8_t state) {
+    Fmt f{out, cap};
+    static constexpr const char* kMod[] = {"absent", "present", "failing"};
+    static constexpr const char* kGps[] = {"fix", "nofix", "none"};
+    static constexpr const char* kCmp[] = {"ok", "nohdg", "none"};
+    f.s("addon=").s(kMod[(state / 9) % 3]).s(";gps=").s(kGps[(state / 3) % 3]).s(";compass=").s(kCmp[state % 3]);
 }
 
 void RfiHuntView::close_log() {
@@ -911,7 +966,8 @@ void RfiHuntView::write_line(const char* line) {
     log_dirty_ = true;
 }
 
-void RfiHuntView::log_row(const char* event, const char* src, const char* id, const char* label, const char* kind, int32_t level_cdb, const char* unit, const char* detail) {
+void RfiHuntView::log_row(const char* event, const char* src, const char* id, const char* label, const char* kind, int32_t level_cdb, const char* unit, const char* detail,
+                          uint32_t freq_khz, uint32_t bw) {
     if (!log_) return;
     const uint32_t now = now_ms();
     Fmt f{row_, sizeof(row_)};
@@ -919,7 +975,7 @@ void RfiHuntView::log_row(const char* event, const char* src, const char* id, co
     f.d(static_cast<int32_t>(now)).c(',');
     f.d(t.year()).c('-').d2(t.month()).c('-').d2(t.day()).c(' ').d2(t.hour()).c(':').d2(t.minute()).c(':').d2(t.second()).c(',');
     f.s(event).c(',').s(src ? src : "").c(',').s(id ? id : "", Fmt::Esc::Csv).c(',').s(label ? label : "", Fmt::Esc::Csv).c(',').s(kind ? kind : "", Fmt::Esc::Csv).c(',');
-    f.d(static_cast<int32_t>(target() / 1000)).c(',').d(static_cast<int32_t>(bw_khz())).c(',');
+    f.d(static_cast<int32_t>(freq_khz ? freq_khz : target() / 1000)).c(',').d(static_cast<int32_t>(bw ? bw : bw_khz())).c(',');
     if (level_cdb != kNoLevel) f.d1(level_cdb / 10);
     f.c(',').s(unit ? unit : "").c(',');
     if (pos_.fix(now))

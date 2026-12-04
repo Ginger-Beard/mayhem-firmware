@@ -1484,7 +1484,10 @@ FixView::FixView(GpsView& main, Rect r)
         show();
     };
     check_log_.on_select = [this](Checkbox&, bool v) {
-        if (!v) main_.log_ui("log", "off"); /* written before the file closes (the ring drains first) */
+        if (!v) {
+            main_.log_ui("log", "off"); /* written before the file closes (the ring drains first) */
+            main_.log_stop_row("log_off");
+        }
         main_.log_on_ = v ? 1 : 0;          /* the file opens / closes in the frame handler */
         if (v) main_.log_ui("log", "on");   /* queued once the file is open again */
     };
@@ -2354,7 +2357,10 @@ GpsView::GpsView(NavigationView& nav, uint32_t reselect)
 
 GpsView::~GpsView() {
     rtc_time::signal_tick_second -= tick_token_;
-    if (log_file_ && mem_) log_write_some(24); /* the header's rest and what is still in the ring, then f_close (syncs) */
+    if (log_file_ && mem_) {
+        log_stop_row("exit");
+        log_write_some(24); /* the header's rest and what is still in the ring, then f_close (syncs) */
+    }
     log_close();
     sys_close();
     tab_ = tab_view_.selected();

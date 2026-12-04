@@ -32,13 +32,31 @@ namespace spec_an {
 
 /* Big buffers live in .bss rather than in the (heap allocated) processor so
  * the linker's memory report accounts for them. */
-static complex8_t slot_samples[2][kDmaBufferSamples];
+static complex8_t slot_samples[2][kDmaBufferSamples] __attribute__((aligned(4)));
 static float fft_sin_q[kMaxFft / 4 + 1];
 static float pow_acc[kMaxSliceBins];
 static dsp::CFloat fft_mem[kMaxFft] __attribute__((aligned(8)));
 
 static inline void compiler_barrier() {
     __asm__ volatile("" ::: "memory");
+}
+
+/* The capture copy runs in the baseband thread and must end well inside one
+ * DMA buffer (2048 samples: 102 us at 20 Msps). newlib-nano's memcpy copies a
+ * byte at a time (~6 cycles a byte): the 4 KB of an N = 512, avg 4 capture
+ * took ~125 us and lost the next buffer on every slice (Signature Detect's
+ * drops_sweep = slices in classes with 14-19 MHz custom bands). 16 bytes a
+ * turn; bytes is a multiple of 512 (N >= 256 complex8). The barrier keeps
+ * GCC from turning the loop back into a memcpy call. */
+static void copy_capture(void* dst, const void* src, size_t bytes) {
+    auto* d = static_cast<uint8_t*>(dst);
+    auto* s = static_cast<const uint8_t*>(src);
+    for (const uint8_t* const end = s + bytes; s != end; s += 16, d += 16) {
+        uint32_t w[4];
+        __builtin_memcpy(w, s, sizeof(w));
+        __builtin_memcpy(d, w, sizeof(w));
+        compiler_barrier();
+    }
 }
 
 Engine::Engine() {
@@ -75,7 +93,7 @@ void Engine::execute(const buffer_c8_t& buffer) {
     if (slot.full) return; /* worker is behind, take the next buffer */
 
     const size_t blocks = std::min(blocks_left, blocks_per_buffer);
-    std::memcpy(slot_samples[slot_wr], buffer.p, (blocks << log2n) * sizeof(complex8_t));
+    copy_capture(slot_samples[slot_wr], buffer.p, (blocks << log2n) * sizeof(complex8_t));
     slot.seq = seq;
     slot.slice = cap_slice;
     slot.sweep = cap_sweep;

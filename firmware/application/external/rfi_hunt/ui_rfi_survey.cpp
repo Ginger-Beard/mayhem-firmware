@@ -360,7 +360,10 @@ void SurveyView::pick() {
         if (kBwKhz[i] >= wk) bw = i;
     char d[48];
     Fmt{d, sizeof(d)}.s("snr_db=").d(e->snr_cdb / 100).s(";width_khz=").d(static_cast<int32_t>(wk)).s(";occ=").d(e->occ_pct).s(";swing_db=").d(e->swing_cdb / 100);
-    main_.log_row("EMIS", "S", nullptr, nullptr, e->swing_cdb >= kIntermittentCdb ? "intermittent" : "steady", e->peak_cdb, "dBFS", d);
+    /* the emission's own frequency and width (the row is written before the
+     * target moves there; log_row would give the old target's) */
+    main_.log_row("EMIS", "S", nullptr, nullptr, e->swing_cdb >= kIntermittentCdb ? "intermittent" : "steady", e->peak_cdb, "dBFS", d,
+                  static_cast<uint32_t>(f / 1000), wk ? wk : 1);
     main_.set_target(static_cast<rf::Frequency>(f), bw);
     main_.play(kCueSaved);
     nav_.pop();

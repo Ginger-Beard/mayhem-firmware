@@ -12,8 +12,11 @@
 # cdrift= only add or take a point. comb= lines need the Comb measurement on
 # the Characterise screen (press Comb): they are offered once a run finds a
 # comb whose spacing (rounded to whole kHz) is in range, and stay out when the
-# run finds a comb out of range or none at all. On equal scores a comb= range
-# at most half as wide as the other shows first.
+# run finds a comb out of range or none at all; a comb measured with under
+# 30 % confidence (painted white) counts neither way. hum=none is weak
+# evidence (most signals have no mains hum): it adds 1 point and never offers
+# a class on its own. On equal scores a comb= range at most half as wide as
+# the other shows first, else the earlier line.
 #
 # All numbers are from documents (valid=doc). None of them has been checked
 # against recordings yet, and the thresholds are untuned. Expect misses and
@@ -76,6 +79,13 @@ HINT,label=Powerline adapter,mains=any,band=2-86,valid=doc,confirm=Unplug the po
 HINT,label=VDSL2 line,mains=any,band=0.1-17.7,valid=doc,confirm=Check the national band plan; ask the line operator
 HINT,label=Cable TV leakage,mains=any,band=108-137,valid=doc,confirm=Ask the cable operator for a leakage patrol
 HINT,label=Cable TV leakage 700,mains=any,band=698-806,valid=doc,confirm=Ask the cable operator for a leakage patrol
+
+# --- Ordinary wireless traffic (probably legitimate, not a fault)
+# Bursty and wide, no mains hum, no comb. Listed before USB 3.0 (same band, no
+# hum): on equal scores the earlier line shows first, and ordinary traffic is
+# the likelier source; bursts longer than 6 ms take a point off.
+HINT,label=Wi-Fi / Bluetooth 2.4,mains=any,hum=none,width=0.1-6,band=2400-2483.5,legit=1,valid=doc,confirm=Ordinary Wi-Fi or Bluetooth traffic; mark it and move on
+HINT,label=Wi-Fi 5 GHz,mains=any,hum=none,width=0.1-6,band=5150-5895,legit=1,valid=doc,confirm=Ordinary Wi-Fi traffic; mark it and move on
 
 # --- Other sources
 HINT,label=Electric fence,mains=any,period=1000-2000,width=0.2-1,valid=doc,confirm=Switch the fence energiser off

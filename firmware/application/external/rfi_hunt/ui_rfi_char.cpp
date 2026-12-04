@@ -321,13 +321,19 @@ void CharView::verify_frame(uint32_t now) {
     g_level_[1] = lvl;
     main_.apply_gains(g_saved_);
     main_.set_ladder_paused(false);
-    const int32_t snr = lo_v_ == LoVerdict::None ? 2000 : (lo_snr_[0] < lo_snr_[1] ? lo_snr_[0] : lo_snr_[1]);
+    /* The level over the floor comes from the two LO sweeps (the meter has
+     * no floor): without them there is no verdict (it was taken as 20 dB). */
+    const bool snr_known = lo_v_ != LoVerdict::None;
+    const int32_t snr = snr_known ? (lo_snr_[0] < lo_snr_[1] ? lo_snr_[0] : lo_snr_[1]) : 0;
     const int32_t dl = (g_level_[0] == kNoLevel || g_level_[1] == kNoLevel) ? 0 : g_level_[1] - g_level_[0];
     step_v_ = classify_gain_step(dl, g_delta_db_ * 100, snr, vclip_ >= 4 ? vclip_ : 0);
     ratio_x100_ = g_delta_db_ ? dl / g_delta_db_ : 0;
     step_ = Step::Done;
     char d[80];
-    Fmt{d, sizeof(d)}.s("gain_step=").s(step_verdict_text(step_v_)).s(";ratio=").d2to1(ratio_x100_).s(";lo=").s(lo_verdict_text(lo_v_)).s(";snr_db=").d1(snr / 10).s(";clip=").d(static_cast<int32_t>(vclip_));
+    Fmt fd{d, sizeof(d)};
+    fd.s("gain_step=").s(step_verdict_text(step_v_)).s(";ratio=").d2to1(ratio_x100_).s(";lo=").s(lo_verdict_text(lo_v_)).s(";snr_db=");
+    if (snr_known) fd.d1(snr / 10);
+    fd.s(";clip=").d(static_cast<int32_t>(vclip_));
     main_.log_row("VERIFY", "M", nullptr, nullptr, nullptr, g_level_[0], "dBFS", d);
     refresh();
 }
@@ -530,6 +536,7 @@ void CharView::match_hints() {
     o.f_khz = static_cast<uint32_t>(main_.target() / 1000);
     o.comb_known = comb_step_ == CombStep::Done;
     o.comb_hz = comb_.state == CS_FOUND ? comb_.sp_hz : 0;
+    o.comb_conf = comb_.conf;
     o.comb_drift_known = comb_.drift_known;
     o.comb_drifting = comb_.drifting;
     int32_t sc[2] = {0, 0};
@@ -546,6 +553,40 @@ void CharView::match_hints() {
             sc[1] = v;
         }
     }
+    best_sc_[0] = sc[0];
+    best_sc_[1] = sc[1];
+    if (best_[0] != logged_[0] || best_[1] != logged_[1]) log_hint(o);
+}
+
+/* HINT row: the offer changed (best class or runner-up, or none any more):
+ * label = the best class (empty: none), kind legit | fault | none; detail
+ * score, used (its features that matched), or / or_score / or_used (the
+ * runner-up), and what had been measured: hum, peaks, period_ms, width_ms,
+ * comb_hz, comb_conf. */
+void CharView::log_hint(const Observed& o) {
+    auto* s = main_.scratch();
+    if (!s || !main_.logging()) return;
+    if (logged_[0] == -2 && best_[0] < 0) return; /* nothing offered, nothing withdrawn */
+    logged_[0] = best_[0];
+    logged_[1] = best_[1];
+    char d[200], used[48];
+    Fmt f{d, sizeof(d)};
+    const HintClass* h = best_[0] >= 0 ? &s->hints[best_[0]] : nullptr;
+    if (h) {
+        hint_evidence(*h, o, used, sizeof(used));
+        f.s("score=").d(best_sc_[0]).s(";used=").s(used);
+        if (best_[1] >= 0) {
+            const HintClass& r = s->hints[best_[1]];
+            hint_evidence(r, o, used, sizeof(used));
+            f.s(";or=").s(r.label, Fmt::Esc::Kv).s(";or_score=").d(best_sc_[1]).s(";or_used=").s(used);
+        }
+        f.c(';');
+    }
+    f.s("hum=").s(!o.hum_known ? "unknown" : (o.hum == HUM_GATE ? "gate" : (o.hum == HUM_LINE ? "line" : "none")));
+    if (o.fold_known) f.s(";peaks=").d(o.peaks);
+    if (o.pulse_known) f.s(";period_ms=").d1(static_cast<int32_t>(o.period_us / 100)).s(";width_ms=").d1(static_cast<int32_t>(o.width_us / 100));
+    if (o.comb_known) f.s(";comb_hz=").d(static_cast<int32_t>(o.comb_hz)).s(";comb_conf=").d(o.comb_conf);
+    main_.log_row("HINT", "M", nullptr, h ? h->label : nullptr, h ? (h->legit ? "legit" : "fault") : "none", kNoLevel, nullptr, d);
 }
 
 void CharView::frame(uint32_t now) {

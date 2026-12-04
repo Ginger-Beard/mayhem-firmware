@@ -187,6 +187,10 @@ const BleSeen* BleSurvey::pending() {
 
 namespace {
 
+constexpr uint32_t kNrgClockKhz = 10000;   /* own clock lines: multiples of 10 MHz */
+constexpr uint32_t kNrgClockTolKhz = 500;  /* ... within one point, at most this */
+constexpr uint32_t kNrgClockMaxKhz = 1000; /* ... and at most this wide (or 2 points) */
+
 uint32_t dist(uint32_t a, uint32_t b) {
     return a > b ? a - b : b - a;
 }
@@ -221,6 +225,21 @@ size_t nrg_extract(const RfEngine& rf, NrgEvent* out, size_t max) {
             x++;
         }
         const size_t b = x - 1;
+        /* A peak on the band's first or last point: those points are made
+         * from the tune's outermost bins and read high on the device
+         * (2026-12-04 logs: rows at exactly 156.000, 162.000, 420.000,
+         * 449.999, 902.000 MHz ...); something really there peaks inside. */
+        if (n > 2 && (peak == 0 || peak == n - 1)) continue;
+        /* The receiver's own clock lines, as the interference scan leaves them
+         * out (README SCAN; ScanEngine::known_carrier): within one point (at
+         * most 500 kHz) of a multiple of 10 MHz, 2 points or 1 MHz wide at
+         * most (400, 440, 460, 1200, 1920 MHz seen). */
+        {
+            const uint32_t f = rf.point_khz(peak), m = f % kNrgClockKhz;
+            const uint32_t tol = step < kNrgClockTolKhz ? step : kNrgClockTolKhz;
+            const size_t w = b - a + 1;
+            if (f >= kNrgClockKhz / 2 && (m <= tol || kNrgClockKhz - m <= tol) && (w <= 2 || w * step <= kNrgClockMaxKhz)) continue;
+        }
         NrgEvent ev{};
         ev.f_khz = rf.point_khz(peak);
         ev.bw_khz = (b - a + 1) * step; /* a 5.8 GHz hump can be > 65 MHz wide (was clamped at 65535) */

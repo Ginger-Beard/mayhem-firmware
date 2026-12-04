@@ -138,8 +138,11 @@ Verify       a short sequence that guards against false emitters: two narrow
              About 3x means intermodulation in the front end ("3x: front-end
              IM"), about 0x a spur made after the LNA (clock lines, the ADC;
              "no move: internal"). A signal that moves with the LO reads
-             "LO: moves: receiver". Under 6 dB over the floor there is no
-             verdict ("too weak to judge"). Clipping during the test makes it
+             "LO: moves: receiver". Under 6 dB over the floor in either of
+             the two sweeps there is no verdict ("too weak to judge"), for
+             the LO shift and for the gain step (which takes its level over
+             the floor from those sweeps; without them it gives none either).
+             Clipping during the test makes it
              invalid ("clipped: invalid"): use less gain.
 Hints        the best class from /RFIHUNT/HINTS.TXT for what has been
              measured so far ("Hint: <label>", "(legit)" added for a service
@@ -149,9 +152,15 @@ Hints        the best class from /RFIHUNT/HINTS.TXT for what has been
              once everything its line names has been measured and matches,
              and never outside its band. Classes with a comb spacing need a
              finished Comb run whose spacing falls in their range; a run that
-             finds no comb, or one out of range, keeps them out. On equal
-             scores a comb range at most half as wide as the other shows
-             first. A hint is not a verdict: do the confirm step.
+             finds no comb, or one out of range, keeps them out; a comb
+             found with under 30 % confidence (painted white) counts neither
+             way. hum=none (no mains hum) is weak evidence: 1 point, never a
+             class on its own. Ordinary Wi-Fi / Bluetooth traffic at 2400 to
+             2483.5 MHz and Wi-Fi at 5150 to 5895 MHz (bursty, no hum) have
+             their own lines, marked legit, before USB 3.0. On equal scores
+             a comb range at most half as wide as the other shows first,
+             else the earlier line. A hint is not a verdict: do the confirm
+             step. Each change of the offer is a HINT row in the log.
 
 The mains region (60 Hz or 50 Hz) is set on the Characterise screen and in
 Log > Setup. It decides which harmonic ladder is bright, the fold period, and
@@ -210,22 +219,37 @@ as Signature Detect:
 src is M (measurement), S (survey), G (GPS) or U (you). The detail column is
 key=value pairs separated by ';'. Events:
 
-  START     log opened: app, gain, ref gain, region, detector
-  STOP      the hunt stopped
+  START     log opened: app, fw (version), build (the app's compile date and
+            time: builds with one version string differ here), gain, ref
+            gain, region, detector, addon (absent | present | failing: the
+            ESP32 module), gps (fix | nofix | none), compass (ok | nohdg: a
+            compass that gives no heading | none)
+  STOP      the log closed: rows (this file's rows, the STOP row included,
+            the header line not counted), lost, why (exit | log_off)
+  ADDON     the ESP32 add-on changed: addon, gps, compass as in START
   LVL       once a second: the strongest level, gain, range, trend, M4 load
   GAIN      the gain ladder stepped (amp, lna, vga, range) or saturated
   TUNE      the target changed
   EST       location estimate: x, y, r95 radius, sigma, samples, edge, line
   HUM       hum verdict: gate, line or none, harmonics, best dB, clip count
   FOLD_REF  a reference fold was stored: peaks and contrast
-  VERIFY    gain-step and LO-shift verdicts, ratio, SNR, clip
+  VERIFY    gain-step and LO-shift verdicts, ratio, SNR (the weaker of the
+            two LO sweeps; empty when they did not run), clip
   COMB      a finished (or stopped) Comb run: kind comb, pcomb (lines not on
             in every sweep) or none; level = mean tooth over the floor (dB);
             spacing_hz, lines, conf (0-100), drift (stable, drifts or
             unknown), drift_sp_hz and drift_line_hz (max - min during the
             run), tol_hz (spacing precision), res_hz (point spacing),
             tooth_khz (the line followed), snaps, found, secs
-  EMIS      a Survey emission picked: SNR, width, occupancy, swing
+  EMIS      a Survey emission picked: freq_khz / bw_khz are the emission's
+            own (its peak and width; the target moves there after the row);
+            SNR, width, occupancy, swing
+  HINT      the hint offered on the Characterise screen changed: label = the
+            best class (empty: none any more), kind legit | fault | none;
+            score, used (the class's features that matched: band, hum or
+            no_hum, peaks, period, width, duty, comb, cdrift), or / or_score
+            / or_used (the runner-up), and what was measured: hum, peaks,
+            period_ms, width_ms, comb_hz, comb_conf
   BRG       a bearing saved: bearing, x, y, position and heading source
   FIX       the bearing fix: x, y, rms, bearings used
   POLAR     a Turn result: best, peak, width, front / back, peak over median

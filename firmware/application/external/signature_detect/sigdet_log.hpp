@@ -42,6 +42,20 @@ constexpr size_t log_chunk(uint32_t pos, size_t left) {
     return left < cap ? left : cap;
 }
 
+/* A 16-bit counter of the M4 made a 32-bit total from its changes (the stats
+ * message keeps the drop counters 16-bit: they wrapped in long sessions,
+ * 2026-12-04 a heartbeat went 64271 -> 20392). Messages come every 500 ms,
+ * far fewer than 65,536 counts apart; the counters start at 0 with the
+ * image (and its FLAG_RESET_STATS at the app start). */
+struct Wide16 {
+    uint16_t prev{0};
+    uint32_t total{0};
+    void add(uint16_t now) {
+        total += static_cast<uint16_t>(now - prev);
+        prev = now;
+    }
+};
+
 } /* namespace ui::external_app::signature_detect */
 
 #endif /*__SIGDET_LOG_HPP__*/

@@ -264,8 +264,11 @@ class RfiHuntView : public View {
     void set_ladder_paused(bool p) { ladder_paused_ = p; }
     void play(const Cue& c) { cues_.play(c, now_ms()); }
     void beep(uint16_t hz, uint16_t ms);
-    /* CSV log (format 2): one row; fields NUL-terminated or nullptr. */
-    void log_row(const char* event, const char* src, const char* id, const char* label, const char* kind, int32_t level_cdb, const char* unit, const char* detail);
+    /* CSV log (format 2): one row; fields NUL-terminated or nullptr. freq_khz
+     * / bw_khz: the row's own (an emission picked in Survey), 0 = the
+     * target's and the meter channel's. */
+    void log_row(const char* event, const char* src, const char* id, const char* label, const char* kind, int32_t level_cdb, const char* unit, const char* detail,
+                 uint32_t freq_khz = 0, uint32_t bw_khz = 0);
     bool logging() const { return log_ != nullptr; }
     /* Position in the local frame for a bearing / mark: GPS (fresh fix), else
      * false. */
@@ -352,7 +355,8 @@ class RfiHuntView : public View {
     uint32_t log_lost_{0};
     uint32_t log_sync_ms_{0};
     bool log_dirty_{false};
-    char row_[200]{};
+    uint8_t addon_logged_{0xFF}; /* add-on state of the last START / ADDON row */
+    char row_[256]{};
 
     void on_stats(const SignatureDetectStatsMessage& m);
     void on_meter(const SignatureDetectMeterMessage& m);
@@ -368,6 +372,9 @@ class RfiHuntView : public View {
     void user_gain_changed();
     void open_log();
     void close_log();
+    void stop_log(const char* why);
+    uint8_t addon_state(uint32_t now) const;
+    static void addon_text(char* out, size_t cap, uint8_t state); /* addon=..;gps=..;compass=.. */
     void write_line(const char* line);
     void audio(bool on);
     void push_screen(uint8_t which);
@@ -544,6 +551,8 @@ class CharView : public View, public Screen {
     bool hints_loaded_{false};
     uint8_t hint_bad_{0};
     int8_t best_[2]{-1, -1};
+    int32_t best_sc_[2]{0, 0};
+    int8_t logged_[2]{-2, -2}; /* the offer of the last HINT row (-2: none written yet) */
     char buf_[204]{};
 
     void start_verify();
@@ -559,6 +568,7 @@ class CharView : public View, public Screen {
     void lo_sweep(uint8_t i);
     void load_hints();
     void match_hints();
+    void log_hint(const Observed& o);
     void refresh();
     void store_ref();
     void save_ref_file();

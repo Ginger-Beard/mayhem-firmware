@@ -112,7 +112,7 @@ struct Entity {
     bool rssi_dbm{false};
     bool stale{false};
     bool confirmed{false};
-    bool requeued{false}; /* evicted (its DROP logged) and back within kExpireSeconds: listed again without a NEW */
+    bool requeued{false}; /* evicted (its DROP logged) and back within kExpireSeconds: listed again without a NEW, first_s kept; its final DROP says requeued=1 */
     uint8_t rf_cls{0};  // Kind::Rf: RfClass, RfConf, duty %, flatness 0.1 dB
     uint8_t rf_conf{0};
     uint8_t rf_duty{0};
@@ -267,7 +267,8 @@ class Tracker {
     }
     /* Every entity of this kind goes now, with EV_DROPPED for confirmed ones
      * (a signature class change: their rows must name the class they came
-     * from). DROP_CLASS: unlisted, ghosts of the kind too; else ghosts. */
+     * from). DROP_CLASS: unlisted, ghosts of the kind too, and the kind's
+     * eviction memory (recent_) is forgotten; else ghosts. */
     void drop_kind(Kind kind, DropWhy why = DROP_CLASS);
     /* Evictions so far, and how many of them came back within
      * kExpireSeconds (listed again without a NEW). */
@@ -280,7 +281,8 @@ class Tracker {
    private:
     /* An evicted confirmed entity: heard again within kExpireSeconds it is
      * listed without a fresh EV_CONFIRMED (a crowd larger than the table
-     * otherwise turns into NEW / DROP pairs every second). */
+     * otherwise turns into NEW / DROP pairs at every eviction); its final
+     * EV_DROPPED has requeued set. */
     struct Recent {
         uint8_t mac[6];
         Kind kind;

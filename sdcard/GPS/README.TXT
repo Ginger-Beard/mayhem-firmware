@@ -225,13 +225,18 @@ the shell command "asyncmsg enable".
 Every row starts with ms (since power-on), utc (unix seconds: from the
 satellites once the app has GPS time, else clock minus Zone) and a type. The
 file starts with a header line and one "#TYPE,..." line per row type. Types:
-  START   fw build, LNA, VGA, amp, antenna power as read (0/1), Zone minutes,
+  START   fw (the whole version string), LNA, VGA, amp, antenna power as
+          read (0/1), Zone minutes,
           saved position (valid, source, age s, accuracy m, lat/lon 1e-7 deg,
           alt m), almanac count and age (days x10), ephemerides, TLEs, clock
           (yyyymmddhhmmss as shown), clock UTC (unix s), free heap, lent RAM
           bytes, Fix method (0 snapshot, 1 autonomous), tab, file name, E1 box
           (0/1), System wheel (0 All L1, 1 GPS, 2 Galileo, 3 BeiDou,
-          4 GLONASS, 5 SBAS), I/Q correction (0/1)
+          4 GLONASS, 5 SBAS), I/Q correction (0/1), build (the app's compile
+          date and time: builds with one version string differ here)
+  STOP    the log closed: why (exit | log_off), rows (this log's rows, the
+          STOP row included, the header lines not counted), dropped (rows the
+          RAM queue had no room for), errors (card errors)
   SEC     every second: job (0 none, 1 Heard, 2 Fix, 3 Autonomous), done,
           tracking, search (1 assisted, 2 full, 3 full after assisted), baseband
           state (0 idle, 1 capturing, 2 searching, 3 refining, 4 done,

@@ -47,6 +47,7 @@
 #include "sigdet_track.hpp"
 #include "sigdet_zwnet.hpp"
 #include "sigdet_capture.hpp"
+#include "sigdet_log.hpp"
 #include "ui_record_view.hpp"
 #include "ui_spectrum.hpp"
 #include "ui_freq_field.hpp"
@@ -300,7 +301,7 @@ class SignatureDetectView : public View {
     uint32_t log_sync_ms_{0}; /* last sync */
     uint32_t log_retry_s_{0}; /* after an error: try again at this time (0: no) */
     uint8_t log_fail_{0};     /* errors in a row (reset by a good sync) */
-    uint32_t log_rows_{0};    /* rows written (session) */
+    uint32_t log_rows_{0};    /* rows written to this file after its header */
     uint32_t log_lost_{0};    /* rows lost: no file (error, no memory) */
     uint32_t log_errs_{0};    /* write / sync / open errors */
     uint32_t log_bytes_{0};   /* bytes in the current part */
@@ -456,6 +457,11 @@ class SignatureDetectView : public View {
     bool reset_pending_{false}; /* FLAG_RESET_STATS for the next BLE dwell */
     bool demo_on_{false};
     SignatureDetectStatsMessage stats_{}; /* the latest, as sent */
+    /* The M4's 16-bit drop / queue counters as 32-bit totals (sigdet_log.hpp
+     * Wide16), for the heartbeat: the message keeps them 16-bit (PSDT is
+     * near its size limit). */
+    Wide16 w_drops_{}, w_drops_ble_{}, w_drops_sweep_{}, w_drops_switch_{}, w_drops_pat_{}, w_drops_wifi_{};
+    Wide16 w_qf_{}, w_qf_rid_{}, w_other_dup_{}, w_other_qf_{};
     uint32_t beep_s_{0};
     bool audio_on_{false};
 
@@ -570,7 +576,7 @@ class SignatureDetectView : public View {
     static void on_scan_event(void* ctx, const ScanEvent& e);
     void scan_event(const ScanEvent& e);
     void report_scan(Tracker::Event ev, const Entity& e);
-    void scan_row(const char* event, const ScanEvent& e, const char* drop_why = nullptr);
+    void scan_row(const char* event, const ScanEvent& e, const char* drop_why = nullptr, bool requeued = false);
     void on_slice(const SpecAnSliceMessage& message);
     void on_rf(RfEngine::Event ev, const RfTrack& t);
     static void on_rf_event(void* ctx, RfEngine::Event ev, const RfTrack& t);
@@ -657,6 +663,7 @@ class SignatureDetectView : public View {
     void refresh_status();
     void beep();
     void report(Tracker::Event ev, const Entity& e);
+    void report_rid(Tracker::Event ev, const Entity& e);
     void raw_line(const SignatureDetectRidMessage& message, bool odid);
     static void on_tracker_event(void* ctx, Tracker::Event ev, const Entity& e);
 

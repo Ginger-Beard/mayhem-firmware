@@ -32,6 +32,7 @@
 #include "sigdet_fmt.hpp"
 #include "sigdet_ble_vendor.hpp"
 #include "sigdet_log.hpp"
+#include "sigdet_phase.hpp"
 #include "apps/analog_audio_app.hpp"
 #include "apps/ui_freqman.hpp"
 #include "ui_textentry.hpp"
@@ -793,7 +794,10 @@ void SignatureDetectView::open_log() {
     log_error_[0] = 0;
     log_retry_s_ = 0;
     log_bytes_ = log_->size();
-    if (log_bytes_ == 0) log_line(kCsvHeader);
+    if (log_bytes_ == 0) {
+        log_line(kCsvHeader);
+        log_rows_ = 0; /* rows= (STOP, HB2): this file's rows after the header */
+    }
     start_row(log_fail_ ? "REOPEN" : "START");
     hb_s_ = now_s();
     refresh_status();
@@ -836,8 +840,8 @@ void SignatureDetectView::close_log() {
 /* The log stops (app exit, Log unticked): a SIG_DROP (why=stop) for every
  * signature entry still listed and an SCN_DROP (drop=stop) for every scan
  * finding, so that each NEW in the file has its summary; the survey's last
- * summaries; then the STOP row (rows counts itself). The entries stay
- * listed. */
+ * summaries; then the STOP row (rows: this file's rows, this one
+ * included, the header line not counted). The entries stay listed. */
 void SignatureDetectView::stop_row(const char* why) {
     if (!log_) return;
     drop_stop_ = true;
@@ -1001,6 +1005,8 @@ void SignatureDetectView::pause_rf(bool on) {
     if (on == rf_paused_) return;
     rf_paused_ = on;
     if (on) {
+        /* next_phase() never picks a sweep, scan window or hum dwell while
+         * rf_paused_ (sweeps_on() / scan_on() are off) */
         if (sweeping() || phase_band_ == kDid || phase_band_ == kHum) next_phase();
         scan_memory(false, Tracker::DROP_GONE); /* a map takes its RAM back */
         rf_memory(false);
@@ -1122,15 +1128,9 @@ uint8_t SignatureDetectView::next_band(bool advance) {
  * their checks. A DJI DroneID dwell (15.36 Msps) cuts in at any boundary
  * when due; after it the cycle goes on from the phase before it. */
 void SignatureDetectView::next_phase() {
-    enum Next : uint8_t {
-        BLE,
-        PAT,
-        SWEEP,
-        WIFI,
-        DID,
-        ZW,
-        HUM
-    };
+    using Next = PhasePick;
+    constexpr Next PAT = PhasePick::PAT, SWEEP = PhasePick::SWEEP, WIFI = PhasePick::WIFI, DID = PhasePick::DID, ZW = PhasePick::ZW;
+    bool hum = false; /* the scan's hum check takes the sweep's turn */
     const uint8_t prev = phase_band_;
     const bool from_sweep = sweeping();
     end_phase();
@@ -1153,25 +1153,15 @@ void SignatureDetectView::next_phase() {
     /* Z-Wave dwells (a class with a ZW rule): after Wi-Fi, before the
      * pattern dwell; with nothing else on, back to back. */
     const bool zw = zw_on();
-    Next next;
-    if (droneid_due()) {
-        next = DID;
-    } else if (from == kBle) {
-        next = wifi_due() ? WIFI : (zw ? ZW : (pat ? PAT : (sweeps ? SWEEP : BLE)));
-    } else if (from == kWifi) {
-        next = zw ? ZW : (pat ? PAT : (sweeps ? SWEEP : (ble || !wifi ? BLE : WIFI)));
-    } else if (from == kZw) {
-        next = pat ? PAT : (sweeps ? SWEEP : (ble ? BLE : (wifi ? WIFI : ZW)));
-    } else if (from == kPat) {
-        next = sweeps ? SWEEP : (ble ? BLE : (wifi ? WIFI : (zw ? ZW : PAT)));
-    } else {
-        next = ble ? BLE : (wifi ? WIFI : (zw ? ZW : (pat ? PAT : SWEEP)));
-    }
-    if (next == BLE && !ble) next = wifi ? WIFI : (zw ? ZW : (pat ? PAT : BLE)); /* nothing else left on: BLE after all */
-    if (next == SWEEP && !rf_memory(true)) next = ble ? BLE : (wifi ? WIFI : (zw ? ZW : (pat ? PAT : BLE)));
+    const PhaseOn on{droneid_due(), from == kBle && wifi_due(), ble, pat, sweeps, wifi, zw};
+    const PhaseFrom pf = from == kBle ? PhaseFrom::Ble : (from == kWifi ? PhaseFrom::Wifi : (from == kZw ? PhaseFrom::Zw : (from == kPat ? PhaseFrom::Pat : PhaseFrom::Other)));
+    /* Never a sweep (or scan window) while sweeps are off, above all while a
+     * map has the RF paused (sigdet_phase.hpp); nor without its memory. */
+    Next next = phase_pick(pf, on);
+    if (next == SWEEP && !rf_memory(true)) next = phase_no_sweep(on);
     /* The scan's hum check takes the sweep's turn when one is due (bounded:
      * hum_due()). After it the cycle goes on as after a sweep. */
-    if (next == SWEEP && scan_on() && hum_due()) next = HUM;
+    if (next == SWEEP && scan_on() && hum_due()) hum = true;
 
     if (next == DID) {
         did_resume_ = from;
@@ -1180,7 +1170,7 @@ void SignatureDetectView::next_phase() {
          * detector. From a sweep: its SignatureDetectConfig stops the engine. */
         if (!from_sweep) baseband::set_signature_detect(tune::kDidSampleRate, SignatureDetectConfigMessage::MODE_IDLE, channel_, 0);
         start_droneid();
-    } else if (next == SWEEP) {
+    } else if (next == SWEEP && !hum) {
         /* From a 4 Msps dwell: stop demodulating before the sweep raises the
          * sample rate (20 Msps buffers take the 4 Msps demodulator longer
          * than they last, each one a lost buffer, until the SpecAnConfig). */
@@ -1189,7 +1179,7 @@ void SignatureDetectView::next_phase() {
             start_scan();
         else
             start_sweep(next_band(true));
-    } else if (next == HUM) {
+    } else if (next == SWEEP) {
         start_hum(rate_switch);
     } else if (next == PAT) {
         start_pattern(rate_switch);
@@ -1443,6 +1433,10 @@ void SignatureDetectView::load_patterns() {
 }
 
 void SignatureDetectView::start_sweep(uint8_t band) {
+    if (!sweep_) { /* next_phase() calls it only with rf_memory(true): never without the sweep */
+        start_ble(true);
+        return;
+    }
     const BandDef& d = kBands[band];
     phase_band_ = band;
     phase_dwell_ms_ = d.dwell_cs * 10u;
@@ -1477,7 +1471,7 @@ void SignatureDetectView::start_sweep(uint8_t band) {
 }
 
 void SignatureDetectView::end_sweep() {
-    sweep_->stop();
+    if (sweep_) sweep_->stop();
     const uint8_t b = phase_band_;
     const uint16_t ms = chTimeNow() - phase_t0_;
     sweep_ms_ += ms;
@@ -1881,7 +1875,7 @@ void SignatureDetectView::scan_event(const ScanEvent& e) {
 /* SCN_NEW / SCN_DROP / SCN_SRV: id SC<uid>, label, kind noise, centre and
  * width, level dB over the floor; detail: class, type, conf, why, the range
  * and what was measured. */
-void SignatureDetectView::scan_row(const char* event, const ScanEvent& e, const char* drop_why) {
+void SignatureDetectView::scan_row(const char* event, const ScanEvent& e, const char* drop_why, bool requeued) {
     char label[kSigLabelLen];
     scan_label(e, label, sizeof(label));
     char row[300];
@@ -1904,6 +1898,7 @@ void SignatureDetectView::scan_row(const char* event, const ScanEvent& e, const 
     f.s(";passes=").d(e.passes).s(";duty=").d(e.duty).s(";width_pts=").d(e.width_pts).s(";pt_hz=").d(static_cast<int32_t>(e.res_hz));
     if (e.type == ST_COMB || e.type == ST_PCOMB) f.s(";tooth_khz=").d(static_cast<int32_t>(e.anchor_khz));
     if (drop_why) f.s(";drop=").s(drop_why);
+    if (requeued) f.s(";requeued=1");
     put_pos_src(f);
     log_line(row);
 }
@@ -1926,7 +1921,7 @@ void SignatureDetectView::report_scan(Tracker::Event ev, const Entity& e) {
         s.hi_khz = s.lo_khz + e.bw_khz;
         s.level_cdb = static_cast<int16_t>((e.rssi_max != kNoRssi ? e.rssi_max : 0) * 100);
     }
-    if (log_on() || drop_stop_) scan_row(drop ? "SCN_DROP" : "SCN_NEW", s, drop ? Tracker::drop_why_name(drop_stop_ ? Tracker::DROP_STOP : tracker_.drop_why()) : nullptr);
+    if (log_on() || drop_stop_) scan_row(drop ? "SCN_DROP" : "SCN_NEW", s, drop ? Tracker::drop_why_name(drop_stop_ ? Tracker::DROP_STOP : tracker_.drop_why()) : nullptr, drop && e.requeued);
     if (opt_.json && !drop_stop_) {
         char label[kSigLabelLen];
         scan_label(s, label, sizeof(label));
@@ -2040,7 +2035,7 @@ void SignatureDetectView::on_frame_sync() {
     if (sig_file_ && !sig_loaded_ && !sig_load_failed_ && sig_mem_ && !SigdetMapView::alive()) load_class();
     if (pat_load_pending_ && !sig_file_) load_patterns();
     if (log_open_ && !SigdetMapView::alive() && !sig_scan_pending_) open_log(); /* not into the heap an open map still needs */
-    if (sweeping()) sweep_->on_frame();
+    if (sweeping() && sweep_) sweep_->on_frame();
     /* Dwells by the clock: the frame rate differs between LCDs. While the
      * track view is open the cycle stays paused (kTrack). */
     const systime_t now = chTimeNow();
@@ -2301,6 +2296,17 @@ void SignatureDetectView::on_stats(const SignatureDetectStatsMessage& message) {
     /* All but the Message header (its const id is the same anyway). */
     memcpy(reinterpret_cast<uint8_t*>(&stats_) + sizeof(Message), reinterpret_cast<const uint8_t*>(&message) + sizeof(Message),
            sizeof(stats_) - sizeof(Message));
+    const auto& m = stats_;
+    w_drops_.add(m.drops);
+    w_drops_ble_.add(m.drops_ble);
+    w_drops_sweep_.add(m.drops_sweep);
+    w_drops_switch_.add(m.drops_switch);
+    w_drops_pat_.add(m.drops_pat);
+    w_drops_wifi_.add(m.drops_wifi);
+    w_qf_.add(m.q_fail);
+    w_qf_rid_.add(m.qf_rid);
+    w_other_dup_.add(m.other_dup);
+    w_other_qf_.add(m.other_qf);
 }
 
 /* What the ESP32 module sends (i2cdev_ppmod forwards it as is): 200/200 (the
@@ -2451,7 +2457,14 @@ void SignatureDetectView::report(Tracker::Event ev, const Entity& e) {
         return;
     }
     if (e.kind == Kind::Rf || (!log_on() && !opt_.json)) return;
+    report_rid(ev, e);
+}
 
+/* Remote ID rows and JSON. Out of line: its ~750 byte frame (buf[360], a
+ * RidRecord, the value tables) sat under every report_sig / report_scan /
+ * report_other call on the UI thread's 4 KB stack (2026-12-04: a heartbeat
+ * logged m0_stack_free_w=197, ~3.3 KB used). */
+__attribute__((noinline)) void SignatureDetectView::report_rid(Tracker::Event ev, const Entity& e) {
     using I = int32_t;
     constexpr I N = Fmt::kNone;
     RidRecord none{};
@@ -2509,6 +2522,7 @@ void SignatureDetectView::report(Tracker::Event ev, const Entity& e) {
         }
         if (r.operator_id[0]) f.s(";operator_id=").s(r.operator_id, Fmt::Esc::Kv);
         if (r.self_id[0]) f.s(";self_id=").s(r.self_id, Fmt::Esc::Kv);
+        if (evi == 2 && e.requeued) f.s(";requeued=1");
         log_line(buf);
     }
 
@@ -2593,6 +2607,7 @@ void SignatureDetectView::report_other(Tracker::Event ev, const Entity& e) {
             else
                 f.c(ch == ',' ? ';' : (ch == ':' ? '=' : ch));
         }
+        if (drop && e.requeued) f.s(";requeued=1"); /* pairs with the NEW and the DROP why=evicted before it */
         log_line(buf);
     }
     if (opt_.json) {
@@ -2813,7 +2828,7 @@ void SignatureDetectView::report_sig(Tracker::Event ev, const Entity& e) {
         f.s(",class=").s(sig_name_.c_str(), Fmt::Esc::Kv).s(";rule=").d(e.why).s(";valid=").s(sig_valid_name(valid));
         f.s(";frames=").d(e.frames).s(";seen_s=").d(e.last_s - e.first_s);
         if (drop) f.s(";max=").d(e.rssi_max).s(";why=").s(Tracker::drop_why_name(drop_stop_ ? Tracker::DROP_STOP : tracker_.drop_why()));
-        if (!drop && e.requeued) f.s(";requeued=1");
+        if (drop && e.requeued) f.s(";requeued=1"); /* pairs with the NEW and the DROP why=evicted before it */
         if (nr) {
             const NbResult& r = sig_mem_->nb_last[e.why];
             f.s(";conf=low;duty=").d(r.duty).s(";runs=").d(r.runs).s(";burst_ms=").d(r.burst_ms).s(";period_ms=").d(r.period_ms);
@@ -2990,7 +3005,8 @@ void SignatureDetectView::heartbeat_row() {
         "clk_err", "entities", "heap_core", "heap_free", "rows", "lost", "log_err", "bytes", "srv_drop", "srv_ble", "srv_nrg", "usb_drop",
         "lna", "vga", "amp", "fsk_nochk", "fsk_rx"};
     const I v[] = {I(now_s()), cycle_ms_, m.cpu_pct, I(m.aa_hits), I(m.ok), I(m.crc_bad), I(m.rid_ok), I(m.rid_fwd), I(m.other_fwd),
-                   m.other_dup, m.other_qf, I(m.vendor_ok), m.drops, m.drops_ble, m.drops_sweep, m.drops_switch, m.drops_pat, m.drops_wifi, m.q_fail, m.qf_rid, I(m.fsk_syncs), I(m.fsk_ok), I(m.fsk_bad + m.fsk_qf), I(get_free_stack_space()), I(rid_skip_), I(m.wifi_frames), I(m.wifi_fcs_ok),
+                   I(w_other_dup_.total), I(w_other_qf_.total), I(m.vendor_ok), I(w_drops_.total), I(w_drops_ble_.total), I(w_drops_sweep_.total),
+                   I(w_drops_switch_.total), I(w_drops_pat_.total), I(w_drops_wifi_.total), I(w_qf_.total), I(w_qf_rid_.total), I(m.fsk_syncs), I(m.fsk_ok), I(m.fsk_bad + m.fsk_qf), I(get_free_stack_space()), I(rid_skip_), I(m.wifi_frames), I(m.wifi_fcs_ok),
                    I(m.wifi_fcs_bad), I(m.wifi_beacon), I(m.wifi_probe), I(m.wifi_action), I(m.wifi_rid), I(m.pat_hits),
                    I(pat_hits_rx_), I(m.did_cands), I(m.did_dets), I(slice_rx_), stalls_, partial_, I(i2c.faults), I(i2c.recoveries),
                    I(portapack::clock_manager.sampling_frequency_errors()), I(tracker_.size()), I(chCoreStatus()), I(heap_free),

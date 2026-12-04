@@ -890,6 +890,7 @@ class GpsView : public View {
     bool log_started_{false};  /* header and START row queued */
     uint16_t log_head_pos_{0}; /* header bytes written (straight from flash, before the ring) */
     uint16_t log_errs_{0};
+    uint32_t log_rows0_{0}; /* ring rows before this file was created (STOP rows=) */
     uint8_t log_eph_tick_{0};
     const char* log_err_{nullptr};
     uint32_t log_fix_hash_{0}, log_heard_hash_{0};
@@ -899,6 +900,7 @@ class GpsView : public View {
     void log_end(const Fmt& f);
     void log_header();
     void log_start_row();
+    void log_stop_row(const char* why);
     void log_frame();
     bool log_write_some(int n); /* header rest, then queued rows: up to n sector-bounded pieces */
     void log_open();

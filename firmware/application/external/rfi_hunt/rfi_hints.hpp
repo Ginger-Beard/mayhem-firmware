@@ -91,9 +91,14 @@ struct Observed {
     uint32_t f_khz;
     bool comb_known;    /* a Comb run finished */
     uint32_t comb_hz;   /* its spacing, 0: no comb found */
+    uint8_t comb_conf;  /* its confidence 0..100 (rfi_comb.hpp) */
     bool comb_drift_known;
     bool comb_drifting;
 };
+
+/* A comb found with less confidence than this (the Characterise screen paints
+ * it white, under the yellow threshold) is no evidence for a comb= class. */
+constexpr uint8_t kHintCombConf = 30;
 
 namespace hints_detail {
 inline const char* field_end(const char* p) {
@@ -263,9 +268,13 @@ inline uint8_t hum_kind(const sigdet::HumLevels& l, uint8_t region) {
  * and the comb's drift (cdrift=), measured with the comb, add or take a
  * point. Matches score hum 3 (any 2), peaks 2, period 2, comb 2 (the spacing
  * rounded to whole kHz), band 1. A Comb run that found no comb puts every
- * comb= class out. */
+ * comb= class out; one whose comb has under kHintCombConf confidence holds
+ * them back (a weak comb is neither evidence for nor against). hum=none is
+ * weak evidence (1 point: most signals have no mains hum) and never carries
+ * a class alone (2026-12-04: "USB 3.0 device", hum=none, came first on any
+ * 2.4 GHz target without hum, such as ordinary Wi-Fi traffic). */
 inline int32_t hint_score(const HintClass& h, const Observed& o) {
-    int32_t s = 0;
+    int32_t s = 0, weak = 0;
     bool wait = false; /* a required feature not measured yet */
     auto in = [](uint32_t v, uint32_t lo, uint32_t hi) { return v >= lo && v <= hi; };
     /* one required feature: known? matches? */
@@ -276,20 +285,56 @@ inline int32_t hint_score(const HintClass& h, const Observed& o) {
             s += pts;
         else
             s = -1000;
+        return known && match;
     };
+    const bool comb_usable = o.comb_known && (!o.comb_hz || o.comb_conf >= kHintCombConf);
     if (h.band_hi) need(o.f_khz != 0, in(o.f_khz, h.band_lo, h.band_hi), 1);
-    if (s >= 0 && h.hum) need(o.hum_known, h.hum == HUM_ANY ? o.hum != HUM_NONE : o.hum == h.hum, h.hum == HUM_ANY ? 2 : 3);
+    if (s >= 0 && h.hum) {
+        const bool none = h.hum == HUM_NONE;
+        if (need(o.hum_known, h.hum == HUM_ANY ? o.hum != HUM_NONE : o.hum == h.hum, h.hum == HUM_ANY ? 2 : (none ? 1 : 3)) && none) weak = 1;
+    }
     if (s >= 0 && h.has_peaks) need(o.fold_known, in(o.peaks, h.peaks_lo, h.peaks_hi), 2);
     if (s >= 0 && h.period_hi) need(o.pulse_known, in(o.period_us / 100, h.period_lo, h.period_hi), 2);
-    if (s >= 0 && h.comb_hi) need(o.comb_known, o.comb_hz && in((o.comb_hz + 500) / 1000, h.comb_lo, h.comb_hi), 2);
+    if (s >= 0 && h.comb_hi) need(comb_usable, o.comb_hz && in((o.comb_hz + 500) / 1000, h.comb_lo, h.comb_hi), 2);
     if (s < 0) return -1000;
-    if (wait || !s) return 0;
+    if (wait || s <= weak) return 0;
     if (o.pulse_known) {
         if (h.width_hi) s += in(o.width_us / 100, h.width_lo, h.width_hi) ? 1 : -1;
         if (h.duty_hi && o.period_us) s += in(o.width_us * 100 / o.period_us, h.duty_lo, h.duty_hi) ? 1 : -1;
     }
-    if (h.cdrift && o.comb_known && o.comb_hz && o.comb_drift_known) s += ((h.cdrift == 2) == o.comb_drifting) ? 1 : -1;
+    if (h.cdrift && comb_usable && o.comb_hz && o.comb_drift_known) s += ((h.cdrift == 2) == o.comb_drifting) ? 1 : -1;
     return s > 0 ? s : 1;
+}
+
+/* The features of class h that matched what was measured (the evidence
+ * behind its score), '+' separated: band, hum, peaks, period, width, duty,
+ * comb, cdrift; "-" when none. For the HINT log row. */
+inline void hint_evidence(const HintClass& h, const Observed& o, char* out, size_t cap) {
+    size_t n = 0;
+    auto add = [&](bool yes, const char* w) {
+        if (!yes) return;
+        const size_t k = strlen(w);
+        if (n + (n ? 1 : 0) + k + 1 > cap) return;
+        if (n) out[n++] = '+';
+        memcpy(out + n, w, k);
+        n += k;
+    };
+    auto in = [](uint32_t v, uint32_t lo, uint32_t hi) { return v >= lo && v <= hi; };
+    const bool comb_usable = o.comb_known && (!o.comb_hz || o.comb_conf >= kHintCombConf);
+    if (cap) out[0] = 0;
+    add(h.band_hi && o.f_khz && in(o.f_khz, h.band_lo, h.band_hi), "band");
+    add(h.hum && o.hum_known && (h.hum == HUM_ANY ? o.hum != HUM_NONE : o.hum == h.hum), h.hum == HUM_NONE ? "no_hum" : "hum");
+    add(h.has_peaks && o.fold_known && in(o.peaks, h.peaks_lo, h.peaks_hi), "peaks");
+    add(h.period_hi && o.pulse_known && in(o.period_us / 100, h.period_lo, h.period_hi), "period");
+    add(h.width_hi && o.pulse_known && in(o.width_us / 100, h.width_lo, h.width_hi), "width");
+    add(h.duty_hi && o.pulse_known && o.period_us && in(o.width_us * 100 / o.period_us, h.duty_lo, h.duty_hi), "duty");
+    add(h.comb_hi && comb_usable && o.comb_hz && in((o.comb_hz + 500) / 1000, h.comb_lo, h.comb_hi), "comb");
+    add(h.cdrift && comb_usable && o.comb_hz && o.comb_drift_known && (h.cdrift == 2) == o.comb_drifting, "cdrift");
+    if (!n && cap > 1) {
+        out[0] = '-';
+        n = 1;
+    }
+    if (cap) out[n < cap ? n : cap - 1] = 0;
 }
 
 /* Ranking of two offered classes: the higher score; on a tie a comb= range

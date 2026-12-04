@@ -52,7 +52,8 @@ enum class StepVerdict : uint8_t {
 };
 
 /* d_level: level change (cdB) for a gain change d_gain (cdB, non-zero);
- * snr: the smaller level over the floor of the two measurements. */
+ * snr: the smaller level over the floor of the two measurements (the caller
+ * passes 0 when it has none: no verdict). */
 inline StepVerdict classify_gain_step(int32_t d_level, int32_t d_gain, int32_t snr_cdb, uint32_t clip) {
     if (clip) return StepVerdict::Clipped;
     if (!d_gain) return StepVerdict::None;
@@ -72,9 +73,12 @@ enum class LoVerdict : uint8_t {
 };
 
 /* Levels and peak positions (Hz) at the target in the two sweeps; point_hz:
- * the sweep's point spacing. */
+ * the sweep's point spacing. Both sweeps must have the target 6 dB over the
+ * floor (2026-12-04 field logs: with only one over it, "moves" came at
+ * 3.8 / 5.1 dB and "stays" at 5.9 dB, and one target got both verdicts
+ * 10 s apart). */
 inline LoVerdict classify_lo_shift(int32_t level_a, int32_t level_b, int64_t peak_a_hz, int64_t peak_b_hz, uint32_t point_hz, int32_t snr_a, int32_t snr_b) {
-    if (snr_a < 600 && snr_b < 600) return LoVerdict::Weak;
+    if (snr_a < 600 || snr_b < 600) return LoVerdict::Weak;
     const int32_t dl = level_a - level_b;
     const int64_t df = peak_a_hz - peak_b_hz;
     const int64_t tol = static_cast<int64_t>(point_hz) * 3 / 2;

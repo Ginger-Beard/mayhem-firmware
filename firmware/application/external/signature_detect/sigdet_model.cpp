@@ -223,7 +223,9 @@ bool Tracker::unlist_oldest_ghost() {
  * again). A Remote ID newcomer may still take the place of another kind
  * heard in this second, not of one created in it. An evicted confirmed
  * entity is remembered (recent_) so that its return within kExpireSeconds is
- * not a new detection; its DROP (why=evicted) is logged once. */
+ * not a new detection; its DROP (why=evicted) is logged once, its final
+ * DROP is marked requeued. A class change forgets the memory of the kinds it
+ * drops (drop_kind). */
 bool Tracker::evict_oldest(bool rid_only, uint32_t now, bool for_rid) {
     size_t victim = count_;
     for (size_t i = count_; i-- > 0;) { /* oldest listed first: it wins a full tie */
@@ -297,7 +299,12 @@ Entity* Tracker::create(Kind kind, const uint8_t* mac, uint32_t now) {
     for (auto& r : recent_) {
         if (!r.used || r.kind != kind || memcmp(r.mac, mac, 6) != 0) continue;
         if (now - r.evicted_s < kExpireSeconds) {
-            e.confirmed = true; /* silently: its NEW was logged, and its DROP (why=evicted) */
+            /* Back after its DROP (why=evicted): listed again silently (no
+             * second NEW: a crowd larger than the table would otherwise
+             * log a NEW / DROP pair at every eviction), first_s kept; its
+             * final DROP says requeued=1 (it pairs with the NEW and the
+             * DROP why=evicted before it). */
+            e.confirmed = true;
             e.requeued = true;
             e.first_s = r.first_s;
             e.loc_report_s = now;
@@ -561,9 +568,15 @@ void Tracker::drop_kind(Kind kind, DropWhy why) {
     const bool ghost = why != DROP_CLASS;
     for (size_t i = count_; i-- > 0;)
         if (items_[i].kind == kind) remove(i, true, why, ghost);
-    if (!ghost)
+    if (!ghost) {
         for (size_t i = count_ + ghosts_; i-- > count_;)
             if (items_[i].kind == kind) unlist(i);
+        /* A class change: an address (or NB<n> rule index) evicted under the
+         * old class is not taken back by the new one (no NEW, the old first_s
+         * kept); it is a new detection there. */
+        for (auto& r : recent_)
+            if (r.used && r.kind == kind) r = Recent{};
+    }
 }
 
 void entity_name(const Entity& e, char* out, size_t cap) {

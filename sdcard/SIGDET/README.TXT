@@ -413,7 +413,9 @@ position.ini) and pos_age_s (seconds; -1 unknown). A manual position does not
 follow you: in a moving vehicle every row carries the same one.
 
 Setup, "Manual pos:" row:
-  On map   pick the manual position on the map (source Map, time now)
+  On map   pick the manual position on the map (source Map, time now; a
+           position picked with the Drone Detect app before the rename kept
+           no time: pos_age_s=-1 until it is picked again)
   Clear    forget it
   Load     copy the shared position from /SETTINGS/position.ini into the
            manual one (keeps its source and time); a POS_LOAD log row
@@ -485,8 +487,10 @@ Events
   START    the log opened: detail format, fw (version), build (date), log
            (detections|survey), class, part, lna, vga, amp
   CLASS    the signature class changed (same detail as START)
-  STOP     the log closed (app exit or Log unticked): label = class; rows,
-           lost, why (exit | log_off), evictions, requeues. Before it: a
+  STOP     the log closed (app exit or Log unticked): label = class; rows
+           (this file's rows, the STOP row included, the header line not
+           counted), lost, why (exit | log_off), evictions, requeues. Before
+           it: a
            SIG_DROP (why=stop) for each signature entry and an SCN_DROP
            (drop=stop) for each scan finding still listed, and the survey's
            last summaries; the entries stay listed
@@ -506,12 +510,15 @@ Events
            the class has no rid / dji), then gps (fix|nofix|none), survey,
            class_ok, class_bad_line, evictions / requeues (list entries
            pushed out by a full 12 entry table, and those back within 60 s,
-           listed again without a NEW), pos_src, pos_age_s.
+           listed again without a NEW), pos_src, pos_age_s. The drops*, qf,
+           qf_rid, other_dup and other_lost counters are 16-bit on the M4;
+           the app sums them into 32-bit totals (they wrapped at 65,536
+           before).
            HB2 detail: wifi_frames, wifi_fcs_ok, wifi_fcs_bad, wifi_beacon /
            _probe / _action, wifi_rid, pat_hits, pat_rx, did_cands, did_dets,
            slices (sweep replies), stalls, partial, i2c_faults, i2c_recov,
            clk_err, entities (list), heap_core / heap_free (M0 bytes), rows /
-           lost / log_err / bytes (this log), srv_drop (survey rows over the
+           lost / log_err / bytes (this log; rows as in STOP, HB and HB2 included), srv_drop (survey rows over the
            rate limit), srv_ble / srv_nrg (survey table entries), usb_drop,
            lna, vga, amp, fsk_nochk (frames of FSK rules without a check),
            fsk_rx (FSK frames the app got).
@@ -542,9 +549,14 @@ Events
            BLE or NB rules), valid, frames, seen_s, max and why (DROP:
            expired = not heard for 60 s, evicted = pushed out of the full
            list, it may still be there, class = class change, stop = the log
-           stopped), requeued=1 (NEW never: an evicted entry heard again
-           within 60 s is listed again silently, its first_s kept; its final
-           DROP is logged again); NB: conf=low, duty, runs, burst_ms,
+           stopped), requeued=1 (DROP rows only, never NEW: an evicted entry
+           heard again within 60 s is listed again silently, its first_s
+           kept; its final DROP says requeued=1 and pairs with the NEW and
+           the DROP why=evicted of the same id before it; every other DROP
+           pairs with the last NEW of its id. RID_DROP, PAT_DROP, DJI_DROP,
+           DID_DROP and SCN_DROP rows carry requeued=1 the same way). A class
+           change forgets the evicted entries: the new class's first hit on
+           an address or NB<n> is a SIG_NEW; NB: conf=low, duty, runs, burst_ms,
            period_ms;
            BLE rules: pos=receiver (lat/lon are our own position, a presence
            log: not where the device is); pos_src, pos_age_s (see above)
@@ -610,7 +622,14 @@ Events
            freq (strongest point), bw (width of the run of points), level max
            hold dB>floor; detail band (custom bands of a class also lo_mhz,
            hi_mhz, class), mean_db, duty (% of looks, max of the dwells),
-           dwells, dwells_new, seen_s, conf, pt_khz (point spacing)
+           dwells, dwells_new, seen_s, conf, pt_khz (point spacing). Not
+           logged: a run whose strongest point is the band's first or last
+           point (those points read high on the device: rows came at exactly
+           420.000, 156.000, 449.999 MHz ...), and the receiver's own clock
+           lines: within one point (at most 500 kHz) of a multiple of 10 MHz
+           and at most 2 points or 1 MHz wide (as the interference scan
+           leaves them out). An emitter right on a band's end point needs a
+           band one point wider
   NRG_SUM  the same every 5 min while seen again (16 slots), at the end, and
            at a class change for the old class's custom bands (those entries
            go; the built-in bands' stay)
