@@ -652,6 +652,152 @@ static void cmd_accessibility_readcurr(BaseSequentialStream* chp, int argc, char
     chprintf(chp, "\r\nok\r\n");
 }
 
+/* ui_tree: the current widget tree for host-side UI tests, one line per widget.
+ *   #ui_tree v=1 fw=<version> md5=0x<VERSION_MD5> img=0x<crc> len=<n> top=<0|1> title=<text>
+ *   W <depth> <type> <x> <y> <w> <h> <flags> <font WxH> <text>
+ *   #end n=<number of W lines>
+ * img is the CRC-32 (as the crc32 command) of the first len bytes of the flash image, so a host can
+ * tell two builds apart even when their version strings match. Rects are screen coordinates. flags:
+ * f focused, F focusable, h highlighted, H hidden, L one label of a Labels widget, - none. type uses
+ * '_' for spaces and '-' when empty. text runs to the end of the line, with '\' as "\\" and bytes
+ * outside 0x20..0x7e as "\xHH". "ui_tree all" also lists hidden widgets, "ui_tree id" only the
+ * header and the end line. */
+struct UiTreeWalk {
+    BaseSequentialStream* chp;
+    ui::Widget* focused;
+    std::string text;  // reused for every widget, so the walk needs one small heap block
+    uint32_t count;
+    bool all;
+};
+
+static void ui_tree_put(BaseSequentialStream* chp, const char* s, size_t n, bool token) {
+    for (size_t i = 0; i < n; i++) {
+        const uint8_t c = s[i];
+        if (token && c == ' ')
+            chSequentialStreamPut(chp, '_');
+        else if (c == '\\')
+            chprintf(chp, "\\\\");
+        else if (c < 0x20 || c > 0x7e)
+            chprintf(chp, "\\x%02X", c);
+        else
+            chSequentialStreamPut(chp, c);
+    }
+}
+
+// Not inlined, so the recursion in ui_tree_walk() keeps a small stack frame.
+__attribute__((noinline)) static void ui_tree_line(UiTreeWalk& t, ui::Widget* w, int depth, bool hidden) {
+    char flags[6];
+    size_t n = 0;
+    if (w == t.focused) flags[n++] = 'f';
+    if (w->focusable()) flags[n++] = 'F';
+    if (w->highlighted()) flags[n++] = 'h';
+    if (hidden) flags[n++] = 'H';
+    if (n == 0) flags[n++] = '-';
+    flags[n] = 0;
+
+    const ui::Rect r = w->screen_rect();
+    const ui::Font& font = w->style().font;
+    w->getWidgetName(t.text);
+    const bool is_labels = (t.text == "Labels");
+    chprintf(t.chp, "W %d ", depth);
+    if (t.text.empty())
+        chSequentialStreamPut(t.chp, '-');
+    else
+        ui_tree_put(t.chp, t.text.data(), t.text.size(), true);
+    chprintf(t.chp, " %d %d %d %d %s %dx%d ", r.left(), r.top(), r.width(), r.height(), flags,
+             font.char_width(), font.line_height());
+    w->getAccessibilityText(t.text);
+    ui_tree_put(t.chp, t.text.data(), t.text.size(), false);
+    chprintf(t.chp, "\r\n");
+    t.count++;
+
+    if (is_labels) {
+        // Labels paint outside their own (empty) rect: list each label with the rect it paints.
+        for (const auto& label : static_cast<ui::Labels*>(w)->labels()) {
+            const ui::Point p = label.pos + w->screen_pos();
+            chprintf(t.chp, "W %d Label %d %d %d %d %s %dx%d ", depth + 1, p.x(), p.y(),
+                     (int)(label.text.size() * font.char_width()), font.line_height(), hidden ? "LH" : "L",
+                     font.char_width(), font.line_height());
+            ui_tree_put(t.chp, label.text.data(), label.text.size(), false);
+            chprintf(t.chp, "\r\n");
+            t.count++;
+        }
+    }
+}
+
+static void ui_tree_walk(UiTreeWalk& t, ui::Widget* w, int depth, bool hidden) {
+    hidden = hidden || w->hidden();
+    if (hidden && !t.all) return;
+    ui_tree_line(t, w, depth, hidden);
+    for (auto child : w->children())
+        ui_tree_walk(t, child, depth + 1, hidden);
+}
+
+/* CRC-32/BZIP2 of the flash image, computed once per boot (a few seconds at most). */
+static uint32_t firmware_image_crc32(uint32_t length) {
+    static constexpr uint32_t table[16] = {
+        0x00000000, 0x04c11db7, 0x09823b6e, 0x0d4326d9, 0x130476dc, 0x17c56b6b, 0x1a864db2, 0x1e475005,
+        0x2608edb8, 0x22c9f00f, 0x2f8ad6d6, 0x2b4bcb61, 0x350c9b64, 0x31cd86d3, 0x3c8ea00a, 0x384fbdbd};
+    static uint32_t crc = 0;
+    static bool done = false;
+    if (!done) {
+        const uint8_t* p = reinterpret_cast<const uint8_t*>(portapack::memory::map::spifi_cached.base());
+        uint32_t c = 0xffffffff;
+        for (uint32_t i = 0; i < length; i++) {
+            c = (c << 4) ^ table[(c >> 28) ^ (p[i] >> 4)];
+            c = (c << 4) ^ table[(c >> 28) ^ (p[i] & 0x0f)];
+            if ((i & 0xffff) == 0xffff) chThdSleepMilliseconds(1);  // let the UI thread run
+        }
+        crc = ~c;
+        done = true;
+    }
+    return crc;
+}
+
+static void cmd_ui_tree(BaseSequentialStream* chp, int argc, char* argv[]) {
+    const bool all = argc == 1 && strcmp(argv[0], "all") == 0;
+    const bool id_only = argc == 1 && strcmp(argv[0], "id") == 0;
+    if (argc > 1 || (argc == 1 && !all && !id_only)) {
+        chprintf(chp, "usage: ui_tree [all|id]\r\n");
+        return;
+    }
+    auto evtd = getEventDispatcherInstance();
+    if (!evtd || !evtd->getTopWidget()) {
+        chprintf(chp, "error\r\n");
+        return;
+    }
+
+    // Same image length as the boot-time checksum in InformationView.
+#ifdef PRALINE
+    const uint32_t img_len = 4 * 1024 * 1024;
+#else
+    const uint32_t img_len = (uint32_t)(FLASH_SIZE_LIMIT_MB * 1024 * 1024);
+#endif
+    const uint32_t img_crc = firmware_image_crc32(img_len);
+
+    evtd->enter_shell_working_mode();  // the UI thread waits, so the tree cannot change during the walk
+    auto top = evtd->getTopWidget();
+    auto nav = static_cast<ui::SystemView*>(top)->get_navigation_view();
+    UiTreeWalk t{chp, evtd->getFocusedWidget(), {}, 0, all};
+
+    chprintf(chp, "#ui_tree v=1 fw=");
+    ui_tree_put(chp, VERSION_STRING, strlen(VERSION_STRING), true);
+    chprintf(chp, " md5=0x%08X img=0x%08X len=%u top=%d title=", (uint32_t)VERSION_MD5, img_crc,
+             img_len, nav->is_top() ? 1 : 0);
+    if (!nav->children().empty()) {
+        // The navigation view's only child is the view on top of its stack.
+        t.text = static_cast<ui::View*>(nav->children()[0])->title();
+        ui_tree_put(chp, t.text.data(), t.text.size(), false);
+    }
+    chprintf(chp, "\r\n");
+
+    if (!id_only)
+        ui_tree_walk(t, top, 0, false);
+
+    evtd->exit_shell_working_mode();
+    chprintf(chp, "#end n=%u\r\nok\r\n", t.count);
+}
+
 static void cmd_appstart(BaseSequentialStream* chp, int argc, char* argv[]) {
     (void)argc;
     (void)argv;
@@ -665,7 +811,7 @@ static void cmd_appstart(BaseSequentialStream* chp, int argc, char* argv[]) {
     if (!top_widget) return;
     auto nav = static_cast<ui::SystemView*>(top_widget)->get_navigation_view();
     if (!nav) return;
-    // Start the app with the UI thread parked at a safe point, as screenframe does. This
+    // Start the app with the UI thread parked at a safe point, as ui_tree and screenframe do. This
     // shell thread runs at a higher priority than the UI thread, so without this the push can land
     // while the UI thread is preempted in the middle of a paint pass: it then paints the home view
     // that was just detached, and has_focus() on one of its buttons stops the firmware with
@@ -1545,6 +1691,7 @@ static const ShellCommand commands[] = {
     {"cpld_write", cmd_cpld_write},
     {"accessibility_readall", cmd_accessibility_readall},
     {"accessibility_readcurr", cmd_accessibility_readcurr},
+    {"ui_tree", cmd_ui_tree},
     {"applist", cmd_applist},
     {"appstart", cmd_appstart},
     {"gotgps", cmd_gotgps},
