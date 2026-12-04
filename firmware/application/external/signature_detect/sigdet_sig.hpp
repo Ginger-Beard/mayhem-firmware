@@ -61,6 +61,13 @@
  *     duty=    lo-hi, % of the dwell's looks with energy (default 0-100)
  *     burst=   lo-hi, ms of one burst (needs whole bursts inside the dwell)
  *     period=  lo-hi, ms from one burst start to the next (two in a dwell)
+ *     min=     ms, 0..250 (default 0 = off): energy in consecutive looks
+ *              for at least this long, within one dwell. A run of k looks
+ *              proves (k - 1) look times (one look alone proves nothing, so
+ *              where one look takes longer than min= two in a row do); a
+ *              run over every look of the dwell always counts; a run cut by
+ *              the dwell's start or end counts by its part inside. Must be
+ *              under the band's dwell (else the line is rejected)
  *     band=    the band to measure it in (default: the first that holds f)
  *     dwells=  dwells with a hit within 60 s before it is listed, 1..9
  *              (default 2); once listed, every hit refreshes it. With a ZW
@@ -195,8 +202,10 @@ struct NbRule {
     uint8_t kind;
     uint8_t valid;
     uint8_t dwells; /* dwells with a hit (within kNbPairSeconds) before it is listed, default kNbDwellsDefault */
+    uint8_t min_ms; /* shortest run of looks with energy, ms (min=), 0 = off; in the padding byte (size unchanged) */
     char label[kSigLabelLen];
 };
+constexpr uint8_t kNbMinMsMax = 250;
 constexpr uint8_t kNbDwellsDefault = 2; /* one dwell's burst of Wi-Fi or BLE listed "Zigbee ch15?" 54 times on a drive */
 constexpr uint32_t kNbPairSeconds = 60;
 /* An NB rule within this of the class's ZW frequency (and its own half
@@ -346,7 +355,7 @@ int sig_ble_match(const SigClass& cls, uint8_t pdu_header, const AdvInfo& a);
 struct NbState {
     static constexpr size_t kLooks = 256;
     uint16_t x0, x1; /* points of the rule's width, 0 = not in this dwell's band */
-    uint16_t n, on;  /* looks, looks with energy */
+    uint16_t n, on;  /* looks of the dwell (bits and on: the first kLooks only), looks with energy */
     int16_t max_cdb; /* strongest point over floor seen */
     uint8_t bits[kLooks / 8];
     bool active;
@@ -356,6 +365,7 @@ struct NbResult {
     bool match;
     uint8_t duty; /* % */
     uint8_t runs;
+    uint8_t run_ms;     /* the longest run of looks with energy, ms, 255 = 255 or more: (k - 1) look times, the dwell for a run over all its looks (min=); in the padding byte */
     uint16_t burst_ms;  /* mean, 0 = no whole burst */
     uint16_t period_ms; /* mean start to start, 0 = fewer than two starts */
     int16_t max_cdb;

@@ -21,5 +21,8 @@ NB,label=AIS 162.025,kind=radio,f=162.025,bw=16,db=8,duty=1-60,valid=doc
 # Marine VHF: channel 16 (distress and calling) and channel 70 (digital
 # selective calling bursts).
 BAND,name=MAR,lo=156,hi=157,points=320,dwell=300
-NB,label=Marine ch16,kind=radio,f=156.800,bw=16,db=8,valid=doc
+# Ch16 is voice: min=50 (50 ms of looks in a row; the field logs' false
+# hits were 6-14 ms bursts at 13-30 % duty). DSC and AIS bursts are short
+# (AIS ~27 ms): no min= there.
+NB,label=Marine ch16,kind=radio,f=156.800,bw=16,db=8,min=50,valid=doc
 NB,label=Marine DSC ch70,kind=radio,f=156.525,bw=16,db=8,duty=1-60,valid=doc

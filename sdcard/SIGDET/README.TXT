@@ -74,6 +74,17 @@ NB   narrowband energy rule (up to 10 per class), from the energy sweep.
      duty=    lo-hi, % of the dwell's looks with energy
      burst=   lo-hi, ms of one whole burst inside the dwell
      period=  lo-hi, ms from one burst start to the next (2 starts in a dwell)
+     min=     ms, 0-250 (default 0 = off): energy must hold in consecutive
+              looks for at least this long within one dwell. k looks in a
+              row count as k-1 look times (one look alone proves nothing;
+              where one look takes longer than min=, two in a row do); a run
+              over every look of the dwell always counts; a run cut by the
+              dwell's start or end counts by its part inside (a later dwell
+              catches the rest). Must be under the band's dwell, else the
+              line is rejected ("min: over the dwell"). For signals that are
+              long by nature (voice channels, APRS packets): the shipped
+              voice / APRS rules use min=50, which one-look blips never meet.
+              Leave it off for short bursts (AIS ~27 ms, DSC, meters, sensors)
      band=    band to measure in (default: the class's bands, then the first
               built-in band that holds f)
      dwells=  dwells with a hit (each within 60 s of the last) before it is
@@ -557,7 +568,8 @@ Events
            DID_DROP and SCN_DROP rows carry requeued=1 the same way). A class
            change forgets the evicted entries: the new class's first hit on
            an address or NB<n> is a SIG_NEW; NB: conf=low, duty, runs, burst_ms,
-           period_ms;
+           period_ms, run_ms (the longest run of looks with energy, as min=
+           counts it; 255 = 255 ms or more);
            BLE rules: pos=receiver (lat/lon are our own position, a presence
            log: not where the device is); pos_src, pos_age_s (see above)
   POS_LOAD / POS_SAVE   Setup Load / Save of /SETTINGS/position.ini: label
@@ -590,7 +602,12 @@ Events
            of that second; lat/lon own position; detail peak_hold, min,
            max (dBFS), lna, vga, amp, clip
            (1 = near full scale in the last 2 s), meter: mean, floor,
-           pulse_ms (median pulse start to start), width_ms, reports; BLE,
+           pulse_ms (median pulse start to start) and width_ms, both 0
+           unless the pulse train is regular and current, pulse_st (none:
+           no pulse lately; wait: pulses, too few yet to judge; irr: pulses
+           at irregular gaps, no period given; ok: the latest gap agreed with
+           the median within 20 % for 4 new pulses in a row, cleared when no
+           pulse comes within 3 periods, 0.25-5 s), reports; BLE,
            Z-Wave and FSK targets (src B, no frequency or width): pkt_s
            (frames a second); pos_src, pos_age_s
   Survey rows (Survey ticked; at most 30 at once, then 1 a second):
