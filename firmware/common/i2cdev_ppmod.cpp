@@ -117,6 +117,19 @@ bool I2cDev_PPmod::custom_command(uint16_t command, const uint8_t* tx, size_t tx
     return success;
 }
 
+bool I2cDev_PPmod::shell_write(uint8_t* data, size_t len) {
+    // update() holds command_mutex while it hands ESP shell input to the shell thread, and waits
+    // there while the shell's input queue is full, i.e. for this (shell) thread. So never block
+    // on the mutex: try for up to 20 ms, then write unlocked as before rather than deadlock.
+    bool locked = false;
+    for (unsigned i = 0; i < 20 && !(locked = chMtxTryLock(&command_mutex)); ++i)
+        chThdSleepMilliseconds(1);
+    uint16_t reg = (uint16_t)Command::COMMAND_SHELL_PPTOMOD_DATA;
+    bool success = i2c_write((uint8_t*)&reg, 2, data, len);
+    if (locked) chMtxUnlock();
+    return success;
+}
+
 bool I2cDev_PPmod::get_shell_get_buffer_data(uint8_t* buff, size_t len) {
     if (isLocked()) return false;  // device is busy
     Command cmd = Command::COMMAND_SHELL_MODTOPP_DATA;

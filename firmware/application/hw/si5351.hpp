@@ -411,9 +411,11 @@ class Si5351 {
     }
     regvalue_t read_register(const uint8_t reg);
 
-    /* Register writes are idempotent: one retry, which follows the I2C
-     * layer's bus recovery after the first failure. Returns false when the
-     * register could not be written (the clock is then not what was asked). */
+    /* One retry, which follows the I2C layer's bus recovery after the first
+     * failure. Writing the same register values again is safe to repeat; a
+     * repeated PLLReset (reg 177) only restarts the PLLs once more. Returns
+     * false when the register could not be written (the clock is then not
+     * what was asked). */
     template <size_t N>
     bool write(const std::array<uint8_t, N>& values) {
         return write(values.data(), values.size());

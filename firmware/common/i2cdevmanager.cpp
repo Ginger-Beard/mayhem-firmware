@@ -406,8 +406,7 @@ extern "C" int oNofityI2cFromShell(uint8_t* buff, size_t len) {
     // shell thread: the manager thread must not delete the device during the write
     i2cdev::I2cDev* dev = i2cdev::I2CDevManager::acquire_dev_by_model(I2C_DEVMDL::I2CDECMDL_PPMOD);
     if (!dev) return 0;  // nothing to send to, so /dev/null
-    uint16_t reg = 9;    // COMMAND_SHELL_PPTOMOD_DATA;
-    dev->i2c_write((uint8_t*)&reg, 2, buff, len);
+    static_cast<i2cdev::I2cDev_PPmod*>(dev)->shell_write(buff, len);
     i2cdev::I2CDevManager::release_dev(dev);
     return 0;  // shoud have an error handler
 }
