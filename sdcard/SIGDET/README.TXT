@@ -780,7 +780,9 @@ Events
            view was called Track). A frequency target runs on its own
            baseband image (the meter), loaded when the view opens (first
            reading after ~0.1 s) and swapped back for detection when it
-           closes; the receiver counters in HB rows start again from 0
+           closes; below 1 MHz the receiver tunes above the target (before
+           build 20 such a target was not tuned at all: the meter kept the
+           frequency before it); the receiver counters in HB rows start again from 0
            after each swap. BLE, Z-Wave and FSK targets need no swap:
            src M (meter at a frequency) or B (BLE or frame target); id
            frequency kHz, BLE address, rule<n> (BLE rule), the home ID (hex,
