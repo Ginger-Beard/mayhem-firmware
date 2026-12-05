@@ -344,6 +344,7 @@ constexpr uint32_t kGpsMaxAge = 30;
 /* Every band is swept at 20 Msps; one tune covers 15 MHz there. */
 constexpr uint32_t spec_an_sweep_fs = 20000000;
 constexpr uint16_t kOneTuneMhz = 15;
+constexpr uint16_t kNbChansRowS = 60; /* NB_CHANS survey rows: one a minute per raster rule */
 constexpr uint32_t kBeepGap = 3;
 
 const char* const kIdTypes[] = {"None", "Serial", "CAA", "UTM", "Session"};
@@ -2884,6 +2885,7 @@ void SignatureDetectView::nb_raster_end(size_t i, uint16_t ms) {
     const NbState& st = sig_mem_->nb[i];
     const uint16_t now16 = static_cast<uint16_t>(now_s());
     uint8_t ready[kNbMaxChan / 8]{}; /* a hit now, and listed or past dwells= */
+    uint8_t hit[kNbMaxChan / 8]{};   /* a hit now */
     uint16_t on = 0;
     for (uint16_t k = 0; k < r.nchan; k++) {
         NbChan& cc = ch[r.chan0 + k];
@@ -2894,11 +2896,23 @@ void SignatureDetectView::nb_raster_end(size_t i, uint16_t ms) {
         if (static_cast<uint16_t>(now16 - cc.hit_s) > kNbPairSeconds) cc.hits = 0;
         if (cc.hits < 255) cc.hits++;
         cc.hit_s = now16;
+        hit[k >> 3] |= static_cast<uint8_t>(1u << (k & 7));
         uint8_t mac[6];
         nb_key(static_cast<uint8_t>(i), k, mac);
         if (tracker_.find_addr(mac) || cc.hits >= r.dwells) ready[k >> 3] |= static_cast<uint8_t>(1u << (k & 7));
     }
     sig_mem_->nb_chans_on[i] = on;
+    /* Survey: every channel of the rule once a minute (NB_CHANS) */
+    if (survey_on() && log_ && static_cast<uint16_t>(now16 - sig_mem_->nb_chans_row_s[i]) >= kNbChansRowS && sig_mem_->budget.take(uptime_ms())) {
+        sig_mem_->nb_chans_row_s[i] = now16;
+        char map[kNbMaxChan + 1];
+        for (uint16_t k = 0; k < r.nchan; k++) {
+            const NbChan& cc = ch[r.chan0 + k];
+            map[k] = (hit[k >> 3] & (1u << (k & 7))) ? '+' : (cc.max_db >= r.min_db ? 'o' : '.');
+        }
+        map[r.nchan] = 0;
+        nb_chans_row(i, map, on);
+    }
     auto ingest = [&](uint16_t k) {
         const NbChan& cc = ch[r.chan0 + k];
         sig_mem_->nb_last[i] = nb_chan_eval(r, st, cc, ms); /* for its SIG_NEW row */
@@ -2927,6 +2941,27 @@ void SignatureDetectView::nb_raster_end(size_t i, uint16_t ms) {
         ready[pick >> 3] &= static_cast<uint8_t>(~(1u << (pick & 7)));
         ingest(static_cast<uint16_t>(pick));
     }
+}
+
+/* Survey row NB_CHANS of a raster rule: a character a channel from f= on,
+ * '+' a hit this dwell, 'o' energy over db= that failed duty / peak / min,
+ * '.' nothing. Not inlined: its line buffer stays off the dwell's frame. */
+__attribute__((noinline)) void SignatureDetectView::nb_chans_row(size_t i, const char* map, uint16_t on) {
+    const NbRule& r = sig_mem_->cls.nb[i];
+    char row[kNbMaxChan + 160];
+    Fmt f{row, sizeof(row)};
+    row_begin(f, "NB_CHANS", "R");
+    f.c(',').s("NB").d(static_cast<int32_t>(i)).c(',').s(r.label, Fmt::Esc::Csv).c(',').s(sig_kind_name(r.kind)).c(',').d(static_cast<int32_t>(r.f_khz));
+    f.c(',').d(r.bw_khz).c(',').d(on).s(",channels,");
+    int32_t lat, lon;
+    if (own_position(lat, lon))
+        f.e7(lat).c(',').e7(lon);
+    else
+        f.c(',');
+    f.s(",class=").s(sig_name_.c_str(), Fmt::Esc::Kv).s(";rule=").d(static_cast<int32_t>(i)).s(";step_khz=").d(r.step_khz);
+    f.s(";chans=").d(r.nchan).s(";chans_on=").d(on).s(";map=").s(map);
+    put_pos_src(f);
+    log_line(row);
 }
 
 /* A signature rule hit (BLE advert or NB energy): beep (BLE rules with

@@ -198,6 +198,7 @@ struct SigMemory {
     NbResult nb_last[kSigMaxNb]{}; /* each NB rule's last hit */
     uint8_t nb_hits[kSigMaxNb]{};  /* dwells with a hit, the last within kNbPairSeconds (NbRule::dwells) */
     uint16_t nb_chans_on[kSigMaxNb]{}; /* raster rules: channels with a hit in the rule's last dwell */
+    uint16_t nb_chans_row_s[kSigMaxNb]{}; /* ... and the now_s() of its last NB_CHANS survey row (low 16 bits) */
     uint32_t nb_hit_s[kSigMaxNb]{};
     BleSurvey ble{};
     NrgSurvey nrg{};
@@ -658,6 +659,7 @@ class SignatureDetectView : public View {
     uint16_t band_mask() const; /* RfBand bits swept */
     void sig_dwell_end(uint16_t ms);
     void nb_raster_end(size_t i, uint16_t ms);
+    void nb_chans_row(size_t i, const char* map, uint16_t on);
     void report_sig(Tracker::Event ev, const Entity& e);
     /* Fox hunt view. */
     void open_track(const TrackTarget& t);
