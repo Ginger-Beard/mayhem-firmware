@@ -47,6 +47,9 @@ namespace gps_keep {
 constexpr uint32_t kSize = 28 * 1024;       /* also GPS_KEEP_SIZE in baseband/CMakeLists.txt */
 constexpr uint32_t kM4RamSize = 128 * 1024; /* the M4's RAM on the LPC4330 (local SRAM bank 1) */
 constexpr uintptr_t kBase = 0x10000000u + kM4RamSize - kSize;
+#if defined(PORTAPACK_BOARD_PRALINE) && defined(PORTAPACK_M4_RAM_SIZE) /* the GPS images are Pro only */
+static_assert(PORTAPACK_M4_RAM_SIZE == kM4RamSize, "gps_keep::kM4RamSize and M4_RAM_SIZE (rules.cmake) disagree");
+#endif
 
 struct Block {
     uint8_t scratch[GpsRxStatusMessage::kScratchSize]; /* lent to the app */

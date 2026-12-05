@@ -114,44 +114,55 @@ GPS_RX_COLD void GpsRxProcessor::stop_tracking() {
 }
 
 GPS_RX_COLD void GpsRxProcessor::apply() {
+    chSysLock();
+    const bool main = pending_;
+    const uint8_t aided = aided_pending_;
+    if (main) req_ = in_;
+    const Aided add = add_in_, gal = gal_in_;
     pending_ = false;
-    switch (req_.cmd) {
-        case GpsRxConfigMessage::CMD_ADD: /* the loops keep running */
-            if (trk_ && req_.add_prn >= 1 && req_.add_prn <= 32) {
-                /* apply() runs before this buffer goes to the loops: it starts at samples_ - kN */
-                trk_->start_aided(req_.add_prn, req_.add_code, req_.add_doppler, req_.add_at, samples_ - gps_acq::kN, req_.add_windows);
-                trk_->publish();
-            }
-            return;
-        case GpsRxConfigMessage::CMD_GAL:    /* the loops keep running; one satellite at a time */
-            if (trk_ && req_.add_prn == 0) { /* Galileo off */
-                gal_svc.stop();
-                trk_->gal_off();
-                trk_->publish();
-            } else if (trk_ && req_.add_prn <= 50) {
-                trk_->set_max_gal(req_.gal_max);
-                gal_svc.app_search(req_.add_prn, &gal_codes, req_.add_code, req_.add_at, req_.add_doppler, req_.add_windows, req_.gal_max > 0);
-                gal_cycles_ = 0;
-            }
-            return;
-        case GpsRxConfigMessage::CMD_TRACK:
+    aided_pending_ = 0;
+    chSysUnlock();
+    if (main) {
+        if (req_.cmd == GpsRxConfigMessage::CMD_TRACK) {
             max_ch_ = req_.max_ch ? req_.max_ch : 8;
             seq_++;
             start_tracking(req_.prn_mask, req_.age_ms);
-            return;
-        default: /* stop (a search is the acquisition image's job) */
+        } else { /* stop (a search is the acquisition image's job) */
             gal_svc.stop();
             stop_tracking();
             state_ = GpsRxStatusMessage::IDLE;
             send_status();
-            return;
+        }
+    }
+    /* the loops keep running */
+    if ((aided & 1) && trk_ && add.prn >= 1 && add.prn <= 32) {
+        /* apply() runs before this buffer goes to the loops: it starts at samples_ - kN */
+        trk_->start_aided(add.prn, add.code, add.doppler, add.at, samples_ - gps_acq::kN, add.windows);
+        trk_->publish();
+    }
+    if ((aided & 2) && trk_) { /* one Galileo satellite at a time */
+        if (gal.prn == 0) {    /* Galileo off */
+            gal_svc.stop();
+            trk_->gal_off();
+            trk_->publish();
+        } else if (gal.prn <= 50) {
+            trk_->set_max_gal(gal.gal_max);
+            gal_svc.app_search(gal.prn, &gal_codes, gal.code, gal.at, gal.doppler, gal.windows, gal.gal_max > 0);
+            gal_cycles_ = 0;
+        }
     }
 }
 
 #else /* acquisition */
 
 void GpsRxProcessor::apply() {
+    chSysLock();
+    const bool main = pending_;
+    if (main) req_ = in_;
     pending_ = false;
+    aided_pending_ = 0; /* CMD_ADD / CMD_GAL: the tracking image's */
+    chSysUnlock();
+    if (!main) return;
     if (req_.cmd != GpsRxConfigMessage::CMD_SEARCH) { /* stop (tracking is the tracking image's job) */
         session.stop();
         state_ = GpsRxStatusMessage::IDLE;
@@ -244,7 +255,7 @@ void GpsRxProcessor::execute(const buffer_c8_t& buffer) {
     const uint16_t missed = shared_memory.m4_buffer_missed;
     samples_ += static_cast<uint64_t>(buffer.count) * (1u + static_cast<uint16_t>(missed - missed_seen_));
     missed_seen_ = missed;
-    if (pending_) apply();
+    if (pending_ || aided_pending_) apply();
 #if defined(BASEBAND_gps_l1t)
     if (!trk_) {
         if (DWT->CYCCNT - last_status_ > 5 * kStatusCycles) send_status(); /* idle: twice a second */
@@ -333,29 +344,34 @@ void GpsRxProcessor::on_message(const Message* const message) {
     if (message->id == Message::ID::GpsRxConfig) {
         const auto& m = *reinterpret_cast<const GpsRxConfigMessage*>(message);
         if (m.cmd == GpsRxConfigMessage::CMD_ADD || m.cmd == GpsRxConfigMessage::CMD_GAL) { /* only the aided-search fields: the search settings stay */
-            req_.cmd = m.cmd;
-            req_.add_prn = m.add_prn;
-            req_.add_windows = m.add_windows;
-            req_.add_code = m.add_code;
-            req_.add_doppler = m.add_doppler;
-            req_.add_at = m.add_at;
-            req_.gal_max = m.gal_max;
-            pending_ = true;
+            const bool add = m.cmd == GpsRxConfigMessage::CMD_ADD;
+            Aided& a = add ? add_in_ : gal_in_;
+            chSysLock();
+            a.prn = m.add_prn;
+            a.windows = m.add_windows;
+            a.code = m.add_code;
+            a.doppler = m.add_doppler;
+            a.at = m.add_at;
+            a.gal_max = m.gal_max;
+            aided_pending_ = static_cast<uint8_t>(aided_pending_ | (add ? 1 : 2));
+            chSysUnlock();
             return;
         }
-        req_.cmd = m.cmd;
-        req_.k_ms = m.k_ms;
-        req_.half_bins = m.half_bins;
-        req_.refine = m.refine;
-        req_.prn_mask = m.prn_mask;
-        std::memcpy(req_.center, m.center, sizeof(req_.center));
-        req_.confirm = m.confirm;
-        req_.track = m.track;
-        req_.max_ch = m.max_ch;
-        req_.age_ms = m.age_ms;
-        req_.neg_dop = m.neg_dop;
+        chSysLock();
+        in_.cmd = m.cmd;
+        in_.k_ms = m.k_ms;
+        in_.half_bins = m.half_bins;
+        in_.refine = m.refine;
+        in_.prn_mask = m.prn_mask;
+        std::memcpy(in_.center, m.center, sizeof(in_.center));
+        in_.confirm = m.confirm;
+        in_.track = m.track;
+        in_.max_ch = m.max_ch;
+        in_.age_ms = m.age_ms;
+        in_.neg_dop = m.neg_dop;
         conj_ = m.conj;
         pending_ = true;
+        chSysUnlock();
     }
 }
 

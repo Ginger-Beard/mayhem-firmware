@@ -2343,7 +2343,10 @@ struct GpsRxConfigMessage : public Message {
      * spectrum mirrored: Doppler and code drift of opposite sign) */
     uint8_t conj{0};
     /* CMD_TRACK: the kept results' Dopplers negated first (conj changed after the
-     * search that measured them) */
+     * search that measured them). Cumulative on purpose: the kept results in
+     * gps_keep are negated in place, so each CMD_TRACK with neg_dop flips them
+     * again; the app sets it only when conj changed since the search (or the
+     * last flip) */
     uint8_t neg_dop{0};
 };
 

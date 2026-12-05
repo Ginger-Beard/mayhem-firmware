@@ -70,8 +70,19 @@ class GpsRxProcessor : public BasebandProcessor {
     static constexpr uint8_t kImage = gps_image::ID_L1A;
 #endif
 
-    /* Written by the event thread, applied by the baseband thread. */
+    /* Written by the event thread (in_, add_in_, gal_in_ and the flags, under chSysLock), copied
+     * out under chSysLock and applied by the baseband thread (req_). CMD_ADD and CMD_GAL keep their
+     * own fields and flags, so neither they nor a CMD_TRACK / CMD_STOP in the same frame overwrite
+     * each other. */
     volatile bool pending_{false};
+    volatile uint8_t aided_pending_{0}; /* bit 0: CMD_ADD, bit 1: CMD_GAL */
+    struct Aided {
+        uint8_t prn{0}, windows{0};
+        float code{0}, doppler{0};
+        uint64_t at{0};
+        uint8_t gal_max{0};
+    };
+    Aided add_in_{}, gal_in_{};
     struct Req {
         uint8_t cmd{GpsRxConfigMessage::CMD_STOP};
         uint8_t k_ms{20}, half_bins{12}, refine{1};
@@ -81,12 +92,8 @@ class GpsRxProcessor : public BasebandProcessor {
         uint8_t track{0};
         uint8_t max_ch{8};
         uint32_t age_ms{0};
-        uint8_t add_prn{0}, add_windows{0};
-        float add_code{0}, add_doppler{0};
-        uint64_t add_at{0};
-        uint8_t gal_max{0};
         uint8_t neg_dop{0};
-    } req_{};
+    } in_{}, req_{};
     volatile uint8_t conj_{0}; /* negate Q (the app's correction of a mirrored spectrum) */
 
     uint8_t state_{GpsRxStatusMessage::IDLE};
