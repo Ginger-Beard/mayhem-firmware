@@ -76,12 +76,17 @@
  * a factor 1.41 of theirs, u 24..300 ms (50..4 wpm), |b| <= u/2, dash
  * (c2 - b) / u 2.2..4.5, gaps (+b): >= 30 % in 0.5..2 units, >= 8 % over
  * 2, <= 15 % under 0.5, <= 20 % in 1.65..2.3, FSK < 0.15, narrow >= 0.3,
+ * the marks' peak level from one mark to the next moving <= 2.5 dB
+ * (smoothed, after >= 8 marks; more: flutter or a fading carrier, WHY_FLAT),
  * <= 25 % of the last >= 6 characters unknown. Twice in a row to become
  * Morse; three failures in a row (or 10 s without a mark) to stop. Else:
- * voice when the wideband power is >= 3 dB over the noise with >= 2.5 dB
- * spread three times in a row; steady when the key was down >= 90 % of the
- * last 3.1 s with snr >= 8 dB; nothing when snr < 6 dB and the wideband
- * power < 2 dB over the noise; unknown otherwise. */
+ * voice three times in a row (then held through 2 s pauses) when, over the
+ * last 2.1 s, the wideband power over the noise has a mean >= 1 dB, a 75th
+ * percentile >= 2.5 dB, a spread >= 1.5 dB, >= 6 ups and downs through its
+ * mean (+-0.5 dB), and (once the keyed means are known) carries at least 1 %
+ * of the tracked bin's keyed power; steady when the key was down >= 90 % of
+ * the last 3.1 s with snr >= 8 dB; nothing when snr < 6 dB and the wideband
+ * mean < 2 dB; unknown otherwise. */
 
 #ifndef __SIGDET_MORSE_HPP__
 #define __SIGDET_MORSE_HPP__
@@ -208,6 +213,12 @@ class MorseRx {
         wx_ = 0.0f;
         mark_pk_ = -200.0f;
         mark_weak_ = prev_weak_ = false;
+        /* the key's state from the old frequency: a gap counted "hot"
+         * there would mark the first character here unsure */
+        gap_hot_ = 0;
+        thr_ = 0.0f;
+        mark_min_ = 0.0f;
+        mark_frames_ = 0;
         has_held_ = false;
         held_c_ = 0;
         held_f_ = 0;
@@ -307,8 +318,10 @@ class MorseRx {
         return true;
     }
 
-    /* One whole frame at once (the host tests). */
+    /* One whole frame at once (the host tests); nothing when no frame is
+     * due (step() would wait at its first piece for ever). */
     void process_frame() {
+        if (stage_ == 0 && !frame_due()) return;
         while (!step()) {
         }
     }
@@ -411,6 +424,7 @@ class MorseRx {
     float flat() const { return flat_; }
     float wp75() const { return wp75_; }
     uint32_t frames() const { return frame_; }
+    uint32_t gap_hot() const { return gap_hot_; }
 
    private:
     static constexpr size_t kRing = 512;

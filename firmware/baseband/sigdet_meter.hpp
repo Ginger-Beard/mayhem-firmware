@@ -121,9 +121,27 @@ class PowerMeter {
     }
 
     /* The same, and every 4-sum of the shifted samples (I, Q: 1 Msps, the
-     * target at DC) also to tap.add4() (PSDM's Morse test, sigdet_morse.hpp). */
+     * target at DC) also to tap.add4() (PSDM's Morse test, sigdet_morse.hpp).
+     * The shift's direction picks one of two loops: a test of it inside the
+     * loop cost a load, a branch and register spills per 4 samples. PSDT
+     * never tunes above its target (no RxFs4Config there): one loop. */
     template <class Tap>
     void feed(const int8_t* iq, size_t count, Tap& tap) {
+        if (kUpPath && up_)
+            feed_loop<true>(iq, count, tap);
+        else
+            feed_loop<false>(iq, count, tap);
+    }
+
+#if defined(BASEBAND_signature_detect)
+    static constexpr bool kUpPath = false;
+#else
+    static constexpr bool kUpPath = true;
+#endif
+
+   private:
+    template <bool up, class Tap>
+    void feed_loop(const int8_t* iq, size_t count, Tap& tap) {
         /* State in locals and the samples as words: through member variables
          * and int8 pointers (which may alias them) the compiler stored and
          * reloaded the state after every byte, ~29 cycles a sample (the 58 %
@@ -131,7 +149,6 @@ class PowerMeter {
         int32_t si = si_, sq = sq_;
         uint32_t cnt = cnt_, braw = braw_, clip = clip_;
         const uint32_t d = d_;
-        const bool up = up_;
         for (size_t n = 0; n + 4 <= count; n += 4, iq += 8) {
             uint32_t w0, w1;
             std::memcpy(&w0, iq, 4);
@@ -174,6 +191,7 @@ class PowerMeter {
         clip_ = clip;
     }
 
+   public:
     /* At the end of each report interval: true and r filled. */
     bool take(MeterReport& r) {
         if (iblocks_ < kReportBlocks) return false;

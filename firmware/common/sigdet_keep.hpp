@@ -39,6 +39,15 @@
  * The same top block is the GPS app's (gps_keep.hpp): two apps never run at
  * once, and each clears its block when it starts. */
 
+/* Only for the images linked with the M4 RAM shortened by the block: the
+ * HackRF Pro (LPC4330, 128 KiB bank 1; the LPC4320 has 96 KiB, the block's
+ * address would be past its end) and only images that CMake gives
+ * SIGDET_KEEP_SIZE (else the block would overlap the image's own .bss,
+ * stacks and heap). Anywhere else including this header is an error. */
+#if !defined(SIGDET_KEEP_SIZE) || !defined(PORTAPACK_BOARD_PRALINE)
+#error "sigdet_keep.hpp: HackRF Pro images linked with SIGDET_KEEP_SIZE only (baseband/CMakeLists.txt)"
+#endif
+
 #include <cstdint>
 #include <cstddef>
 
@@ -50,12 +59,10 @@ constexpr uint32_t kSize = SignatureDetectStatsMessage::kScratchSize; /* also SI
 constexpr uint32_t kM4RamSize = 128 * 1024;                          /* the M4's RAM on the LPC4330 (local SRAM bank 1) */
 constexpr uintptr_t kBase = 0x10000000u + kM4RamSize - kSize;
 static_assert((kBase & 7u) == 0, "the lent RAM must stay 8-byte aligned");
-#if defined(PORTAPACK_BOARD_PRALINE) && defined(PORTAPACK_M4_RAM_SIZE)
+#if defined(PORTAPACK_M4_RAM_SIZE)
 static_assert(PORTAPACK_M4_RAM_SIZE == kM4RamSize, "sigdet_keep::kM4RamSize and M4_RAM_SIZE (rules.cmake) disagree");
 #endif
-#if defined(SIGDET_KEEP_SIZE)
 static_assert(SIGDET_KEEP_SIZE == kSize, "SIGDET_KEEP_SIZE (CMake) and sigdet_keep::kSize disagree");
-#endif
 
 inline uint8_t* block() {
     return reinterpret_cast<uint8_t*>(kBase);
