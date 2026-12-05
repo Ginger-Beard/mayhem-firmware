@@ -47,7 +47,15 @@
  *   fastest); 14 kHz noise through the real meter: the raw median was there
  *   in 91 % of the reports, the gate none.
  * - kAgree (4) agreeing samples in a row make the reading valid: about
- *   200 ms for a mains-rate source, 2 + 4 pulses for a slow one.
+ *   200 ms for a mains-rate source, 2 + 4 pulses for a slow one. Within
+ *   kIrrMemoryMs (2 s) of a disagreeing sample it takes kAgreeIrr (9): the
+ *   device (build 15, Track at 220 kHz, no source) read "ok" in ~4 % of the
+ *   rows, periods ~52 ms: a train on ~50 ms slots with about half of them
+ *   empty (gaps of 1, 2, 3 .. slots) gives 4 single-slot gaps in a row that
+ *   often (host model: 4.7 % at 45 % filled; with 9 after an irregularity
+ *   0 % at 45 %, 0.4 % at 50 %, 2.2 % at 60 %). A steady source has no
+ *   disagreeing sample and still takes 4; one after noise, a missed pulse or
+ *   a retune's transient takes 9 (0.45 s at the mains rate).
  * - Valid, one disagreeing sample is let through (a missed or extra pulse
  *   of a real source); the second in a row ends it.
  * - Expiry: no new pulse within kExpirePeriods (3) median periods, at least
@@ -76,6 +84,8 @@ class PulseGate {
         VALID,     /* a trustworthy period */
     };
     static constexpr uint8_t kAgree = 4;
+    static constexpr uint8_t kAgreeIrr = 9;         /* within kIrrMemoryMs of a disagreeing sample */
+    static constexpr uint32_t kIrrMemoryMs = 2000;
     static constexpr uint32_t kTolDiv = 5; /* 20 % */
     static constexpr uint32_t kTolMinUs = 256;
     static constexpr uint32_t kMinPeriodUs = 1024;
@@ -105,7 +115,8 @@ class PulseGate {
             miss_ = 0;
             prev_us_ = last_period_us;
             ref_us_ = period_us;
-            if (state_ == VALID || streak_ >= kAgree) {
+            const uint8_t need = (irr_seen_ && t_ms - irr_ms_ < kIrrMemoryMs) ? kAgreeIrr : kAgree;
+            if (state_ == VALID || streak_ >= need) {
                 state_ = VALID;
                 period_us_ = period_us;
                 width_us_ = width_us;
@@ -115,6 +126,8 @@ class PulseGate {
             return;
         }
         /* Disagrees: a new run may start from this sample. */
+        irr_seen_ = true;
+        irr_ms_ = t_ms;
         streak_ = fits ? 1 : 0;
         if (fits) {
             prev_us_ = last_period_us;
@@ -156,11 +169,13 @@ class PulseGate {
     uint32_t ref_us_{0};    /* the median of the run (expiry) */
     uint32_t period_us_{0}; /* the reading */
     uint32_t width_us_{0};
-    uint8_t streak_{0}; /* agreeing samples in a row */
+    uint32_t irr_ms_{0};    /* the latest disagreeing sample (irr_seen_) */
+    uint8_t streak_{0};     /* agreeing samples in a row */
     uint8_t miss_{0};
     uint8_t log2d_{0};
     State state_{NONE};
     bool started_{false};
+    bool irr_seen_{false};
 
     void clear() {
         state_ = NONE;
