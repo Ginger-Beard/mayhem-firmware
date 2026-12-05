@@ -418,7 +418,8 @@ inline bool solve_fix(const Bearing* b, size_t n, uint16_t skip, const uint32_t*
         b1 += (wn * -s >> 14) * proj;
     }
     const int64_t det = a00 * a11 - a01 * a01;
-    /* about 1 degree between the lines at least (sin^2 ~ 3e-4 of 2^32) */
+    /* about 2.1 degrees between the lines at least (two equal weights: det = 0.25 sin^2 x 2^32,
+     * sin^2 ~ 1.3e-3) */
     if (det < (static_cast<int64_t>(1) << 32) / 3000) return false;
     const int64_t xd = (a11 * b0 - a01 * b1) / det, yd = (a00 * b1 - a01 * b0) / det; /* decimetres */
     x = ox + static_cast<int32_t>((xd + (xd >= 0 ? 5 : -5)) / 10);
@@ -441,7 +442,12 @@ inline FixResult bearing_fix(const Bearing* b, size_t n) {
     uint32_t w[16];
     for (int round = 0; round < 16; round++) {
         int32_t x, y;
-        if (!detail::solve_fix(b, n, skip, nullptr, ox, oy, x, y)) return r;
+        /* a later round: the rest (without the bearing just dropped) gives no fix; the earlier one
+         * still holds that bearing, so it is no fix either */
+        if (!detail::solve_fix(b, n, skip, nullptr, ox, oy, x, y)) {
+            r.ok = false;
+            return r;
+        }
         /* Stansfield-style weights 1 / r^2 (r >= 10 m), solved again */
         for (size_t i = 0; i < n; i++) {
             const int64_t dx = x - b[i].x, dy = y - b[i].y;

@@ -187,7 +187,7 @@ BearingsView::BearingsView(NavigationView& nav, RfiHuntView& main)
         if (saved_position::load(p) && p.valid()) main_.frame().set_origin(p.lat_e7, p.lon_e7);
     }
     field_hdg_.on_change = [this](int32_t) {
-        if (!sweeping_) compass_follow_ = false;
+        if (!sweeping_) compass_follow_ = turn_hold_ = false; /* the wheel takes over */
     };
     field_hdg_.on_select = [this](NumberField&) { save_bearing(); };
     button_save_.on_select = [this](Button&) { save_bearing(); };
@@ -224,7 +224,9 @@ void BearingsView::on_meter(const SignatureDetectMeterMessage& m) {
     if (!sweeping_) return;
     const uint32_t now = main_.now_ms();
     if (main_.pos().heading(now)) {
-        polar_.add(heading_d10(), level_);
+        /* the compass itself, whatever compass_follow_ says (a Turn's estimate clears it: every
+         * later Turn put all its samples in one heading bin) */
+        polar_.add((main_.pos().heading_d10() + main_.decl_ * 10 + 3600) % 3600, level_);
         return;
     }
     /* no compass: the strongest level of each 100 ms, mapped onto the turn at the end */
@@ -243,6 +245,7 @@ void BearingsView::toggle_sweep() {
         return;
     }
     polar_.reset();
+    if (!turn_hold_) follow_pre_turn_ = compass_follow_; /* a Turn after an unsaved Turn: the first one's */
     sweeping_ = true;
     sweep_t0_ = main_.now_ms();
     sweep_h0_ = heading_d10();
@@ -263,7 +266,10 @@ void BearingsView::finish_sweep() {
     }
     const PolarSweep::Estimate e = polar_.estimate();
     if (e.ok) {
+        /* the field holds the estimate for Save (the compass would overwrite it); compass_follow_
+         * comes back once it is saved */
         compass_follow_ = false;
+        turn_hold_ = true;
         field_hdg_.set_value(e.best_d10 / 10, false);
         char d[64];
         Fmt{d, sizeof(d)}.s("best=").d1(e.best_d10).s(";peak=").d1(e.peak_d10).s(";width=").d1(e.width_d10).s(";fb_db=").d(e.front_back_cdb / 100).s(";pm_db=").d(e.peak_over_median_cdb / 100);
@@ -293,7 +299,11 @@ void BearingsView::save_bearing() {
     }
     main_.bearings_[main_.nbearings_++] = b;
     main_.play(kCueSaved);
-    char d[48];
+    if (turn_hold_) { /* the Turn's estimate is saved: the heading source as before the Turn */
+        compass_follow_ = follow_pre_turn_;
+        turn_hold_ = false;
+    }
+    char d[64]; /* brg, x, y (11 digits each), pos=manual, hdg=compass: 61 */
     Fmt{d, sizeof(d)}.s("brg=").d1(b.brg_d10).s(";x=").d(b.x).s(";y=").d(b.y).s(";pos=").s(b.pos_src == POS_GPS ? "gps" : "manual").s(";hdg=").s(b.hdg_src == HDG_COMPASS ? "compass" : "wheel");
     main_.log_row("BRG", "U", nullptr, nullptr, nullptr, level_, "dB", d);
     plot_.polar = false;

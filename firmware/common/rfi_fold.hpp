@@ -163,8 +163,11 @@ class FoldAverage {
              * bins apart: search only near where the drift says the
              * window should land. */
             const int32_t predict = last_lag_ + (n_ >= 2 ? (drift_ + (drift_ >= 0 ? 8 : -8)) / 16 : 0);
-            r = fold_best_lag(avg_, live, lag, (predict % static_cast<int32_t>(kFoldBins) + static_cast<int32_t>(kFoldBins)) % static_cast<int32_t>(kFoldBins), 12);
-            if (r < 300) lag = 0; /* nothing to align on: keep the phase */
+            const int32_t at = (predict % static_cast<int32_t>(kFoldBins) + static_cast<int32_t>(kFoldBins)) % static_cast<int32_t>(kFoldBins);
+            r = fold_best_lag(avg_, live, lag, at, 12);
+            /* nothing to align on: where the drift says (lag 0 is the first window's frame, which
+             * blurred the average and moved the next search off); the drift stays as it was */
+            if (r < 300) lag = at;
         }
         /* lag in -32..31 against the average (which stays in the frame of the
          * first window): grows by the drift each window. The drift is the

@@ -35,7 +35,7 @@ namespace ui::external_app::rfi_hunt {
 constexpr int16_t kNoLevel = -32768;
 
 /* Asymmetric smoothing in the dB domain: quick attack, slow release (the
- * report rate is ~20 a second: alpha 1 rising, 1/4 falling ~ 200 ms). */
+ * report rate is ~20 a second: alpha 3/4 rising, 1/4 falling ~ 200 ms). */
 class Smoother {
    public:
     void reset() { have_ = false; }

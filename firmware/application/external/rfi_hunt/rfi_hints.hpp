@@ -139,7 +139,10 @@ inline bool parse_num(const char*& p, const char* end, uint32_t& v, int dec) {
         p++;
     }
     if (!any) return false;
-    for (int k = d < 0 ? 0 : d; k < dec; k++) x *= 10;
+    for (int k = d < 0 ? 0 : d; k < dec; k++) {
+        if (x > 0xFFFFFFFFu / 10u) return false; /* the scaling must not wrap either */
+        x *= 10;
+    }
     v = x;
     return true;
 }
@@ -193,7 +196,7 @@ inline HintParse parse_hint(const char* line, uint8_t region, HintClass& h) {
             copy_text(h.label, sizeof(h.label), val, end);
             have_label = h.label[0] != 0;
         } else if (key_is(p, "mains", val)) {
-            if (!strncmp(val, "any", 3))
+            if (end - val == 3 && !strncmp(val, "any", 3)) /* exactly: not "anything" */
                 h.mains = 0;
             else if (parse_range(val, end, lo, hi, 0) && (lo == 50 || lo == 60) && hi == lo)
                 h.mains = static_cast<uint8_t>(lo);
@@ -282,7 +285,9 @@ inline uint8_t hum_kind(const sigdet::HumLevels& l, uint8_t region) {
  * them back (a weak comb is neither evidence for nor against). hum=none is
  * weak evidence (1 point: most signals have no mains hum) and never carries
  * a class alone (2026-12-04: "USB 3.0 device", hum=none, came first on any
- * 2.4 GHz target without hum, such as ordinary Wi-Fi traffic). */
+ * 2.4 GHz target without hum, such as ordinary Wi-Fi traffic). With a
+ * matching band= it does (1 + 1 > weak), on purpose: a class that names its
+ * band and no hum is offered for an in-band target without hum. */
 inline int32_t hint_score(const HintClass& h, const Observed& o) {
     int32_t s = 0, weak = 0;
     bool wait = false; /* a required feature not measured yet */
@@ -307,6 +312,8 @@ inline int32_t hint_score(const HintClass& h, const Observed& o) {
     if (s >= 0 && h.period_hi) need(o.pulse_known, in(o.period_us / 100, h.period_lo, h.period_hi), 2);
     if (s >= 0 && h.comb_hi) need(comb_usable, o.comb_hz && in((o.comb_hz + 500) / 1000, h.comb_lo, h.comb_hi), 2);
     if (s < 0) return -1000;
+    /* weak: hum=none matched (1 point). Only that: not offered. hum=none plus a band= match
+     * (2 points) is offered on purpose (see above); so is anything with a strong feature. */
     if (wait || s <= weak) return 0;
     if (o.pulse_known) {
         if (h.width_hi) s += in(o.width_us / 100, h.width_lo, h.width_hi) ? 1 : -1;

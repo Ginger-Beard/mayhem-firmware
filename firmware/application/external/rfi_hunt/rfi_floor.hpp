@@ -26,7 +26,7 @@
  *
  * Floor, FCME (forward consecutive mean excision): start from the lowest
  * 10 % of the points, then repeatedly keep every point under T x the mean
- * power of the kept set, 4 times or until the set stops changing. T =
+ * power of the kept set, up to 16 times or until the set stops changing. T =
  * -ln(P_FA): 4.6 for 1 % false alarms (+6.6 dB), 6.9 for 0.1 % (+8.4 dB).
  * The threshold for emissions is T x the final mean. Floor, ITU "80 %"
  * method (fallback): the mean power of the lowest 20 % of the points, the

@@ -301,8 +301,10 @@ class CombRun {
         level_ = pick->level;
         pulsed_ = pick->pulsed;
         if (found_ <= kSnaps) q_[found_ - 1] = pick->quality;
+        /* the spacing's precision, from every pick sp_min_ / sp_max_ took (either geometry, with
+         * or without a tooth): the coarsest of them, so their spread is not read as drift */
+        if (pick->tol_hz > tol_) tol_ = pick->tol_hz;
         if (pick->geom != geom_ || !pick->tooth_hz) return;
-        tol_ = pick->tol_hz;
         res_ = pick->res_hz;
         if (!followed_) {
             line_last_ = pick->tooth_hz;

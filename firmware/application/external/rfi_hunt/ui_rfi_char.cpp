@@ -479,29 +479,37 @@ void CharView::load_hints() {
     if (!s) return;
     s->nhints = 0;
     hint_bad_ = 0;
+    hint_nbad_ = 0;
     void* const mem = chHeapAlloc(nullptr, sizeof(File));
     if (!mem) return;
     File* f = new (mem) File{};
     if (!f->open(u"/RFIHUNT/HINTS.TXT").is_valid()) {
         size_t len = 0;
         bool skip = false; /* the rest of an over-long line */
-        uint8_t ln = 0;
+        uint16_t ln = 0;
         char tmp[48];
+        /* one line: CR LF files too (a trailing CR made every numeric field the last on its
+         * line bad) */
+        auto take = [&]() {
+            if (len && buf_[len - 1] == '\r') len--;
+            buf_[len] = 0;
+            if (s->nhints >= kHintsMax) return;
+            const HintParse p = parse_hint(buf_, main_.region_, s->hints[s->nhints]);
+            if (p == HintParse::Ok) {
+                s->nhints++;
+            } else if (p == HintParse::Bad) {
+                if (!hint_bad_) hint_bad_ = ln;
+                if (hint_nbad_ < 255) hint_nbad_++;
+            }
+        };
         for (;;) {
             const auto r = f->read(tmp, sizeof(tmp));
             if (r.is_error() || r.value() == 0) break;
             for (size_t k = 0; k < r.value(); k++) {
                 const char ch = tmp[k];
                 if (ch == '\n') {
-                    buf_[len] = 0;
-                    ln++;
-                    if (!skip && s->nhints < kHintsMax) {
-                        const HintParse p = parse_hint(buf_, main_.region_, s->hints[s->nhints]);
-                        if (p == HintParse::Ok)
-                            s->nhints++;
-                        else if (p == HintParse::Bad && !hint_bad_)
-                            hint_bad_ = ln;
-                    }
+                    if (ln < 0xFFFF) ln++;
+                    if (!skip) take();
                     len = 0;
                     skip = false;
                 } else if (len + 1 < sizeof(buf_)) {
@@ -511,9 +519,9 @@ void CharView::load_hints() {
                 }
             }
         }
-        if (len && !skip && s->nhints < kHintsMax) {
-            buf_[len] = 0;
-            if (parse_hint(buf_, main_.region_, s->hints[s->nhints]) == HintParse::Ok) s->nhints++;
+        if (len && !skip) { /* a last line without its newline */
+            if (ln < 0xFFFF) ln++;
+            take();
         }
     }
     f->~File();
@@ -628,11 +636,12 @@ void CharView::refresh() {
             f.s("Fold: averaging...");
             lines_[1].color = Theme::getInstance()->fg_medium->foreground;
         } else {
-            const uint32_t period_ms10 = main_.region_ == 50 ? 200 : 167;
-            f.s("Fold ").d(shape_.peaks).s("pk ").d1(shape_.contrast_cdb / 10).s("dB");
+            const uint32_t period_ms10 = main_.region_ == 50 ? 200 : 167; /* the mains period, 0.1 ms */
+            /* whole dB: "Fold 2pk 45dB AB 100% -10.0ms" fits the 30 columns */
+            f.s("Fold ").d(shape_.peaks).s("pk ").d(shape_.contrast_cdb / 100).s("dB");
             if (main_.ref_fold_set_) {
                 f.s(" AB ").d(match_ / 10).c('%');
-                f.c(' ').d1(match_lag_ * static_cast<int32_t>(period_ms10) / 64);
+                f.c(' ').d1(match_lag_ * static_cast<int32_t>(period_ms10) / 64).s("ms"); /* B against A */
                 lines_[1].color = match_ >= 800 ? Color::green() : (match_ >= 500 ? Color::yellow() : Color::white());
             }
         }
@@ -640,11 +649,11 @@ void CharView::refresh() {
     {
         Fmt f{lines_[2].text, sizeof(lines_[2].text)};
         auto* s = main_.scratch();
-        const int32_t err = s ? rfi::fold_freq_error_mhz(s->fold.drift_q4(), 1000) : 0;
-        f.s("Mains ").d(main_.region_).c('.').d2(0);
-        if (fold_valid_ && match_ >= 0) {
-            const int32_t mhz = static_cast<int32_t>(main_.region_) * 1000 + err;
-            Fmt{lines_[2].text, sizeof(lines_[2].text)}.s("Mains ~").d(mhz / 1000).c('.').d2((mhz % 1000) / 10).s(" Hz (fold)");
+        if (fold_valid_ && s) { /* measured from the fold's drift */
+            const int32_t mhz = static_cast<int32_t>(main_.region_) * 1000 + rfi::fold_freq_error_mhz(s->fold.drift_q4(), 1000);
+            f.s("Mains ~").d(mhz / 1000).c('.').d2((mhz % 1000) / 10).s(" Hz (fold)");
+        } else { /* the region's value, not a measurement */
+            f.s("Mains ").d(main_.region_).s(" Hz (nominal)");
         }
         lines_[2].color = Theme::getInstance()->fg_medium->foreground;
     }
@@ -695,8 +704,13 @@ void CharView::refresh() {
             if (hint_bad_) f.d(hint_bad_);
             lines_[7].color = Color::yellow();
         } else if (best_[0] < 0) {
-            f.s("Hint: none matches yet");
-            lines_[7].color = Theme::getInstance()->fg_medium->foreground;
+            if (hint_nbad_) { /* some loaded, some refused: say so */
+                f.s("Hint: none yet, ").d(hint_nbad_).s(" bad (ln ").d(hint_bad_).c(')');
+                lines_[7].color = Color::yellow();
+            } else {
+                f.s("Hint: none matches yet");
+                lines_[7].color = Theme::getInstance()->fg_medium->foreground;
+            }
         } else {
             const HintClass& h = s->hints[best_[0]];
             f.s("Hint: ").s(h.label).s(h.legit ? " (legit)" : "");

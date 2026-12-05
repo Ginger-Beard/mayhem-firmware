@@ -115,8 +115,8 @@ class PitchLaw {
 };
 
 /* Geiger clicks: none below the squelch; above it the rate grows by a decade
- * every kDecadeCdb (1 click a second at the squelch, ~50 at +30 dB), capped
- * at kMaxRate. A small pseudo random jitter makes it sound like a counter. */
+ * every kDecadeCdb (1 click a second at the squelch, 10 at +17.6 dB), capped
+ * at kMaxRate (40, from +28 dB). A small pseudo random jitter makes it sound like a counter. */
 class Clicker {
    public:
     static constexpr int32_t kDecadeCdb = 1760;
@@ -147,6 +147,7 @@ class Clicker {
     }
     static uint32_t interval_ms(int32_t over_cdb) {
         if (over_cdb < 0) over_cdb = 0;
+        if (over_cdb > 4000) over_cdb = 4000; /* past the cap; keeps exp2_q8 in range (q < 31 x 256) */
         /* rate = 10^(over / 1760) per second; 1000 / rate ms */
         const int32_t q = static_cast<int32_t>((static_cast<int64_t>(over_cdb) * 256 * 3322) / (kDecadeCdb * 1000)); /* log2(rate) Q8 */
         const uint32_t rate_q8 = exp2_q8(q + 8 * 256);

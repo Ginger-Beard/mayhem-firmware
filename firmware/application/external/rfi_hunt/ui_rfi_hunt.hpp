@@ -550,7 +550,8 @@ class CharView : public View, public Screen {
     CombResult comb_{};
     /* hints */
     bool hints_loaded_{false};
-    uint8_t hint_bad_{0};
+    uint16_t hint_bad_{0}; /* the first bad HINTS.TXT line, 0 none */
+    uint8_t hint_nbad_{0}; /* bad lines (to 255) */
     int8_t best_[2]{-1, -1};
     int32_t best_sc_[2]{0, 0};
     int8_t logged_[2]{-2, -2}; /* the offer of the last HINT row (-2: none written yet) */
@@ -722,6 +723,8 @@ class BearingsView : public View, public Screen {
     int32_t level_{kNoLevel};
     uint32_t paint_ms_{0};
     bool compass_follow_{true};
+    bool turn_hold_{false};       /* the heading field holds a Turn's estimate (until saved or the wheel moves) */
+    bool follow_pre_turn_{false}; /* compass_follow_ before that Turn */
 
     void save_bearing();
     void toggle_sweep();
