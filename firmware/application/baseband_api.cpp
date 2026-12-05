@@ -544,7 +544,8 @@ void run_image(const spi_flash::image_tag_t image_tag, bool enforce_core_sync) {
     rx_fs4_supported = image_tag == spi_flash::image_tag_am_audio ||
                        image_tag == spi_flash::image_tag_nfm_audio ||
                        image_tag == spi_flash::image_tag_wfm_audio ||
-                       image_tag == spi_flash::image_tag_capture;
+                       image_tag == spi_flash::image_tag_capture ||
+                       image_tag == spi_flash::image_tag_sigdet_meter; /* Signature Detect / RFI Hunt fox hunt meter: below fs/4 (1 MHz) */
     if (!m4_init(image_tag, memory::map::m4_code, false)) {
         m4_restore_bundled();
         m4_init_prepared(portapack::memory::map::m4_code.base(), false);

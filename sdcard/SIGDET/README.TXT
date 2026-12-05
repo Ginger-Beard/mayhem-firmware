@@ -109,7 +109,7 @@ NB   narrowband energy rule (up to 10 per class), from the energy sweep.
               channel f, f + step, f + 2 step ... up to to= (MHz, on the
               step), each channel tested on its own with the rule's keys
               (db, duty, min, peak, dwells) and listed as its own detection,
-              the label followed by the channel ("FM 98.7?", "AM 1130?":
+              the label followed by the channel ("FM 99.9?", "AM 1130?":
               kHz below 30 MHz, MHz above). step in kHz, 1..10000; up to
               256 channels in a rule and in a class; burst= and period= are
               not allowed with it. Set bw to about half the step, so peak=

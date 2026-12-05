@@ -209,6 +209,12 @@ void SigdetMeterProcessor::on_message(const Message* const message) {
             break;
         }
 
+        case Message::ID::RxFs4Config:
+            /* Below fs/4 the receiver tunes above the target (the target at
+             * -fs/4): shift the other way. The bool is read once per buffer. */
+            meter_.set_shift_up(reinterpret_cast<const RxFs4ConfigMessage*>(message)->direction == RxFs4Direction::Up);
+            break;
+
         case Message::ID::AudioBeep: {
             const auto& m = *reinterpret_cast<const AudioBeepMessage*>(message);
             audio::dma::beep_start(m.freq, m.sample_rate, m.duration_ms);

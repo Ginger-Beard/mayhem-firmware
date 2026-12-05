@@ -1,6 +1,6 @@
 # Signature Detect signature class: FM broadcast stations, energy only (NB
 # raster rules, low confidence '?'). Format: /SIGDET/README.TXT (NB step= /
-# to= / peak=). Each station heard is its own detection, "FM 98.7?", and
+# to= / peak=). Each station heard is its own detection, "FM 99.9?", and
 # Listen opens the Audio app in WFM on it.
 #
 # Channel plan (United States): the FM broadcast band is 88-108 MHz, 100
