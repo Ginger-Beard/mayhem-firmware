@@ -95,8 +95,9 @@ NB   narrowband energy rule (up to 10 per class), from the energy sweep.
      network has been decoded in the last 10 min.
      Resolution: points are 81 kHz apart at 915 MHz, 276 kHz at 2.4 GHz,
      ~970 kHz at 5 GHz, (hi-lo)/(points-1) in a custom band; one look of the
-     band takes a few ms (915: ~1-4 ms, 2.4 GHz: ~5-10 ms), so burst and
-     period are measured to about one look and only within one dwell (150-
+     band takes a few ms (915: ~3-6 ms, 2.4 GHz: ~5-10 ms; a custom band
+     under 14 MHz ~7-20 ms, see BAND), so burst and period are measured to
+     about one look and only within one dwell (150-
      300 ms: 868 and 5.1 bands 150 ms, 915 250 ms, the others 300 ms, a
      custom band as set). Narrower than a point, or closer than two points,
      cannot be told apart.
@@ -105,9 +106,15 @@ NB   narrowband energy rule (up to 10 per class), from the energy sweep.
 BAND sweep band. Built-in: BAND,name=915 (2.4 5.8 5.3 1.2 915 868 5.1).
      Custom (at most 2 per class): BAND,name=LMR,lo=450,hi=470,points=320,dwell=300
      name 1-3 characters, lo/hi MHz (span 1-100), points 64-320 (default 320),
-     dwell 50-500 ms (default 250). Keep custom spans at 14 MHz or more: those
-     sweep at 20 Msps like the built-in bands (narrower spans use lower rates,
-     untested on the device). No drone classifiers run in custom bands.
+     dwell 50-500 ms (default 250). A span of 14 MHz or more sweeps at 20 Msps
+     like the built-in bands; a narrower one at the lowest of 2.5 / 5 / 10 Msps
+     that holds it in one tune (1 MHz: 2.5 Msps, 2 MHz: 5 Msps) with a finer
+     FFT: 320 points over 1 MHz are 3.1 kHz apart (~5 kHz resolution), so NB
+     rules 12-16 kHz wide 25 kHz apart are told apart (on the device: NOAA
+     162.400 listed, 162.425 not; carriers within one point of a 20 Msps
+     sweep of them). Such a band is swept at one or two looks per display
+     frame (~7-20 ms a look; the M4 is ~80-90 % busy with the 1024 point
+     FFTs). No drone classifiers run in custom bands.
 
 SCAN general interference scan range (up to 2 per class); see INTERFERENCE
      SCAN below. A class with SCAN lines sweeps its scan ranges instead of

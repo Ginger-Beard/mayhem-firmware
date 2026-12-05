@@ -922,7 +922,9 @@ void SignatureDetectView::log_tick() {
 
 /* uptime_ms,time,event,src (the columns that follow each start with ','). */
 void SignatureDetectView::row_begin(Fmt& f, const char* event, const char* src) {
-    f.d(static_cast<int32_t>(chTimeNow() * 1000 / CH_FREQUENCY)).c(',');
+    /* uptime_ms(): 64 bit product. chTimeNow() * 1000 in 32 bits wrapped
+     * after 71.6 min of uptime (the rows of one file went back to ~0). */
+    f.d(static_cast<int32_t>(uptime_ms())).c(',');
     const auto t = rtc_time::now();
     f.d(t.year()).c('-').d2(t.month()).c('-').d2(t.day()).c(' ').d2(t.hour()).c(':').d2(t.minute()).c(':').d2(t.second());
     f.c(',').s(event).c(',').s(src);
