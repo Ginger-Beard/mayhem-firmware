@@ -12,10 +12,11 @@
 # d= is required and shown cut to 16 characters; m= / bw= use the Audio app's
 # names (m=AM bw=DSB 9k / DSB 6k / USB+3k / LSB-3k / CW, m=NFM, m=WFM).
 # The FIRST line that holds a frequency wins: specific lines go first. A line
-# that does not parse is skipped. At most 400 lines are read. Lines above
-# 30 MHz: Sig Detect uses them (label and Listen mode; RFI Hunt does not), so
-# a manual Fox Hunt target there opens Listen in the right mode. Edit freely
-# for your region; reopen the app after.
+# that does not parse is skipped. At most 400 frequency lines are read (comment
+# and blank lines do not count). Lines above 30 MHz: Sig Detect uses them
+# (label and Listen mode; RFI Hunt does not), so a manual Fox Hunt target there
+# opens Listen in the right mode. Edit freely for your region (UTF-8 with or
+# without a byte order mark); reopen the app after.
 #
 # Sources (read 2026-12-05):
 #  - Amateur: 47 CFR 97.301(b) (Amateur Extra band edges, Region 2),

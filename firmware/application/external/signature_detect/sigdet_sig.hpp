@@ -221,14 +221,17 @@ struct NbRule {
     uint8_t kind;
     uint8_t valid;
     uint8_t dwells; /* dwells with a hit (within kNbPairSeconds) before it is listed, default kNbDwellsDefault */
-    uint8_t min_ms; /* shortest run of looks with energy, ms (min=), 0 = off; in the padding byte (size unchanged) */
+    uint8_t min_ms;    /* shortest run of looks with energy, ms (min=), 0 = off */
     uint8_t peak_db;   /* peak=: dB over the points at f +- bw in each look, 0 = off */
-    uint8_t spare;
+    uint8_t spare;     /* padding (step_khz on its 2-byte boundary); free for a new key */
     uint16_t step_khz; /* raster rule: channel spacing (step=), 0 = one frequency */
     uint16_t nchan;    /* raster rule: channels (f .. to=), 0 = one frequency */
-    uint16_t chan0;    /* raster rule: its first channel's index in the class's NbChan table */
+    uint16_t chan0;    /* raster rule: its first channel's index in the class's NbChan table (set when the class is finished) */
     char label[kSigLabelLen];
 };
+/* kSigMaxNb of these in SigClass (the lent RAM: SigMemory's static_assert
+ * holds the total). */
+static_assert(sizeof(NbRule) == 32 + kSigLabelLen, "NbRule: 32 bytes and the label");
 constexpr uint8_t kNbPeakMax = 40;
 constexpr uint16_t kNbStepMax = 10000;  /* kHz */
 constexpr uint16_t kNbMaxChan = 256;    /* raster channels a rule and a class (NbChan table; a channel index fits a byte) */

@@ -962,9 +962,6 @@ class CwText : public Widget {
     void getWidgetName(std::string& result) override { result = "CwText"; }
     void add(char c, uint8_t flag);
     void clear();
-    uint16_t sure() const { return sure_; }
-    uint16_t unsure() const { return unsure_; }
-    uint16_t unknown() const { return unknown_; }
 
    private:
     char ch_[kLines][kCols]{};
