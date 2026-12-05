@@ -435,6 +435,7 @@ void OrbitLoader::take(GpsView& v) {
         } else if (line_[0] == '2' && line_[1] == ' ' && n >= 69 && tle_state_ == 1) {
             tle_state_ = 0;
             take_tle(v);
+            tle_name_[0] = 0; /* a following set without a name line must not take this one */
         } else if (n > 0) { /* a name line ("0 " prefix in some files) */
             const char* s = (line_[0] == '0' && line_[1] == ' ') ? line_ + 2 : line_;
             size_t k = 0;
@@ -1667,9 +1668,13 @@ void FixView::show_blocker(size_t row) {
         text_.set(row, b, grey);
     } else {
         Fmt f{b, sizeof(b)};
-        f.s("Coarse fix: almanac ").u(static_cast<uint32_t>(main_.alm_age_days() + 0.5)).s(" d old");
-        text_.set(row, b, grey);
-        { /* the almanac gives fixes for kAlmMaxAgeDays: replace it about monthly */
+        if (main_.alm_toa_ <= 0) /* ephemerides only (an age of -1 d and a 1980 date otherwise) */
+            text_.set(row, "Coarse fix: no almanac", grey);
+        else {
+            f.s("Coarse fix: almanac ").u(static_cast<uint32_t>(main_.alm_age_days() + 0.5)).s(" d old");
+            text_.set(row, b, grey);
+        }
+        if (main_.alm_toa_ > 0) { /* the almanac gives fixes for kAlmMaxAgeDays: replace it about monthly */
             static const char* const kMon[12] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
             int32_t y, mo, d;
             civil_from_days(static_cast<int32_t>(std::floor(gps_to_unix(main_.alm_toa_ + kAlmMaxAgeDays * 86400.0) / 86400.0)), y, mo, d);
@@ -1822,9 +1827,7 @@ void FixView::show_auto() {
         const PvtSolution& p = main_.mem_->pvt_fix;
         Fmt f{b, sizeof(b)};
         const int32_t ppb = static_cast<int32_t>(std::lround(p.drift_mps / kC * 1e9));
-        f.s("TCXO ");
-        if (ppb >= 0) f.c('+');
-        f.fixed(ppb / 10, 2).s(" ppm speed ").fixed(static_cast<int32_t>(norm(p.vel) * 10), 1).s(" m/s");
+        f.s("TCXO ").c(ppb < 0 ? '-' : '+').fixed((ppb < 0 ? -ppb : ppb) / 10, 2).s(" ppm speed ").fixed(static_cast<int32_t>(norm(p.vel) * 10), 1).s(" m/s");
         text_.set(7, b, grey);
     }
     if (main_.cache_written_) {
@@ -2946,7 +2949,7 @@ msg_t GpsView::solver_fn(void* arg) {
     auto* v = static_cast<GpsView*>(arg);
     if (v->solve_kind_ == 1) { /* PVT from the tracking loops */
         GpsScratch& m = *v->mem_;
-        const double max_rms = v->solve_pvt_eph_ ? 25.0 : almanac_max_rms(v->alm_age_days() < 0 ? 30.0 : v->alm_age_days());
+        const double max_rms = v->solve_max_rms_; /* set by the UI thread before this thread started */
         PvtWork& w = m.autos.pvt;
         w.sys_mask = 1; /* GPS alone first: the fix Galileo must not make worse */
         w.isb = 0;
@@ -3112,6 +3115,9 @@ void GpsView::auto_poll_m4() {
     solve_pvt_eph_ = eph_only;
     solve_pvt_trx_ = auto_t_rx_guess(a, n);
     solve_prior_ = (fix_ok_ ? fix_.pos : (pos_valid_ ? rx_ : Vec3{0, 0, 0}));
+    /* here, not in the solver thread: alm_age_days() reads gps_off_s_, which this thread writes */
+    const double alm_age = alm_age_days();
+    solve_max_rms_ = eph_only ? 25.0 : almanac_max_rms(alm_age < 0 ? 30.0 : alm_age);
     solve_kind_ = 1;
     solve_job_ = JOB_AUTO;
     solve_sample_ = a.meas.sample;

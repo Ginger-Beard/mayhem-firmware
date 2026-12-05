@@ -90,7 +90,9 @@ bool GpsView::gal_channel(int i, gal_acq::TrkInfo& c) const {
     for (int k = 0; k < 3; k++) {
         const uint32_t s0 = gal_trk_sh_->seq;
         if (s0 & 1u) continue;
+        asm volatile("" ::: "memory"); /* the copy stays between the counter reads */
         std::memcpy(static_cast<void*>(&c), const_cast<const gal_acq::TrkInfo*>(&gal_trk_sh_->ch[i]), sizeof(c));
+        asm volatile("" ::: "memory");
         if (gal_trk_sh_->seq == s0) return true;
     }
     return false;
@@ -246,7 +248,9 @@ void GpsView::gal_meas_copy() {
     if (!gal_on_ || !gal_trk_sh_ || image_ != gps_image::ID_L1T || !mem_) return;
     const uint32_t s = gal_trk_sh_->meas_seq;
     if (!s) return;
+    asm volatile("" ::: "memory"); /* the copy stays between the counter reads */
     std::memcpy(static_cast<void*>(&gm->meas), const_cast<const gal_acq::MeasSet*>(&gal_trk_sh_->meas[(s - 1) & 1u]), sizeof(gm->meas));
+    asm volatile("" ::: "memory");
     const AutoState& a = mem_->autos;
     gm->meas_ok = gal_trk_sh_->meas_seq == s && gm->meas.seq == a.meas.seq && gm->meas.sample == a.meas.sample;
 }
@@ -433,6 +437,8 @@ void GpsView::gal_step() {
             const auto rr = f->read(gal_codes_, gal_acq::kFilePrnBytes);
             ok = rr && rr.value() == gal_acq::kFilePrnBytes;
             gal_file_ = ok ? 1 : 3;
+        } else {
+            gal_file_ = 3; /* the seek failed */
         }
     }
     f->~File();

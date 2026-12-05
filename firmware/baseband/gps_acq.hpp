@@ -459,6 +459,12 @@ class Acquirer {
         int64_t cfix = static_cast<int64_t>(cp * 4294967296.0); /* 32.32 chips */
         const int64_t cstep = static_cast<int64_t>(rate * 4294967296.0);
         const int64_t wrap = static_cast<int64_t>(1023) << 32;
+        /* refine asks up to 1.5 chips either side of [0, 1023), and a float code
+         * phase can round to 1023.0: wrap before the first chip is read */
+        if (cfix < 0)
+            cfix += wrap;
+        else if (cfix >= wrap)
+            cfix -= wrap;
         for (int blk = 0; blk < k_ms; blk++) {
             float si = 0, sq = 0;
             const uint32_t base = static_cast<uint32_t>(blk * kN);

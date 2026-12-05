@@ -382,8 +382,7 @@ void FollowView::update_doppler() {
     const uint64_t rx = static_cast<uint64_t>(static_cast<int64_t>(f.hz) + dop);
     Fmt g{b, sizeof(b)};
     g.u(static_cast<uint32_t>(rx / 1000000u)).c('.').u(static_cast<uint32_t>((rx % 1000000u) / 10u), 5, '0').s(" Dop ");
-    if (dop >= 0) g.c('+');
-    g.fixed(dop / 10, 2).s("k");
+    g.c(dop < 0 ? '-' : '+').fixed((dop < 0 ? -dop : dop) / 10, 2).s("k"); /* the sign also under 10 Hz */
     text_freq_.set(0, b, Color::white());
 }
 

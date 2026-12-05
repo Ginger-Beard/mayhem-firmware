@@ -75,7 +75,10 @@ bool parse_scaled(const char* s, const char* e, int dec, uint64_t& out) {
         digits = true;
     }
     if (!digits) return false;
-    for (int k = frac < 0 ? 0 : frac; k < dec; k++) v *= 10;
+    for (int k = frac < 0 ? 0 : frac; k < dec; k++) {
+        v *= 10;
+        if (v > 100000000000000ull) return false; /* the same bound after scaling: no uint64 wrap */
+    }
     out = v;
     return true;
 }
