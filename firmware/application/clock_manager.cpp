@@ -1019,9 +1019,11 @@ void ClockManager::set_sampling_frequency(const uint32_t frequency) {
 
     if (_datapath_pll_a) {
         // Restart CLK0 and CLK1 in step (see init_clock_generator), wait for the lock.
-        clock_generator.reset_pll_a();
+        // A failed reset write or no lock within the wait leaves the sample clock wrong: say so.
+        if (!clock_generator.reset_pll_a()) ok = false;
         uint32_t pll_timeout = 100000;
         while ((clock_generator.device_status() & 0x20) && pll_timeout) --pll_timeout;
+        if (pll_timeout == 0) ok = false;
         if (radio::debug::get_cached_direction() != rf::Direction::Transmit) {
             fpga_debug_register_write(1, 0x00);  // flush the decimators across the clock restart
             fpga_debug_register_write(1, 0x01);
