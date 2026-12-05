@@ -604,7 +604,11 @@ Events
            bytes: device identifiers, local only), frames.
   FOX_START / FOX / FOX_STOP   the Fox Hunt view, FOX once a second (named
            TRK_START / TRK / TRK_STOP, kind track, before 2026-12, when the
-           view was called Track):
+           view was called Track). A frequency target runs on its own
+           baseband image (the meter), loaded when the view opens (first
+           reading after ~0.1 s) and swapped back for detection when it
+           closes; the receiver counters in HB rows start again from 0
+           after each swap. BLE, Z-Wave and FSK targets need no swap:
            src M (meter at a frequency) or B (BLE or frame target); id
            frequency kHz, BLE address, rule<n> (BLE rule), the home ID (hex,
            Z-Wave network) or fsk<n> (FSK rule number); label the target;
