@@ -322,9 +322,9 @@ WHAT EACH SHIPPED CLASS RUNS
                      channels 1618-1626 MHz: satellite traffic or broadcast,
                      or a terminal), "Iridium TX near?" (30 dB or more over
                      the noise there, a terminal close by). A look is a
-                     ~0.2 ms snapshot every ~7 ms: a channel busy in every
+                     ~0.2 ms snapshot every ~8 ms: a channel busy in every
                      90 ms frame is seen in every 500 ms dwell, one busy in
-                     every fourth frame in about half of them, a single
+                     every fourth frame in about 40 % of them, a single
                      8 ms burst never listed. Sources, Doppler and what energy
                      cannot tell (uplink from downlink) are in its header
   SAT_SDARS          one custom sweep band, 2290-2390 MHz: SiriusXM satellite

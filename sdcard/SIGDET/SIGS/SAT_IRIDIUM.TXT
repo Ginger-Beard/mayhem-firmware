@@ -49,16 +49,16 @@
 # filter may not pass 1616-1627 MHz. Indoors expect nothing, or only the
 # strongest satellites by a window.
 #
-# --- How the sweep sees an 8 ms burst (measured on the device, build 21:
-# this band takes ~7.1 ms a look, 14 looks per 100 ms; 20 Msps, one tune,
-# 1024 point FFTs, 34.5 kHz points; each look is a snapshot of ~0.2 ms of
-# samples, so a look sees a burst only if it falls inside it). A 500 ms
-# dwell holds ~69 looks. Simulated on that look timing (host test): one
-# channel bursting every 90 ms frame (a call or data session) is seen in 2
-# or more looks in every dwell, duty ~10 %; every second frame 98 % of
-# dwells; every fourth frame ~50 % of dwells. A single burst on its own is
-# never listed (2 looks in a dwell, 2 dwells within 60 s). All of that only
-# when the burst is db= over the noise in its point. burst= / period= are
+# --- How the sweep sees an 8 ms burst (measured on the device, build 22:
+# this band takes ~8.3 ms a look, 12 looks per 100 ms, frame paced; 20 Msps,
+# one tune, 1024 point FFTs, 34.5 kHz points; each look is a snapshot of
+# ~0.2 ms of samples, so a look sees a burst only if it falls inside it). A
+# 500 ms dwell holds ~59 looks. Simulated on that look timing (host test):
+# one channel bursting every 90 ms frame (a call or data session) is seen
+# in 2 or more looks in every dwell, duty ~10 %; every second frame ~90 %
+# of dwells; every fourth frame ~40 % of dwells. A single burst on its own
+# is never listed (2 looks in a dwell, 2 dwells within 60 s). All of that
+# only when the burst is db= over the noise in its point. burst= / period= are
 # no use: a burst is shorter than the time between two looks.
 # Doppler: up to +-36 kHz on satellite signals [2], so a burst lands up to
 # about one channel off its own; every width below adds 2 x 36 kHz to the
