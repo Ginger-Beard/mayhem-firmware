@@ -89,7 +89,7 @@ constexpr bool band_due(uint8_t flags, uint32_t cycle) {
 }
 
 struct BandDef {
-    uint16_t lo_mhz, hi_mhz;
+    uint32_t lo_khz, hi_khz; /* custom bands: MHz with up to 3 decimals */
     uint16_t points;
     uint8_t dwell_cs; /* dwell, 10 ms units */
     uint8_t flags;
@@ -100,7 +100,7 @@ struct BandDef {
  * (set_custom_band); the built-in ones never change. */
 extern BandDef kBands[BAND_COUNT];
 /* A custom band (BAND_X0 / BAND_X1); points 0 = off. */
-void set_custom_band(uint8_t band, uint16_t lo_mhz, uint16_t hi_mhz, uint16_t points, uint8_t dwell_cs, const char* name);
+void set_custom_band(uint8_t band, uint32_t lo_khz, uint32_t hi_khz, uint16_t points, uint8_t dwell_cs, const char* name);
 
 /* Classifier tables (sigdet_rf.cpp): plain data the engine only looks up, so
  * that a profile file could fill the same structures later. Every entry

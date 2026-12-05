@@ -52,7 +52,7 @@
 namespace sigdet {
 namespace hfband {
 
-constexpr uint32_t kMaxHz = 30000000;  /* labels are for frequencies below this */
+constexpr uint32_t kMaxHz = 30000000;  /* HF: RFI Hunt asks below this only; Signature Detect uses lines at any frequency */
 constexpr size_t kLabelLen = 16;       /* characters of d= kept */
 constexpr size_t kLineMax = 160;       /* characters in a line, longer lines are skipped */
 constexpr uint32_t kMaxLines = 400;    /* lines read at most (the rest is ignored) */

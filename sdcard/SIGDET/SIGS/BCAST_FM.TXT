@@ -1,0 +1,37 @@
+# Signature Detect signature class: FM broadcast stations, energy only (NB
+# raster rules, low confidence '?'). Format: /SIGDET/README.TXT (NB step= /
+# to= / peak=). Each station heard is its own detection, "FM 98.7?", and
+# Listen opens the Audio app in WFM on it.
+#
+# Channel plan (United States): the FM broadcast band is 88-108 MHz, 100
+# channels of 200 kHz, centres 88.1 MHz (channel 201) to 107.9 MHz (channel
+# 300): 47 CFR 73.201 (read 2026-12-05). 87.9 MHz (channel 200) is not in
+# that table; to include it, set the first rule's f= to 87.9.
+# Other regions: Europe and most of the world use 87.5-108 MHz on a 100 kHz
+# raster (Japan 76-95 MHz): set f=, to= and step=100 (and bw=50, half the
+# step, so peak= compares with the midpoints), and widen the BAND lines to
+# match. Check your national plan; these are not checked against a source.
+#
+# How a station is told from noise and from its neighbours' skirts:
+#  - two 10.2 MHz bands, 320 points each (~32 kHz apart), one sweep tune each
+#    (finer than one 20 MHz band: ~63 kHz points blur a 200 kHz channel);
+#  - db=10: the channel's strongest point 10 dB over the floor;
+#  - peak=6: that point 6 dB over both midpoints to the next channels
+#    (f +- 100 kHz): a station is a hump centred on its channel; the skirt of
+#    a strong station (and HD Radio's digital sidebands, 129-198 kHz from its
+#    centre) reach into the next channel but are not a peak there;
+#  - duty=80-100: on in 80 % of the looks or more (broadcasters never stop);
+#  - dwells=2 (default): in two dwells within 60 s before it is listed.
+# A station is "energy on an FM channel": what the app cannot see is whether
+# it is licensed broadcast audio (a pirate or an FM transmitter in a car
+# reads the same). The receiver's own clock lines at 90 and 100 MHz sit
+# between channels (and raise the midpoints: no false peak).
+# The list holds 12 detections: channels join while fewer than 10 are
+# listed (the strongest first) and never push other detections out; the
+# detail view shows how many channels were on in the last dwell ("ch on").
+# Antenna: any VHF whip; strong local stations can overload the front end
+# (CLIP on the status line): lower LNA / VGA, AMP off.
+BAND,name=FM1,lo=87.9,hi=98.1,points=320,dwell=300
+BAND,name=FM2,lo=97.9,hi=108.1,points=320,dwell=300
+NB,label=FM,kind=radio,f=88.1,to=97.9,step=200,bw=100,db=10,peak=6,duty=80-100,band=FM1,listen=wfm,valid=doc
+NB,label=FM,kind=radio,f=98.1,to=107.9,step=200,bw=100,db=10,peak=6,duty=80-100,band=FM2,listen=wfm,valid=doc

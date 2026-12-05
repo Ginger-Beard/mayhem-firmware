@@ -79,6 +79,18 @@ Fmt& Fmt::d1(int32_t tenths) {
     return d(tenths / 10).c('.').c(static_cast<char>('0' + tenths % 10));
 }
 
+Fmt& Fmt::mhz(uint32_t khz) {
+    d(static_cast<int32_t>(khz / 1000));
+    uint32_t frac = khz % 1000;
+    if (!frac) return *this;
+    c('.');
+    for (uint32_t div = 100; frac; div /= 10) {
+        c(static_cast<char>('0' + frac / div));
+        frac %= div;
+    }
+    return *this;
+}
+
 Fmt& Fmt::d2to1(int32_t hundredths) {
     /* Round half away from zero to tenths. */
     return d1((hundredths + (hundredths < 0 ? -5 : 5)) / 10);

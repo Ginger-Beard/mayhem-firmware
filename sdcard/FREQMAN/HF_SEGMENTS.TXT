@@ -13,7 +13,9 @@
 # names (m=AM bw=DSB 9k / DSB 6k / USB+3k / LSB-3k / CW, m=NFM, m=WFM).
 # The FIRST line that holds a frequency wins: specific lines go first. A line
 # that does not parse is skipped. At most 400 lines are read. Lines above
-# 30 MHz are never used. Edit freely for your region; reopen the app after.
+# 30 MHz: Sig Detect uses them (label and Listen mode; RFI Hunt does not), so
+# a manual Fox Hunt target there opens Listen in the right mode. Edit freely
+# for your region; reopen the app after.
 #
 # Sources (read 2026-12-05):
 #  - Amateur: 47 CFR 97.301(b) (Amateur Extra band edges, Region 2),
@@ -38,7 +40,9 @@
 #    broadcasting in Region 2 (it is in the 75 m amateur band here).
 #  - WWV / WWVH (2.5, 5, 10, 15, 20, 25 MHz; WWVH not 20 / 25) use double
 #    sideband AM (nist.gov, radio station WWV / WWVH pages).
-#  - AM broadcast band 535-1705 kHz: 47 CFR 73.14. Citizens Band channels
+#  - AM broadcast band 535-1705 kHz: 47 CFR 73.14. FM broadcast band
+#    88-108 MHz, 200 kHz channels 88.1-107.9 MHz: 47 CFR 73.201 (in other
+#    regions 87.5-108 MHz is usual: edit the line). Citizens Band channels
 #    1-40, 26.965-27.405 MHz, AM / SSB / FM voice: 47 CFR 95.963, 95.971.
 # Not listed: CHU (Canada; 3330 / 7850 / 14670 kHz): its status could not be
 # confirmed from the source on 2026-12-05.
@@ -96,3 +100,6 @@ a=25670000,b=26100000,m=AM,bw=DSB 9k,d=11m broadcast
 
 # --- Citizens Band (47 CFR 95.963)
 a=26965000,b=27405000,m=AM,bw=DSB 9k,d=CB radio
+
+# --- Above 30 MHz (Sig Detect only)
+a=88000000,b=108000000,m=WFM,bw=200k,d=FM broadcast

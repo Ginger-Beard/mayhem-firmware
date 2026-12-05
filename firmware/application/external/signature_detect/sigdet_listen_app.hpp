@@ -52,11 +52,11 @@ namespace sigdet {
  * again when it is next opened). RAM: this object, ~44 bytes. */
 class BandPlan {
    public:
-    /* The segment that holds f_hz (below hfband::kMaxHz), else nullptr: no
-     * file, no line for it, f too high, or no heap for the work block just
-     * now (asked again next time). Reads the SD card: UI context only. */
+    /* The segment that holds f_hz, else nullptr: no file, no line for it, or
+     * no heap for the work block just now (asked again next time). Any
+     * frequency: a caller that wants HF labels only checks hfband::kMaxHz
+     * itself (RFI Hunt). Reads the SD card: UI context only. */
     const hfband::Segment* find(uint32_t f_hz) {
-        if (f_hz >= hfband::kMaxHz) return nullptr;
         if (known_ && f_hz >= lo_ && f_hz <= hi_) return found_ ? &seg_ : nullptr;
         struct Work {
             File file{};

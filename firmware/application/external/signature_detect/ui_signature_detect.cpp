@@ -1031,6 +1031,7 @@ void SignatureDetectView::pause_rf(bool on) {
          * rf_paused_ (sweeps_on() / scan_on() are off) */
         if (sweeping() || phase_band_ == kDid || phase_band_ == kHum) next_phase();
         scan_memory(false, Tracker::DROP_GONE); /* a map takes its RAM back */
+        nb_chan_memory(false);
         rf_memory(false);
     }
     refresh_status();
@@ -1463,21 +1464,21 @@ void SignatureDetectView::start_sweep(uint8_t band) {
     dwell_seq_++;
     rf_.begin(band);
     nb_dwell_ = sig_ready() && sig_mem_->cls.nnb;
-    if (nb_dwell_) nb_begin(sig_mem_->cls, sig_mem_->nb, band, rf_);
+    if (nb_dwell_) nb_begin(sig_mem_->cls, sig_mem_->nb, nb_chan_memory(true), band, rf_);
     if (stall_run_ >= tune::kStallReset) {
         stall_run_ = 0;
         sweep_->invalidate_rates();
     }
     spec_an::Sweep::Params p{};
-    p.start = d.lo_mhz * 1000000ULL;
-    p.span = (d.hi_mhz - d.lo_mhz) * 1000000ULL;
+    p.start = d.lo_khz * 1000ULL;
+    p.span = (d.hi_khz - d.lo_khz) * 1000ULL;
     p.points = d.points;
     p.avg = avg_ ? avg_ : ((d.flags & BF_PEAK) ? tune::kSweepAvgPeak : tune::kSweepAvgMean);
     p.settle_us = settle_us_;
     p.detector = (d.flags & BF_PEAK) ? spec_an::Detector::Peak : spec_an::Detector::Average;
     /* A band within one tune (868) repeats its capture every DMA buffer:
      * unpaced, its replies would flood the queue. */
-    p.frame_paced = pace_ || (d.hi_mhz - d.lo_mhz) < kOneTuneMhz;
+    p.frame_paced = pace_ || (d.hi_khz - d.lo_khz) < kOneTuneMhz * 1000u;
     /* The last rate switch failed (I2C): the sweep must set its rate again. */
     if (!portapack::clock_manager.sampling_frequency_ok()) sweep_->invalidate_rates();
     sweep_->start(p);
@@ -1552,6 +1553,7 @@ bool SignatureDetectView::scan_memory(bool on, uint8_t why) {
     if (scan_) return true;
     if (SigdetMapView::alive() || !work_ || !sig_ready() || !sig_mem_->cls.nscan) return false;
     if (!stats_.scratch || stats_.scratch_size < kScanAt + SignatureDetectStatsMessage::kScratchMap) return false;
+    nb_chan_memory(false); /* the same RAM (a class with SCAN lines sweeps no NB rules) */
     scan_ = new (stats_.scratch + kScanAt) ScanEngine{};
     scan_->set_work(reinterpret_cast<ScanEngine::Work*>(work_));
     scan_->set_notify(on_scan_event, this);
@@ -1569,6 +1571,22 @@ bool SignatureDetectView::scan_memory(bool on, uint8_t why) {
     scan_gain_[1] = static_cast<uint8_t>(receiver_model.vga());
     scan_gain_[2] = receiver_model.rf_amp() ? 1 : 0;
     return true;
+}
+
+/* The raster channels' table (see nb_chans_): made, zeroed, on the first NB
+ * dwell that needs it, while no map is open and no scan engine runs. */
+NbChan* SignatureDetectView::nb_chan_memory(bool on) {
+    static_assert(kNbMaxChan * sizeof(NbChan) <= SignatureDetectStatsMessage::kScratchMap, "NbChan table: the map's part");
+    if (!on) {
+        nb_chans_ = nullptr;
+        return nullptr;
+    }
+    if (nb_chans_) return nb_chans_;
+    if (SigdetMapView::alive() || scan_ || !sig_ready() || !sig_mem_->cls.nchan) return nullptr;
+    if (!stats_.scratch || stats_.scratch_size < SignatureDetectStatsMessage::kScratchRf + SignatureDetectStatsMessage::kScratchMap) return nullptr;
+    nb_chans_ = reinterpret_cast<NbChan*>(stats_.scratch + SignatureDetectStatsMessage::kScratchRf);
+    memset(nb_chans_, 0, sig_mem_->cls.nchan * sizeof(NbChan));
+    return nb_chans_;
 }
 
 /* One window of the scan: a sweep of `points` points over its span, `looks`
@@ -2023,7 +2041,7 @@ void SignatureDetectView::on_slice(const SpecAnSliceMessage& message) {
         usb_line(line);
     }
     if (!rf_.add_look(src)) rf_full_ = true;
-    if (nb_dwell_ && sig_mem_) nb_look(sig_mem_->cls, sig_mem_->nb, src, rf_);
+    if (nb_dwell_ && sig_mem_) nb_look(sig_mem_->cls, sig_mem_->nb, nb_chans_, src, rf_);
 }
 
 void SignatureDetectView::set_demo(bool on) {
@@ -2740,13 +2758,21 @@ void SignatureDetectView::select_class(size_t index) {
     if (log_) start_row("CLASS"); /* the class change, with the build, in the log */
 }
 
+/* The parser (~0.3 KB, only while the file is read) goes into the map's
+ * part of PSDT's lent RAM: no map is open (on_frame_sync waits), and the
+ * scan engine and the raster channels that also live there belong to the
+ * class being replaced. */
 void SignatureDetectView::load_class() {
+    static_assert(sizeof(SigParser) <= SignatureDetectStatsMessage::kScratchMap, "SigParser: the map's part");
     SigMemory& m = *sig_mem_;
+    if (scan_) scan_memory(false, Tracker::DROP_CLASS);
+    nb_chan_memory(false);
     sig_loaded_ = true;
     Fmt{m.cls.name, sizeof(m.cls.name)}.s(sig_name_.c_str());
     char path[48];
     Fmt{path, sizeof(path)}.s(sd_root()).s("/SIGS/").s(sig_name_.c_str()).s(".TXT");
-    m.parser.begin(m.cls, &pat_table_);
+    SigParser& parser = *new (stats_.scratch + SignatureDetectStatsMessage::kScratchRf) SigParser{};
+    parser.begin(m.cls, &pat_table_);
     File f;
     if (f.open(std::filesystem::path{path, path + strlen(path)}).is_valid()) {
         sig_load_failed_ = true;
@@ -2755,16 +2781,17 @@ void SignatureDetectView::load_class() {
         for (size_t total = 0; total < 32768;) {
             const auto r = f.read(buf, sizeof(buf));
             if (!r || r.value() == 0) break;
-            m.parser.feed(buf, r.value());
+            parser.feed(buf, r.value());
             total += r.value();
         }
-        m.parser.finish();
+        parser.finish();
     }
+    parser.~SigParser();
     pat_scan_.reset();
     pat_load_pending_ = false;
     for (size_t i = 0; i < m.cls.nbands; i++) {
         const SigBand& b = m.cls.bands[i];
-        set_custom_band(static_cast<uint8_t>(BAND_X0 + i), b.lo_mhz, b.hi_mhz, b.points, b.dwell_cs, b.name);
+        set_custom_band(static_cast<uint8_t>(BAND_X0 + i), b.lo_khz, b.hi_khz, b.points, b.dwell_cs, b.name);
     }
     /* m.ble / m.nrg stay across classes (select_class). */
     for (auto& x : m.fsk) x = FskSeen{};
@@ -2787,10 +2814,15 @@ void SignatureDetectView::sig_dwell_end(uint16_t ms) {
         SigClass& c = sig_mem_->cls;
         for (size_t i = 0; i < c.nnb; i++) {
             if (c.nb[i].band != band || !sig_mem_->nb[i].active) continue;
+            if (c.nb[i].nchan) {
+                nb_raster_end(i, ms);
+                continue;
+            }
             const NbResult r = nb_eval(c.nb[i], sig_mem_->nb[i], ms);
             if (!r.match) continue;
             sig_mem_->nb_last[i] = r;
-            const uint8_t mac[6] = {0, 0, 'N', 'B', static_cast<uint8_t>(i), 0};
+            uint8_t mac[6];
+            nb_key(static_cast<uint8_t>(i), -1, mac);
             /* Listed after hits in NbRule::dwells dwells (kNbPairSeconds
              * apart at most), then refreshed by each; the Z-Wave energy rule
              * only while Z-Wave frames are being decoded. */
@@ -2822,6 +2854,81 @@ void SignatureDetectView::sig_dwell_end(uint16_t ms) {
     }
 }
 
+namespace {
+
+/* A raster channel's label: the rule's, then the channel (kHz below 30 MHz,
+ * as MF / HF frequencies are quoted; MHz above), then '?' (energy only). */
+void nb_chan_label(char* out, size_t cap, const NbRule& r, uint16_t ch) {
+    const uint32_t khz = nb_chan_khz(r, ch);
+    Fmt f{out, cap};
+    f.s(r.label).c(' ');
+    if (khz < 30000)
+        f.d(static_cast<int32_t>(khz));
+    else
+        f.mhz(khz);
+    f.c('?');
+}
+
+}  // namespace
+
+/* A raster rule's dwell: each channel as a rule of its own (hits for
+ * dwells=, then listed). Listed channels are refreshed; a channel not yet
+ * listed joins, strongest first, only while fewer than kNbChanListMax
+ * entries are live: a band full of stations never pushes other detections
+ * out (nb_chans_on counts every channel with a hit). */
+void SignatureDetectView::nb_raster_end(size_t i, uint16_t ms) {
+    NbChan* const ch = nb_chans_;
+    if (!ch) return;
+    const SigClass& c = sig_mem_->cls;
+    const NbRule& r = c.nb[i];
+    const NbState& st = sig_mem_->nb[i];
+    const uint16_t now16 = static_cast<uint16_t>(now_s());
+    uint8_t ready[kNbMaxChan / 8]{}; /* a hit now, and listed or past dwells= */
+    uint16_t on = 0;
+    for (uint16_t k = 0; k < r.nchan; k++) {
+        NbChan& cc = ch[r.chan0 + k];
+        const NbResult res = nb_chan_eval(r, st, cc, ms);
+        if (!res.match) continue;
+        on++;
+        cc.last_duty = res.duty;
+        if (static_cast<uint16_t>(now16 - cc.hit_s) > kNbPairSeconds) cc.hits = 0;
+        if (cc.hits < 255) cc.hits++;
+        cc.hit_s = now16;
+        uint8_t mac[6];
+        nb_key(static_cast<uint8_t>(i), k, mac);
+        if (tracker_.find_addr(mac) || cc.hits >= r.dwells) ready[k >> 3] |= static_cast<uint8_t>(1u << (k & 7));
+    }
+    sig_mem_->nb_chans_on[i] = on;
+    auto ingest = [&](uint16_t k) {
+        const NbChan& cc = ch[r.chan0 + k];
+        sig_mem_->nb_last[i] = nb_chan_eval(r, st, cc, ms); /* for its SIG_NEW row */
+        uint8_t mac[6];
+        nb_key(static_cast<uint8_t>(i), k, mac);
+        char label[kSigLabelLen + 12];
+        nb_chan_label(label, sizeof(label), r, k);
+        if (tracker_.ingest_sig(mac, SRC_RF, cc.max_db, static_cast<uint8_t>(i), r.kind, sig_kind_tag(r.kind), label, now_s()))
+            list_.set_dirty();
+    };
+    /* the listed ones: a refresh */
+    for (uint16_t k = 0; k < r.nchan; k++) {
+        if (!(ready[k >> 3] & (1u << (k & 7)))) continue;
+        uint8_t mac[6];
+        nb_key(static_cast<uint8_t>(i), k, mac);
+        if (!tracker_.find_addr(mac)) continue;
+        ready[k >> 3] &= static_cast<uint8_t>(~(1u << (k & 7)));
+        ingest(k);
+    }
+    /* new ones, strongest first, while there is room */
+    while (tracker_.size() < kNbChanListMax) {
+        int pick = -1;
+        for (uint16_t k = 0; k < r.nchan; k++)
+            if ((ready[k >> 3] & (1u << (k & 7))) && (pick < 0 || ch[r.chan0 + k].max_db > ch[r.chan0 + pick].max_db)) pick = k;
+        if (pick < 0) break;
+        ready[pick >> 3] &= static_cast<uint8_t>(~(1u << (pick & 7)));
+        ingest(static_cast<uint16_t>(pick));
+    }
+}
+
 /* A signature rule hit (BLE advert or NB energy): beep (BLE rules with
  * beep=1), CSV row SIG_NEW / SIG_DROP, USB JSON sig_new / sig_drop. */
 void SignatureDetectView::report_sig(Tracker::Event ev, const Entity& e) {
@@ -2835,18 +2942,20 @@ void SignatureDetectView::report_sig(Tracker::Event ev, const Entity& e) {
     if (!logging && !opt_.json) return;
     const bool drop = ev == Tracker::EV_DROPPED;
     const uint8_t valid = br ? br->valid : (nr ? nr->valid : static_cast<uint8_t>(SV_DOC));
+    const int chan = nr && nr->nchan ? nb_key_chan(e.mac) : -1; /* a raster rule's channel */
     char id[20];
     Fmt fi{id, sizeof(id)};
     if (nb)
         fi.s("NB").d(e.why);
     else
         fi.hex(e.mac, 6, ':');
+    if (chan >= 0) fi.c('@').d(static_cast<int32_t>(nb_key_khz(*nr, e.mac)));
     char row[300];
     if (logging) { /* log_line() counts it as lost while the file is in error */
         Fmt f{row, sizeof(row)};
         row_begin(f, drop ? "SIG_DROP" : "SIG_NEW", nb ? "R" : "B");
         f.c(',').s(id).c(',').s(e.label, Fmt::Esc::Csv).c(',').s(sig_kind_name(e.pat)).c(',');
-        if (nr) f.d(nr->f_khz);
+        if (nr) f.d(static_cast<int32_t>(nb_key_khz(*nr, e.mac)));
         f.c(',');
         if (nr) f.d(nr->bw_khz);
         f.c(',');
@@ -2861,7 +2970,12 @@ void SignatureDetectView::report_sig(Tracker::Event ev, const Entity& e) {
         f.s(";frames=").d(e.frames).s(";seen_s=").d(e.last_s - e.first_s);
         if (drop) f.s(";max=").d(e.rssi_max).s(";why=").s(Tracker::drop_why_name(drop_stop_ ? Tracker::DROP_STOP : tracker_.drop_why()));
         if (drop && e.requeued) f.s(";requeued=1"); /* pairs with the NEW and the DROP why=evicted before it */
-        if (nr) {
+        if (nr && chan >= 0) {
+            /* a raster channel: its last duty, and how many channels of the rule were on */
+            const uint8_t duty = (drop && nb_chans_) ? nb_chans_[nr->chan0 + chan].last_duty : sig_mem_->nb_last[e.why].duty;
+            f.s(";conf=low;duty=").d(duty).s(";run_ms=").d(drop ? 0 : sig_mem_->nb_last[e.why].run_ms);
+            f.s(";chan=").d(chan).s(";chans_on=").d(sig_mem_->nb_chans_on[e.why]).s(";chans=").d(nr->nchan);
+        } else if (nr) {
             const NbResult& r = sig_mem_->nb_last[e.why];
             f.s(";conf=low;duty=").d(r.duty).s(";runs=").d(r.runs).s(";burst_ms=").d(r.burst_ms).s(";period_ms=").d(r.period_ms).s(";run_ms=").d(r.run_ms);
         }
@@ -2982,10 +3096,10 @@ void SignatureDetectView::survey_nrg_row(const char* event, const NrgSeen& s) {
     else
         f.c(',');
     f.s(",band=").s(kBands[s.band].name);
-    if (s.band >= BAND_X0) f.s(";lo_mhz=").d(kBands[s.band].lo_mhz).s(";hi_mhz=").d(kBands[s.band].hi_mhz).s(";class=").s(sig_name_.c_str(), Fmt::Esc::Kv);
+    if (s.band >= BAND_X0) f.s(";lo_mhz=").mhz(kBands[s.band].lo_khz).s(";hi_mhz=").mhz(kBands[s.band].hi_khz).s(";class=").s(sig_name_.c_str(), Fmt::Esc::Kv);
     f.s(";mean_db=").d(s.mean_max).s(";duty=").d(s.duty_max).s(";dwells=").d(s.dwells);
     f.s(";dwells_new=").d(s.dwells - s.dwells_emit).s(";seen_s=").d((s.last_ms - s.first_ms) / 1000);
-    f.s(";conf=").c("-LMH"[s.conf & 3]).s(";pt_khz=").d(kBands[s.band].points > 1 ? (kBands[s.band].hi_mhz - kBands[s.band].lo_mhz) * 1000u / (kBands[s.band].points - 1u) : 0);
+    f.s(";conf=").c("-LMH"[s.conf & 3]).s(";pt_khz=").d(kBands[s.band].points > 1 ? (kBands[s.band].hi_khz - kBands[s.band].lo_khz) / (kBands[s.band].points - 1u) : 0);
     put_pos_src(f);
     log_line(row);
 }
@@ -3571,9 +3685,17 @@ void DetailView::refresh() {
         if (c && nb && e->why < c->nnb) {
             const NbRule& r = c->nb[e->why];
             const NbResult& res = main_.sig_mem_->nb_last[e->why];
-            const uint32_t fr = r.f_khz % 1000;
-            line(3).s("f ").d(r.f_khz / 1000).c('.').s(fr < 100 ? (fr < 10 ? "00" : "0") : "").d(fr).s(" bw ").d(r.bw_khz).s("k ").s(kBands[r.band].name);
-            line(4).s("duty ").d(res.duty).s("% burst ").d(res.burst_ms).s(" per ").d(res.period_ms).s("ms");
+            const uint32_t khz = nb_key_khz(r, e->mac);
+            const uint32_t fr = khz % 1000;
+            line(3).s("f ").d(khz / 1000).c('.').s(fr < 100 ? (fr < 10 ? "00" : "0") : "").d(fr).s(" bw ").d(r.bw_khz).s("k ").s(kBands[r.band].name);
+            const int chan = r.nchan ? nb_key_chan(e->mac) : -1;
+            if (chan >= 0) {
+                /* a raster channel: its last duty; the rule's channels on in its last dwell */
+                const uint8_t duty = main_.nb_chans_ ? main_.nb_chans_[r.chan0 + chan].last_duty : res.duty;
+                line(4).s("duty ").d(duty).s("% ch on ").d(main_.sig_mem_->nb_chans_on[e->why]).c('/').d(r.nchan);
+            } else {
+                line(4).s("duty ").d(res.duty).s("% burst ").d(res.burst_ms).s(" per ").d(res.period_ms).s("ms");
+            }
             {
                 Fmt f5 = line(5);
                 f5.s("valid: ").s(sig_valid_name(r.valid));
@@ -3598,7 +3720,7 @@ void DetailView::refresh() {
         }
         line(8).s("frames ").d(e->frames).s(" first ").d(main_.now_s() - e->first_s).s("s ago");
         if (c && nb && e->why < c->nnb) {
-            if (const auto* seg = main_.band_segment(c->nb[e->why].f_khz)) {
+            if (const auto* seg = main_.band_segment(nb_key_khz(c->nb[e->why], e->mac))) {
                 line(9).s("Band plan: ").s(seg->label);
                 lines_[9].color = Color::cyan();
             }
@@ -3871,10 +3993,10 @@ bool SignatureDetectView::target_of(const Entity& e, TrackTarget& t) const {
             if (e.sources & SRC_RF) {
                 if (!sig_ready() || e.why >= sig_mem_->cls.nnb) return false;
                 const NbRule& r = sig_mem_->cls.nb[e.why];
-                t.f_khz = r.f_khz;
+                t.f_khz = nb_key_khz(r, e.mac); /* a raster rule: the channel */
                 t.bw = static_cast<uint8_t>(track_bw_for(r.bw_khz));
                 t.listen = r.listen;
-                t.listen_khz = r.f_khz;
+                t.listen_khz = t.f_khz;
                 return true;
             }
             t.kind = TrackTarget::BLE_ADDR;
@@ -4012,8 +4134,8 @@ void SignatureDetectView::track_end() {
 }
 
 /* The mode Listen opens: the rule's (listen=; an interference scan finding:
- * AM), while the target is still at the rule's frequency; else the HF band
- * plan segment's (below 30 MHz); else AM DSB 9k, which hears any signal's
+ * AM), while the target is still at the rule's frequency; else the band
+ * plan segment's (any frequency with a line); else AM DSB 9k, which hears any signal's
  * envelope (a pulsed source, e.g. a comb's 10 ticks a second). */
 sigdet::Listen SignatureDetectView::listen_for(const TrackTarget& t) {
     sigdet::Listen rule = sigdet::Listen::Auto;
@@ -4023,8 +4145,11 @@ sigdet::Listen SignatureDetectView::listen_for(const TrackTarget& t) {
     return sigdet::listen_pick(rule, seg ? seg->listen : sigdet::Listen::Auto);
 }
 
+/* Any frequency the band plan file has a line for: its HF segments, and
+ * lines above 30 MHz too (FM broadcast: WFM), so a manual target there opens
+ * Listen in the right mode. RFI Hunt asks below 30 MHz only. */
 const sigdet::hfband::Segment* SignatureDetectView::band_segment(uint32_t f_khz) {
-    if (f_khz >= sigdet::hfband::kMaxHz / 1000) return nullptr;
+    if (f_khz > 0xFFFFFFFFu / 1000u) return nullptr;
     return band_plan_.find(f_khz * 1000);
 }
 
