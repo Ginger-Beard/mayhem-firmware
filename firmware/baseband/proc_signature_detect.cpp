@@ -359,6 +359,8 @@ void SignatureDetectProcessor::send_stats(uint32_t elapsed) {
     stats_message.scratch_size = sizeof(m0_scratch);
     stats_message.drops_ble = drops_phase_[PHASE_BLE];
     stats_message.drops_sweep = drops_phase_[PHASE_SWEEP];
+    /* PHASE_IDLE also takes MODE_FSK / MODE_METER buffers (execute()): their drops count here as
+     * switch drops; uint16_t, wraps */
     stats_message.drops_switch = drops_switch_ + drops_phase_[PHASE_IDLE];
     stats_message.qf_rid = qf_rid_;
     stats_message.qf_stats = qf_stats_;
@@ -855,7 +857,7 @@ void SignatureDetectProcessor::on_hit(const sigdet::PatternHit& hit) {
     if (push(hit_message))
         pat_fwd_++;
     else
-        qf_rid_++;
+        qf_rid_++; /* shared: a lost pattern hit counts as a Remote ID queue failure (qf_rid) */
 }
 
 /* ---------------------------------------------------------------- Wi-Fi */
@@ -1078,6 +1080,10 @@ void SignatureDetectProcessor::on_message(const Message* const message) {
     switch (message->id) {
         case Message::ID::SignatureDetectConfig: {
             const auto& m = *reinterpret_cast<const SignatureDetectConfigMessage*>(message);
+            /* The baseband thread preempts this one: no pending request while the req_ fields
+             * are half written (a newer request replaces an unapplied one anyway). */
+            config_pending_ = false;
+            __asm__ volatile("" ::: "memory");
             sweep_engine.stop();
             baseband_thread.set_sampling_rate(m.sampling_rate ? m.sampling_rate : gfsk_fs);
             req_mode_ = m.mode;
@@ -1103,6 +1109,7 @@ void SignatureDetectProcessor::on_message(const Message* const message) {
                     req_fsk_.nrules = 0;
             }
 #endif
+            __asm__ volatile("" ::: "memory"); /* every req_ field written before the flag */
             config_pending_ = true;
             break;
         }
@@ -1111,8 +1118,11 @@ void SignatureDetectProcessor::on_message(const Message* const message) {
             sweep_engine.configure(*reinterpret_cast<const SpecAnConfigMessage*>(message), nullptr, baseband_thread);
             /* Leave GFSK mode, so the next SignatureDetectConfig counts as a
              * mode change: demodulator reset, settle buffer skipped. */
+            config_pending_ = false; /* as above */
+            __asm__ volatile("" ::: "memory");
             req_mode_ = SignatureDetectConfigMessage::MODE_SWEEP;
             req_flags_ &= ~SignatureDetectConfigMessage::FLAG_RESET_STATS;
+            __asm__ volatile("" ::: "memory");
             config_pending_ = true;
             break;
 

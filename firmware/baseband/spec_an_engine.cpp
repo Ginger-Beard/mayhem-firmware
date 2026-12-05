@@ -51,7 +51,8 @@ static inline void compiler_barrier() {
 static void copy_capture(void* dst, const void* src, size_t bytes) {
     auto* d = static_cast<uint8_t*>(dst);
     auto* s = static_cast<const uint8_t*>(src);
-    for (const uint8_t* const end = s + bytes; s != end; s += 16, d += 16) {
+    static_assert(((size_t{1} << kMinFftLog2) * sizeof(complex8_t)) % 16 == 0, "capture size: a multiple of 16 bytes");
+    for (const uint8_t* const end = s + bytes; s < end; s += 16, d += 16) { /* <: never past end */
         uint32_t w[4];
         __builtin_memcpy(w, s, sizeof(w));
         __builtin_memcpy(d, w, sizeof(w));

@@ -120,9 +120,10 @@ class PowerMeter {
             /* x (-j)^n: (i, q), (q, -i), (-i, -q), (-q, i) */
             si += i0 + q1 - i2 - q3;
             sq += q0 - i1 - q2 + i3;
-            /* |x| >= 120 in any byte, four at a time: the ones' complement
-             * magnitude (|x| or |x| - 1) + 8 reaches bit 7 from 120 on. */
-            const uint32_t h = near_full(w0) | (near_full(w1) << 1);
+            /* near full scale in any byte, four at a time (near_full); w1's
+             * flags moved to bits 6, 14, 22, 30, clear of w0's (<< 1 dropped
+             * bit 31, the Q of sample 3). */
+            const uint32_t h = near_full(w0) | (near_full(w1) >> 1);
             if (h) clip += popcount32(h);
             cnt += 4;
             if (cnt >= d) {
@@ -187,7 +188,8 @@ class PowerMeter {
     }
 
    private:
-    /* Bit 7 of each byte: |x| >= 120 (ones' complement |x| + 8 >= 128). */
+    /* Bit 7 of each byte: x >= 120 or x <= -121 (the ones' complement
+     * magnitude, x or -x - 1, plus 8 reaches 128). */
     static uint32_t near_full(uint32_t w) {
         const uint32_t neg = ((w & 0x80808080u) >> 7) * 0xFFu;
         return ((w ^ neg) + 0x08080808u) & 0x80808080u;

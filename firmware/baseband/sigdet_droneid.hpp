@@ -420,7 +420,10 @@ class Gate {
     uint32_t on_block_{0};
     uint32_t acc_{0}; /* <= 11059 / 32 blocks * 2^21: fits */
     uint32_t blk_{0}; /* stream block counter (wraps after ~2.6 h at 15.36 Msps; a dwell resets it) */
-    uint32_t n_{0};   /* stream samples before the current buffer */
+    /* stream samples before the current buffer. It and the positions from it (snap_start_, a
+     * burst's start / end) wrap after 2^32 samples, ~280 s at 15.36 Msps: not wrap-safe, so this
+     * relies on reset() at every dwell (4.5 s; proc_signature_detect enters DroneID with it). */
+    uint32_t n_{0};
     uint32_t snap_start_{0}, snap_len_{0};
     uint32_t candidates_{0}, busy_skips_{0};
     Candidate cand_{};
