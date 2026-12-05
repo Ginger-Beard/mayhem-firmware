@@ -70,7 +70,7 @@ NB   narrowband energy rule (up to 10 per class), from the energy sweep.
      Always LOW confidence (shown with '?'): "energy at this frequency with
      this timing", nothing about the protocol.
      label=   up to 19 characters (the list shows 15 plus the '?')
-     f=       centre, MHz, up to 3 decimals (required)
+     f=       centre, MHz, up to 3 decimals, 0.1 MHz and up (required)
      bw=      expected width, kHz (required)
      db=      dB over the noise floor needed (default 8), in 2 looks at least
      duty=    lo-hi, % of the dwell's looks with energy
@@ -99,6 +99,29 @@ NB   narrowband energy rule (up to 10 per class), from the energy sweep.
               and ACARS (am), NOAA weather and marine VHF (nfm), the 2 m /
               70 cm calling and APRS spots and the ISS (nfm), FRS/GMRS
               (nfm/12k5), WWV (am) and the FT8 spots (usb)
+     peak=    dB, 3..40 (default off): in each look the strongest point of
+              the width must also be this much over both points at f - bw
+              and f + bw (where the points are too coarse, the nearest
+              point outside the width; a band's end point is not
+              compared). A carrier or a station is a peak; a neighbour's
+              skirt, a digital block or a rise of the noise is not
+     step=, to=  a channel plan, the "raster rule": the rule holds at every
+              channel f, f + step, f + 2 step ... up to to= (MHz, on the
+              step), each channel tested on its own with the rule's keys
+              (db, duty, min, peak, dwells) and listed as its own detection,
+              the label followed by the channel ("FM 98.7?", "AM 1130?":
+              kHz below 30 MHz, MHz above). step in kHz, 1..10000; up to
+              256 channels in a rule and in a class; burst= and period= are
+              not allowed with it. Set bw to about half the step, so peak=
+              compares with the midpoints between channels. The whole plan
+              must lie in one band (else "no band holds f-to"). A channel
+              not yet listed joins only while fewer than 10 entries are
+              listed (the strongest first) and never pushes another
+              detection out; the detail view says how many channels of the
+              rule were on in its last dwell ("ch on 23/50"). Memory: 8
+              bytes a channel in the RAM a map uses: opening a map starts
+              the channels' counts again (listed ones stay and refresh at
+              their next hit)
      With a ZW line, an NB rule within 100 kHz (plus half its bw) of the ZW
      frequency is the Z-Wave energy fallback: it lists only while a Z-Wave
      network has been decoded in the last 10 min.
@@ -111,11 +134,14 @@ NB   narrowband energy rule (up to 10 per class), from the energy sweep.
      custom band as set). Narrower than a point, or closer than two points,
      cannot be told apart.
      Example: NB,label=Mesh 925.375,kind=mesh,f=925.375,bw=250,db=10,valid=real
+     Example: NB,label=FM,f=88.1,to=97.9,step=200,bw=100,db=10,peak=6,duty=80-100,listen=wfm
 
 BAND sweep band. Built-in: BAND,name=915 (2.4 5.8 5.3 1.2 915 868 5.1).
      Custom (at most 2 per class): BAND,name=LMR,lo=450,hi=470,points=320,dwell=300
-     name 1-3 characters, lo/hi MHz (span 1-100), points 64-320 (default 320),
-     dwell 50-500 ms (default 250). A span of 14 MHz or more sweeps at 20 Msps
+     name 1-3 characters, lo/hi MHz with up to 3 decimals (span 1-100; lo
+     0.5 MHz and up, 1 MHz and up for a span of 14 MHz or more: the medium
+     wave band is BAND,name=AM,lo=0.53,hi=1.71), points 64-320 (default
+     320), dwell 50-500 ms (default 250). A span of 14 MHz or more sweeps at 20 Msps
      like the built-in bands; a narrower one at the lowest of 2.5 / 5 / 10 Msps
      that holds it in one tune (1 MHz: 2.5 Msps, 2 MHz: 5 Msps) with a finer
      FFT: 320 points over 1 MHz are 3.1 kHz apart (~5 kHz resolution), so NB
@@ -302,6 +328,14 @@ WHAT EACH SHIPPED CLASS RUNS
                      channels, AIS 162.025, marine channel 16 and DSC
   TWO_WAY            two custom sweep bands: FRS / GMRS, MURS and itinerant
                      business channel groups by energy
+  BCAST_FM           two custom sweep bands, 87.9-98.1 and 97.9-108.1 MHz:
+                     FM broadcast stations by energy, two raster rules on the
+                     US channels 88.1-107.9 MHz (47 CFR 73.201), Listen in WFM
+  BCAST_AM           one custom sweep band, 0.53-1.71 MHz: AM broadcast
+                     stations by energy, one raster rule on the US channels
+                     540-1700 kHz (47 CFR 73.14), Listen in AM (wants a long
+                     wire or loop; the headers say how to change the plans
+                     for other regions)
   HAM_VHF_UHF        two custom sweep bands: 2 m and 70 cm spot frequencies
   HF_TIME            two custom sweep bands: WWV 5 / 15 MHz, CHU 14.670 MHz,
                      20 m FT8 (HF antenna)
@@ -422,8 +456,11 @@ detection list, the survey and the log file start again; the class and the
 settings are as before). Home from the Audio app goes home.
 The mode, in this order:
   1. the detection's rule: its listen= key (an interference scan finding: AM),
-     while the target is within 100 kHz of the rule's frequency;
-  2. below 30 MHz: the HF band plan segment's m= / bw= (see HF BAND PLAN);
+     while the target is within 100 kHz of the rule's frequency (a raster
+     rule: of the channel);
+  2. the band plan segment's m= / bw= (see HF BAND PLAN; HF segments, and
+     the FM broadcast band above 30 MHz: a manual target on an FM station
+     opens in WFM);
   3. AM, DSB 9k: hears any signal's envelope (pulses, buzz, AM voice).
 The Fox Hunt target line shows the mode (AM NFM WFM USB LSB CW) after the
 label. The Audio app opens with the dial on the target (CW: 700 Hz below, so
@@ -439,12 +476,15 @@ Glass and Recon hand-offs leave the first three. Gains, volume and squelch in
 the Audio app are its own; this app comes back with its own.
 Log row LISTEN: src M, id and freq_khz the target, label, kind audio, detail
 mode (the listen= form), dial_hz, from (rule | band_plan | default).
+Tested on the device (build 20) for AM, CW, NFM and WFM: the Audio app opens
+on the right dial, modulation, filter and step, and Back returns to the same
+Fox Hunt target with the meter running.
 
 HF BAND PLAN (/FREQMAN/HF_SEGMENTS.TXT)
 ---------------------------------------
-Below 30 MHz the app shows what the band segment is normally used for:
-"Band plan: 40m ham CW/data" on a detection's detail page (energy rules and
-interference scan findings) and on the Fox Hunt view's status line. It is a
+The app shows what the band segment is normally used for: "Band plan: 40m
+ham CW/data" on a detection's detail page (energy rules and interference
+scan findings) and on the Fox Hunt view's status line. It is a
 hint about the BAND, not an identification of the signal: anything can
 transmit anywhere, and band plans differ by region. The file is in the stock
 FREQMAN format (the Freqman and Recon apps read it too), one segment a line:
@@ -456,11 +496,13 @@ bw=8k5 / 11k / 12k5 / 16k, m=WFM bw=200k / 180k / 80k) and give Listen's mode
 there; other FREQMAN keys are ignored. The first line that holds a frequency
 wins (put specific lines first). A line that does not parse (no d=, no
 frequency, a above b, an unknown m= / bw=, over 160 characters) is skipped;
-at most 400 lines are read; lines above 30 MHz are never used. The shipped
-file holds the US amateur sub-bands (47 CFR 97.301 / 97.305 / 97.303, 160 m
-split from the ARRL band plan), the HF broadcasting bands and the standard
-frequency / time signal bands (ITU Radio Regulations Article 5), the AM
-broadcast band and CB; its header cites the sources. Without the file the
+at most 400 lines are read. Lines above 30 MHz count too in this app (RFI
+Hunt reads the file below 30 MHz only; the name stayed HF_SEGMENTS.TXT). The
+shipped file holds the US amateur sub-bands (47 CFR 97.301 / 97.305 /
+97.303, 160 m split from the ARRL band plan), the HF broadcasting bands and
+the standard frequency / time signal bands (ITU Radio Regulations Article
+5), the AM broadcast band, CB, and above 30 MHz the FM broadcast band (88-108
+MHz, WFM: 47 CFR 73.201); its header cites the sources. Without the file the
 app shows no labels and Listen falls back to AM. The file is not held in
 memory: it is read when a frequency below 30 MHz needs a label (a ~0.9 KB
 block of M0 heap for the read, freed at once; the last answer is kept, ~44
@@ -684,7 +726,8 @@ Events
   SIG_NEW / SIG_DROP   a signature class rule (a class change drops the old
            class's detections at once, so SIG_DROP names the class they came
            from): id (address or NB<n>), label,
-           kind, freq/bw (NB), level; detail class, rule (index in the file's
+           kind, freq/bw (NB; a raster rule: the channel's frequency, id
+           NB<n>@<kHz>), level; detail class, rule (index in the file's
            BLE or NB rules), valid, frames, seen_s, max and why (DROP:
            expired = not heard for 60 s, evicted = pushed out of the full
            list, it may still be there, class = class change, stop = the log
@@ -697,7 +740,9 @@ Events
            change forgets the evicted entries: the new class's first hit on
            an address or NB<n> is a SIG_NEW; NB: conf=low, duty, runs, burst_ms,
            period_ms, run_ms (the longest run of looks with energy, as min=
-           counts it; 255 = 255 ms or more);
+           counts it; 255 = 255 ms or more); a raster channel: conf=low,
+           duty, run_ms (0 in DROP rows), chan (index from f=), chans_on
+           (channels of the rule on in its last dwell), chans;
            BLE rules: pos=receiver (lat/lon are our own position, a presence
            log: not where the device is); pos_src, pos_age_s (see above)
   POS_LOAD / POS_SAVE   Setup Load / Save of /SETTINGS/position.ini: label
@@ -793,6 +838,13 @@ Events
   NRG_SUM  the same every 5 min while seen again (16 slots), at the end, and
            at a class change for the old class's custom bands (those entries
            go; the built-in bands' stay)
+  NB_CHANS a raster NB rule's channels, once a minute per rule (at a dwell
+           of its band): src R, id NB<n>, label the rule's, kind, freq_khz
+           its first channel, bw_khz, level = channels with a hit, unit
+           channels; detail class, rule, step_khz, chans, chans_on, map (a
+           character a channel from f= on: '+' a hit in that dwell, 'o' a
+           point over db= that failed duty / peak / min, '.' nothing): what
+           is on beyond the 10 listed
 
 Size: detections only, a few kB an hour without drones (HB rows ~0.6 kB a
 minute: ~40 kB/h). Survey: the first build measured 1.15 MB/h in testing (1304

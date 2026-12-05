@@ -789,8 +789,9 @@ const char* SigParser::parse_line(const char* line, size_t len) {
         if (builtin_band(nb, ne) != BAND_COUNT) return "custom: own name";
         if (ne - nb > 3) return "name: 1..3 chars";
         if (!b.lo_khz || b.hi_khz < b.lo_khz + 1000 || b.hi_khz - b.lo_khz > 100000) return "span 1..100 MHz";
-        /* The sweep tunes below lo (fs / 32: 625 kHz at 20 Msps, from a
-         * 14 MHz span; 312 kHz at most below that). */
+        /* A HackRF One sweep (spec_an Upper layout) tunes up to fs / 32
+         * below lo: 625 kHz at 20 Msps (a span of 14 MHz or more), at most
+         * 312 kHz below that. The HackRF Pro's tunes sit inside the span. */
         if (b.lo_khz < (b.hi_khz - b.lo_khz >= kSigFullRateSpanKhz ? 1000u : 500u)) return "lo: too low";
         if (c.nbands >= kSigMaxBands) return "over 2 custom bands";
         for (size_t i = 0; i < c.nbands; i++)

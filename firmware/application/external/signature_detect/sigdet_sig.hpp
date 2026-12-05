@@ -92,7 +92,8 @@
  *   BAND,name=LMR,lo=450,hi=470,points=320,dwell=300
  *     custom band (at most kSigMaxBands): MHz (up to 3 decimals), span
  *     1..100 MHz, lo from 0.5 MHz below a 14 MHz span (1 MHz from 14 MHz on:
- *     the 20 Msps sweep tunes 625 kHz below lo), 64..320 points, 50..500 ms
+ *     a HackRF One's 20 Msps sweep tunes 625 kHz below lo), 64..320 points,
+ *     50..500 ms
  *
  *   PAT,name=...,class=...,ch=...,sync=...   a pattern scan entry, the
  *     /SIGDET/PATTERNS.TXT format (sigdet_pattern.hpp), up to kPatFileEntries
