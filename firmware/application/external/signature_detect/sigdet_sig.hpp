@@ -73,10 +73,26 @@
  *              (default 2); once listed, every hit refreshes it. With a ZW
  *              line, an NB rule at the ZW frequency lists only while the
  *              frame receiver has had a valid frame (kNbZwTieSeconds)
+ *     peak=    dB, 3..40 (default 0 = off): in each look the strongest point
+ *              of the width must also be this much over both points at
+ *              f +- bw, or the nearest points outside the width where the
+ *              points are too coarse (a peak, not a wide hump or a
+ *              neighbour's skirt)
+ *     step=, to=  a channel plan (a "raster rule"): the rule holds at every
+ *              channel f, f + step, ... up to to= (MHz, on the step), each
+ *              channel tested on its own with the rule's keys and listed as
+ *              its own detection (label + the channel). step in kHz,
+ *              1..10000; 2..kNbMaxChan channels a rule and kNbMaxChan a class
+ *              (NbChan state each); not with burst= / period=. A channel not
+ *              yet listed joins only while the list has room (kNbChanListMax
+ *              live entries): a band full of stations never pushes other
+ *              detections out
  *
  *   BAND,name=915                built-in band: 2.4 5.8 5.3 1.2 915 868 5.1
  *   BAND,name=LMR,lo=450,hi=470,points=320,dwell=300
- *     custom band (at most kSigMaxBands): MHz, 64..320 points, 50..500 ms
+ *     custom band (at most kSigMaxBands): MHz (up to 3 decimals), span
+ *     1..100 MHz, lo from 0.5 MHz below a 14 MHz span (1 MHz from 14 MHz on:
+ *     the 20 Msps sweep tunes 625 kHz below lo), 64..320 points, 50..500 ms
  *
  *   PAT,name=...,class=...,ch=...,sync=...   a pattern scan entry, the
  *     /SIGDET/PATTERNS.TXT format (sigdet_pattern.hpp), up to kPatFileEntries
@@ -131,6 +147,7 @@ constexpr size_t kSigMaxLines = 300;
 constexpr size_t kSigNameLen = 16; /* class name (file stem) incl. the terminator */
 constexpr size_t kSigMaxFsk = 4;   /* FSK + ZW rules, and so dwells, a class */
 constexpr size_t kSigMaxScan = 2;  /* SCAN ranges (interference scan) */
+constexpr uint32_t kSigFullRateSpanKhz = 14000; /* a custom band this wide sweeps at 20 Msps (spec_an::Sweep) */
 
 enum SigKind : uint8_t {
     SK_OTHER,
@@ -191,7 +208,7 @@ struct BleRule {
 };
 
 struct NbRule {
-    uint32_t f_khz;
+    uint32_t f_khz; /* a raster rule: the first channel */
     uint16_t bw_khz;
     uint8_t band;
     uint8_t min_db;
@@ -204,8 +221,39 @@ struct NbRule {
     uint8_t valid;
     uint8_t dwells; /* dwells with a hit (within kNbPairSeconds) before it is listed, default kNbDwellsDefault */
     uint8_t min_ms; /* shortest run of looks with energy, ms (min=), 0 = off; in the padding byte (size unchanged) */
+    uint8_t peak_db;   /* peak=: dB over the points at f +- bw in each look, 0 = off */
+    uint8_t spare;
+    uint16_t step_khz; /* raster rule: channel spacing (step=), 0 = one frequency */
+    uint16_t nchan;    /* raster rule: channels (f .. to=), 0 = one frequency */
+    uint16_t chan0;    /* raster rule: its first channel's index in the class's NbChan table */
     char label[kSigLabelLen];
 };
+constexpr uint8_t kNbPeakMax = 40;
+constexpr uint16_t kNbStepMax = 10000;  /* kHz */
+constexpr uint16_t kNbMaxChan = 256;    /* raster channels a rule and a class (NbChan table; a channel index fits a byte) */
+constexpr size_t kNbChanListMax = 10;   /* a raster channel not yet listed joins only while fewer live entries are listed */
+inline uint32_t nb_chan_khz(const NbRule& r, uint16_t ch) {
+    return r.f_khz + static_cast<uint32_t>(ch) * r.step_khz;
+}
+/* List keys of NB detections: 00 00 'N' 'B' rule 00, a raster channel
+ * 00 ch 'N' 'B' rule 01. */
+inline void nb_key(uint8_t rule, int ch, uint8_t* mac) {
+    mac[0] = 0;
+    mac[1] = ch < 0 ? 0 : static_cast<uint8_t>(ch);
+    mac[2] = 'N';
+    mac[3] = 'B';
+    mac[4] = rule;
+    mac[5] = ch < 0 ? 0 : 1;
+}
+/* The channel of a key (-1: a one frequency rule). */
+inline int nb_key_chan(const uint8_t* mac) {
+    return mac[5] == 1 ? mac[1] : -1;
+}
+/* The frequency of an NB detection: the rule's, a raster channel's. */
+inline uint32_t nb_key_khz(const NbRule& r, const uint8_t* mac) {
+    const int ch = nb_key_chan(mac);
+    return (r.nchan && ch >= 0 && ch < r.nchan) ? nb_chan_khz(r, static_cast<uint16_t>(ch)) : r.f_khz;
+}
 static_assert(kSigMaxLines < (1u << 12), "NbRule::line is 12 bits");
 constexpr uint8_t kNbMinMsMax = 250;
 constexpr uint8_t kNbDwellsDefault = 2; /* one dwell's burst of Wi-Fi or BLE listed "Zigbee ch15?" 54 times on a drive */
@@ -218,7 +266,8 @@ constexpr uint32_t kNbZwTieKhz = 100;
 constexpr uint32_t kNbZwTieSeconds = 600;
 
 struct SigBand {
-    uint16_t lo_mhz, hi_mhz, points;
+    uint32_t lo_khz, hi_khz;
+    uint16_t points;
     uint8_t dwell_cs;
     char name[4];
 };
@@ -287,6 +336,7 @@ struct SigReport {
 struct SigClass {
     char name[kSigNameLen];
     uint8_t nble, nnb, nbands;
+    uint16_t nchan; /* raster channels of all NB rules (NbChan table entries) */
     uint8_t rx;
     uint16_t band_bits; /* bit b: RfBand b swept */
     BleRule ble[kSigMaxBle];
@@ -353,10 +403,13 @@ void adv_parse(const uint8_t* adv, size_t len, AdvInfo& out);
 /* Index of the first BLE rule of the class matching the advert, -1 if none. */
 int sig_ble_match(const SigClass& cls, uint8_t pdu_header, const AdvInfo& a);
 
-/* Per NB rule state of a sweep dwell: which looks had energy. */
+/* Per NB rule state of a sweep dwell: which looks had energy. A raster
+ * rule's channels each keep an NbChan (the class's table); its NbState holds
+ * the rule's look count. */
 struct NbState {
     static constexpr size_t kLooks = 256;
     uint16_t x0, x1; /* points of the rule's width, 0 = not in this dwell's band */
+    uint16_t xl, xr; /* the points at f - bw and f + bw (peak=) */
     uint16_t n, on;  /* looks of the dwell (bits and on: the first kLooks only), looks with energy */
     int16_t max_cdb; /* strongest point over floor seen */
     uint8_t bits[kLooks / 8];
@@ -373,12 +426,35 @@ struct NbResult {
     int16_t max_cdb;
 };
 
-/* Before the first look of a dwell of `band` (the engine has begun it). */
-void nb_begin(const SigClass& cls, NbState* st, uint8_t band, const RfEngine& rf);
+/* One channel of a raster rule (8 bytes): this dwell's looks (counts stop at
+ * 255) and, across dwells, its hits for NbRule::dwells. */
+struct NbChan {
+    uint8_t on;        /* looks with energy (of the first 255) */
+    uint8_t run;       /* the current run of looks with energy */
+    uint8_t longest;   /* the longest run */
+    int8_t max_db;     /* strongest point over the floor, dB */
+    uint8_t hits;      /* dwells with a hit, the last within kNbPairSeconds */
+    uint8_t last_duty; /* % of the last dwell with a hit */
+    uint16_t hit_s;    /* now_s() of the last hit, low 16 bits */
+};
+static_assert(sizeof(NbChan) == 8, "NbChan: 8 bytes");
+
+/* Before the first look of a dwell of `band` (the engine has begun it).
+ * chans: the class's NbChan table (cls.nchan entries; nullptr: raster rules
+ * are not measured). */
+void nb_begin(const SigClass& cls, NbState* st, NbChan* chans, uint8_t band, const RfEngine& rf);
 /* One complete look (centi-dBFS points), after RfEngine::add_look(). */
-void nb_look(const SigClass& cls, NbState* st, const int16_t* cdb, const RfEngine& rf);
-/* After the dwell: does rule i hold (looks over dwell_ms)? */
+void nb_look(const SigClass& cls, NbState* st, NbChan* chans, const int16_t* cdb, const RfEngine& rf);
+/* After the dwell: does rule i hold (looks over dwell_ms)? A raster rule:
+ * nb_chan_eval for each channel. */
 NbResult nb_eval(const NbRule& r, const NbState& st, uint16_t dwell_ms);
+NbResult nb_chan_eval(const NbRule& r, const NbState& st, const NbChan& c, uint16_t dwell_ms);
+/* The peak test as nb_look applies it: the level at x (the strongest point
+ * of the width x0..x1) at least peak_db over both side points xl and xr
+ * (levels, not over the floor). A side point inside the width (a width
+ * narrower than the points, or clamped at the band's end) is not compared;
+ * with neither left the test passes. peak_db 0: off. Exposed for tests. */
+bool nb_peak_ok(const int16_t* cdb, size_t x, size_t x0, size_t x1, size_t xl, size_t xr, uint8_t peak_db);
 
 } /* namespace ui::external_app::signature_detect */
 

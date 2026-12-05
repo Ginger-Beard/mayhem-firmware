@@ -193,11 +193,11 @@ struct FskSeen {
 };
 
 struct SigMemory {
-    SigClass cls{};
-    SigParser parser{}; /* only while a class loads */
+    SigClass cls{}; /* (its SigParser lives in the map's part while a class loads: load_class) */
     NbState nb[kSigMaxNb]{};
     NbResult nb_last[kSigMaxNb]{}; /* each NB rule's last hit */
     uint8_t nb_hits[kSigMaxNb]{};  /* dwells with a hit, the last within kNbPairSeconds (NbRule::dwells) */
+    uint16_t nb_chans_on[kSigMaxNb]{}; /* raster rules: channels with a hit in the rule's last dwell */
     uint32_t nb_hit_s[kSigMaxNb]{};
     BleSurvey ble{};
     NrgSurvey nrg{};
@@ -422,6 +422,13 @@ class SignatureDetectView : public View {
      * goes on after it with its tables), its per-window work in the RF
      * engine's arrays, which a scan class does not use. */
     ScanEngine* scan_{nullptr};
+    /* Raster NB rules' channels (NbChan, cls.nchan of them): in the map's
+     * part as well, free in a class with raster rules (the scan never runs
+     * there: a class with SCAN lines sweeps no NB rules). A map takes it
+     * back: the channels' counts start again after it (listed channels stay
+     * and refresh at their next hit). */
+    NbChan* nb_chans_{nullptr};
+    NbChan* nb_chan_memory(bool on);
     uint16_t scan_w_{0};                        /* window being swept / next */
     uint8_t scan_range_{0xFF};                  /* range of the window before (a range change switches the sample rate) */
     uint32_t scan_t0_{0};                       /* uptime s when the engine started */
@@ -650,6 +657,7 @@ class SignatureDetectView : public View {
     uint8_t mode() const;       /* opt_.mode bits as the class has them */
     uint16_t band_mask() const; /* RfBand bits swept */
     void sig_dwell_end(uint16_t ms);
+    void nb_raster_end(size_t i, uint16_t ms);
     void report_sig(Tracker::Event ev, const Entity& e);
     /* Fox hunt view. */
     void open_track(const TrackTarget& t);

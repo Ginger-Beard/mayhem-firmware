@@ -29,12 +29,12 @@ namespace ui::external_app::signature_detect {
 using namespace tune;
 
 BandDef kBands[BAND_COUNT] = {
-    {2398, 2486, 320, 30, BF_PEAK | (SIGDET_FULL ? BF_HOP : 0), "2.4"},
-    {5640, 5950, 320, 30, 0, "5.8"},
-    {5340, 5640, 320, 30, BF_ALT, "5.3"},
-    {1060, 1380, 320, 30, BF_SLICE, "1.2"},
-    {902, 928, 320, 25, BF_PEAK | BF_HOP, "915"},
-    {860, 872, 160, 15, BF_PEAK | BF_HOP, "868"},
+    {2398000, 2486000, 320, 30, BF_PEAK | (SIGDET_FULL ? BF_HOP : 0), "2.4"},
+    {5640000, 5950000, 320, 30, 0, "5.8"},
+    {5340000, 5640000, 320, 30, BF_ALT, "5.3"},
+    {1060000, 1380000, 320, 30, BF_SLICE, "1.2"},
+    {902000, 928000, 320, 25, BF_PEAK | BF_HOP, "915"},
+    {860000, 872000, 160, 15, BF_PEAK | BF_HOP, "868"},
     /* U-NII-1 (GRADE_DOC: no real signal swept yet). DJI aircraft from the
      * Mini 4 Pro / Air 3 on, the O4 air units and Autel EVO Lite transmit at
      * 5157-5245 MHz (FCC filings, fcc-research grids.md 1-2). The 5.8 band's
@@ -42,16 +42,16 @@ BandDef kBands[BAND_COUNT] = {
      * 150 ms holds ~20 looks. Odd cycles only, when 5.3 rests: ~+10 % cycle
      * time. A 60 / 80 MHz mode fills over half of these 100 MHz, and the
      * band's floor then rises under it (see NOTE of the sweep-fix build). */
-    {5150, 5250, 104, 15, BF_ALT | BF_ODD | BF_NOAV, "5.1"},
+    {5150000, 5250000, 104, 15, BF_ALT | BF_ODD | BF_NOAV, "5.1"},
     {0, 0, 0, 0, BF_NOCLS, "X0"},
     {0, 0, 0, 0, BF_NOCLS, "X1"},
 };
 
-void set_custom_band(uint8_t band, uint16_t lo_mhz, uint16_t hi_mhz, uint16_t points, uint8_t dwell_cs, const char* name) {
+void set_custom_band(uint8_t band, uint32_t lo_khz, uint32_t hi_khz, uint16_t points, uint8_t dwell_cs, const char* name) {
     if (band < BAND_X0 || band >= BAND_COUNT) return;
     BandDef& d = kBands[band];
-    d.lo_mhz = lo_mhz;
-    d.hi_mhz = hi_mhz;
+    d.lo_khz = lo_khz;
+    d.hi_khz = hi_khz;
     d.points = points;
     d.dwell_cs = dwell_cs;
     d.flags = BF_NOCLS | BF_PEAK;
@@ -239,8 +239,8 @@ bool RfEngine::begin(uint8_t band) {
     nsegs_ = 0;
     hits_ = RfHits{};
     if (!w_) return false;
-    lo_khz_ = d.lo_mhz * 1000u;
-    q8_ = ((d.hi_mhz - d.lo_mhz) * 1000u << 8) / (points_ - 1);
+    lo_khz_ = d.lo_khz;
+    q8_ = ((d.hi_khz - d.lo_khz) << 8) / (points_ - 1);
     thr_ = (d.flags & BF_PEAK) ? kOccPeakCdb : kOccAvgCdb;
     /* sum .. nhit (.. nwide) are adjacent */
     memset(w_->sum, 0, reinterpret_cast<uint8_t*>(w_->nhit + (SIGDET_FULL ? 2 : 1) * kMaxPoints) - reinterpret_cast<uint8_t*>(w_->sum));

@@ -76,8 +76,10 @@ bool parse_range(const char* b, const char* e, uint32_t max, uint32_t& lo, uint3
     return parse_uint(lb, le, max, lo) && parse_uint(hb, he, max, hi) && lo <= hi;
 }
 
-/* MHz with up to 3 decimals -> kHz, 1..7250 MHz. */
-bool parse_mhz(const char* b, const char* e, uint32_t& khz) {
+/* MHz with up to 3 decimals -> kHz, min_khz..7250 MHz (default 1 MHz; NB
+ * frequencies and band edges from 0.1 MHz: the HackRF Pro receives from
+ * 100 kHz). */
+bool parse_mhz(const char* b, const char* e, uint32_t& khz, uint32_t min_khz = 1000) {
     const char* dot = b;
     while (dot < e && *dot != '.') dot++;
     uint32_t whole = 0, frac = 0;
@@ -92,7 +94,7 @@ bool parse_mhz(const char* b, const char* e, uint32_t& khz) {
         }
     }
     khz = whole * 1000 + frac;
-    return khz >= 1000 && khz <= 7250000;
+    return khz >= min_khz && khz <= 7250000;
 }
 
 int hex_digit(char c) {
@@ -667,7 +669,7 @@ const char* SigParser::parse_line(const char* line, size_t len) {
         r.band = BAND_COUNT;
         r.dwells = kNbDwellsDefault;
         bool label = false, freq = false, bw = false;
-        uint32_t v = 0, lo = 0, hi = 0;
+        uint32_t v = 0, lo = 0, hi = 0, to_khz = 0;
         while (f.next()) {
             if (!f.has_eq) return "no '=' in a field";
             if (f.key("label")) {
@@ -678,8 +680,16 @@ const char* SigParser::parse_line(const char* line, size_t len) {
             } else if (f.key("valid")) {
                 if (!parse_valid(f.vb, f.ve, r.valid)) return "unknown valid";
             } else if (f.key("f")) {
-                if (!parse_mhz(f.vb, f.ve, r.f_khz)) return "bad f";
+                if (!parse_mhz(f.vb, f.ve, r.f_khz, 100)) return "bad f";
                 freq = true;
+            } else if (f.key("to")) {
+                if (!parse_mhz(f.vb, f.ve, to_khz, 100)) return "bad to";
+            } else if (f.key("step")) {
+                if (!parse_uint(f.vb, f.ve, kNbStepMax, v) || v == 0) return "step not 1..10000";
+                r.step_khz = static_cast<uint16_t>(v);
+            } else if (f.key("peak")) {
+                if (!parse_uint(f.vb, f.ve, kNbPeakMax, v) || v < 3) return "peak not 3..40";
+                r.peak_db = static_cast<uint8_t>(v);
             } else if (f.key("bw")) {
                 if (!parse_uint(f.vb, f.ve, 20000, v) || v == 0) return "bw not 1..20000";
                 r.bw_khz = static_cast<uint16_t>(v);
@@ -723,6 +733,19 @@ const char* SigParser::parse_line(const char* line, size_t len) {
         if (!label) return "no label";
         if (!freq) return "no f";
         if (!bw) return "no bw";
+        if (r.step_khz || to_khz) {
+            /* a raster rule: channels f, f + step, ... to */
+            if (!r.step_khz || !to_khz) return "step and to: both";
+            if (to_khz <= r.f_khz) return "to: above f";
+            if ((to_khz - r.f_khz) % r.step_khz) return "to: not on the step";
+            const uint32_t n = (to_khz - r.f_khz) / r.step_khz + 1;
+            if (n > kNbMaxChan) return "over 256 channels";
+            if (c.nchan + n > kNbMaxChan) return "class: >256 chans";
+            if (r.burst_hi || r.period_hi) return "step: no burst/per";
+            r.nchan = static_cast<uint16_t>(n);
+            r.chan0 = c.nchan;
+            c.nchan = static_cast<uint16_t>(c.nchan + n);
+        }
         r.line = static_cast<uint16_t>(c.report.lines) & 0xFFF;
         c.nb[c.nnb++] = r;
         return nullptr;
@@ -739,8 +762,8 @@ const char* SigParser::parse_line(const char* line, size_t len) {
                 nb = f.vb;
                 ne = f.ve;
             } else if (f.key("lo") || f.key("hi")) {
-                if (!parse_uint(f.vb, f.ve, 7250, v) || v < 1) return "lo/hi: MHz 1..7250";
-                (f.key("lo") ? b.lo_mhz : b.hi_mhz) = static_cast<uint16_t>(v);
+                if (!parse_mhz(f.vb, f.ve, v, 100)) return "lo/hi: MHz .1..7250";
+                (f.key("lo") ? b.lo_khz : b.hi_khz) = v;
                 custom = true;
             } else if (f.key("points")) {
                 if (!parse_uint(f.vb, f.ve, RfEngine::kMaxPoints, v) || v < 64) return "points not 64..320";
@@ -765,7 +788,10 @@ const char* SigParser::parse_line(const char* line, size_t len) {
         }
         if (builtin_band(nb, ne) != BAND_COUNT) return "custom: own name";
         if (ne - nb > 3) return "name: 1..3 chars";
-        if (!b.lo_mhz || b.hi_mhz <= b.lo_mhz || b.hi_mhz - b.lo_mhz > 100) return "span 1..100 MHz";
+        if (!b.lo_khz || b.hi_khz < b.lo_khz + 1000 || b.hi_khz - b.lo_khz > 100000) return "span 1..100 MHz";
+        /* The sweep tunes below lo (fs / 32: 625 kHz at 20 Msps, from a
+         * 14 MHz span; 312 kHz at most below that). */
+        if (b.lo_khz < (b.hi_khz - b.lo_khz >= kSigFullRateSpanKhz ? 1000u : 500u)) return "lo: too low";
         if (c.nbands >= kSigMaxBands) return "over 2 custom bands";
         for (size_t i = 0; i < c.nbands; i++)
             if (equals(nb, ne, c.bands[i].name)) return "name used twice";
@@ -980,9 +1006,10 @@ void SigParser::finish() {
     for (size_t i = 0; i < c.nnb; i++) {
         NbRule r = c.nb[i];
         auto holds = [&](uint8_t b) {
-            const uint32_t lo = b >= BAND_X0 ? c.bands[b - BAND_X0].lo_mhz : kBands[b].lo_mhz;
-            const uint32_t hi = b >= BAND_X0 ? c.bands[b - BAND_X0].hi_mhz : kBands[b].hi_mhz;
-            return r.f_khz >= lo * 1000 && r.f_khz <= hi * 1000;
+            const uint32_t lo = b >= BAND_X0 ? c.bands[b - BAND_X0].lo_khz : kBands[b].lo_khz;
+            const uint32_t hi = b >= BAND_X0 ? c.bands[b - BAND_X0].hi_khz : kBands[b].hi_khz;
+            const uint32_t last = r.nchan ? nb_chan_khz(r, static_cast<uint16_t>(r.nchan - 1)) : r.f_khz; /* every channel */
+            return r.f_khz >= lo && last <= hi;
         };
         if (r.band == BAND_COUNT) {
             for (uint8_t b = 0; b < BAND_X0 + c.nbands && r.band == BAND_COUNT; b++) {
@@ -993,7 +1020,7 @@ void SigParser::finish() {
                 if (holds(b)) r.band = b;
         }
         if (r.band == BAND_COUNT || !holds(r.band)) {
-            reject(r.line, "no band holds f");
+            reject(r.line, r.nchan ? "no band holds f-to" : "no band holds f");
             continue;
         }
         /* min= is measured within one dwell: it must be shorter. */
@@ -1085,39 +1112,136 @@ int sig_ble_match(const SigClass& cls, uint8_t pdu_header, const AdvInfo& a) {
 
 /* ---------------------------------------------------------------- NB rules */
 
-void nb_begin(const SigClass& cls, NbState* st, uint8_t band, const RfEngine& rf) {
+namespace {
+
+/* The points of a frequency's width and its side points (peak=). */
+struct NbPoints {
+    uint16_t x0, x1, xl, xr;
+};
+
+NbPoints nb_points(const RfEngine& rf, uint32_t f_khz, uint16_t bw_khz) {
+    const uint32_t half = bw_khz / 2u;
+    NbPoints p;
+    p.x0 = static_cast<uint16_t>(rf.point_of(f_khz > half ? f_khz - half : 0));
+    p.x1 = static_cast<uint16_t>(rf.point_of(f_khz + half));
+    p.xl = static_cast<uint16_t>(rf.point_of(f_khz > bw_khz ? f_khz - bw_khz : 0));
+    p.xr = static_cast<uint16_t>(rf.point_of(f_khz + bw_khz));
+    /* rounding to points can put a side point on the width's edge: then the
+     * nearest point outside it (a band's end point stays inside: not compared) */
+    if (p.xl >= p.x0 && p.x0 > 0) p.xl = static_cast<uint16_t>(p.x0 - 1);
+    if (p.xr <= p.x1 && p.x1 + 1u < rf.points()) p.xr = static_cast<uint16_t>(p.x1 + 1);
+    return p;
+}
+
+/* The strongest point of x0..x1 over the floor (centi-dB) and where. */
+int32_t nb_best(const int16_t* cdb, const RfEngine& rf, size_t x0, size_t x1, size_t& at) {
+    int32_t best = -32768;
+    at = x0;
+    for (size_t x = x0; x <= x1; x++) {
+        const int32_t rel = cdb[x] - rf.floor_at(x);
+        if (rel > best) {
+            best = rel;
+            at = x;
+        }
+    }
+    return best;
+}
+
+}  // namespace
+
+bool nb_peak_ok(const int16_t* cdb, size_t x, size_t x0, size_t x1, size_t xl, size_t xr, uint8_t peak_db) {
+    if (!peak_db) return true;
+    const int32_t need = static_cast<int32_t>(cdb[x]) - peak_db * 100;
+    if (xl < x0 && cdb[xl] > need) return false;
+    if (xr > x1 && cdb[xr] > need) return false;
+    return true;
+}
+
+void nb_begin(const SigClass& cls, NbState* st, NbChan* chans, uint8_t band, const RfEngine& rf) {
     for (size_t i = 0; i < cls.nnb; i++) {
         NbState& s = st[i];
         s = NbState{};
         const NbRule& r = cls.nb[i];
         if (r.band != band || !rf.points()) continue;
-        const uint32_t half = r.bw_khz / 2u;
-        s.x0 = static_cast<uint16_t>(rf.point_of(r.f_khz > half ? r.f_khz - half : 0));
-        s.x1 = static_cast<uint16_t>(rf.point_of(r.f_khz + half));
+        if (r.nchan) {
+            /* a raster rule: the channels keep their own counts */
+            if (!chans) continue;
+            for (size_t k = 0; k < r.nchan; k++) {
+                NbChan& c = chans[r.chan0 + k];
+                c.on = c.run = c.longest = 0;
+                c.max_db = -128;
+            }
+        } else {
+            const NbPoints p = nb_points(rf, r.f_khz, r.bw_khz);
+            s.x0 = p.x0;
+            s.x1 = p.x1;
+            s.xl = p.xl;
+            s.xr = p.xr;
+        }
         s.max_cdb = -32768;
         /* The floor must be known from an earlier dwell. */
         s.active = rf.floor_valid(band);
     }
 }
 
-void nb_look(const SigClass& cls, NbState* st, const int16_t* cdb, const RfEngine& rf) {
+void nb_look(const SigClass& cls, NbState* st, NbChan* chans, const int16_t* cdb, const RfEngine& rf) {
     for (size_t i = 0; i < cls.nnb; i++) {
         NbState& s = st[i];
         if (!s.active) continue;
-        int32_t best = -32768;
-        for (size_t x = s.x0; x <= s.x1; x++) {
-            const int32_t rel = cdb[x] - rf.floor_at(x);
-            if (rel > best) best = rel;
+        const NbRule& r = cls.nb[i];
+        if (r.nchan) {
+            /* Each channel as a rule of its own; counts stop at 255 looks. */
+            if (chans && s.n < 255) {
+                for (uint16_t k = 0; k < r.nchan; k++) {
+                    NbChan& c = chans[r.chan0 + k];
+                    const NbPoints p = nb_points(rf, nb_chan_khz(r, k), r.bw_khz);
+                    size_t at;
+                    const int32_t best = nb_best(cdb, rf, p.x0, p.x1, at);
+                    const int32_t db = best / 100;
+                    if (db > c.max_db) c.max_db = static_cast<int8_t>(db > 127 ? 127 : db);
+                    if (best >= r.min_db * 100 && nb_peak_ok(cdb, at, p.x0, p.x1, p.xl, p.xr, r.peak_db)) {
+                        c.on++;
+                        c.run++;
+                        if (c.run > c.longest) c.longest = c.run;
+                    } else {
+                        c.run = 0;
+                    }
+                }
+            }
+            if (s.n < 0xFFFF) s.n++;
+            continue;
         }
+        size_t at;
+        const int32_t best = nb_best(cdb, rf, s.x0, s.x1, at);
         if (best > s.max_cdb) s.max_cdb = static_cast<int16_t>(best > 32767 ? 32767 : best);
         /* Every look counts in n (the look time); the first kLooks are
          * kept as bits. */
-        if (s.n < NbState::kLooks && best >= cls.nb[i].min_db * 100) {
+        if (s.n < NbState::kLooks && best >= r.min_db * 100 && nb_peak_ok(cdb, at, s.x0, s.x1, s.xl, s.xr, r.peak_db)) {
             s.bits[s.n >> 3] |= static_cast<uint8_t>(1u << (s.n & 7));
             s.on++;
         }
         if (s.n < 0xFFFF) s.n++;
     }
+}
+
+/* A raster channel: duty and min= as nb_eval, from the channel's counts
+ * (the first 255 looks; burst= / period= are not allowed with step=). */
+NbResult nb_chan_eval(const NbRule& r, const NbState& s, const NbChan& c, uint16_t dwell_ms) {
+    NbResult res{};
+    res.max_cdb = static_cast<int16_t>(c.max_db * 100);
+    if (!s.active || !s.n) return res;
+    const uint32_t rec = s.n < 255 ? s.n : 255;
+    res.duty = static_cast<uint8_t>(c.on * 100u / rec);
+    const uint32_t look_us = dwell_ms * 1000u / s.n;
+    const bool all = c.longest == s.n; /* every look of the dwell */
+    const uint32_t run_us = all ? dwell_ms * 1000u : (c.longest ? (c.longest - 1u) * look_us : 0);
+    res.run_ms = static_cast<uint8_t>(run_us / 1000u > 255 ? 255 : run_us / 1000u);
+    res.runs = c.on ? 1 : 0;
+    if (res.max_cdb < r.min_db * 100 || c.on < 2) return res;
+    if (res.duty < r.duty_lo || res.duty > r.duty_hi) return res;
+    if (r.min_ms && !all && run_us < r.min_ms * 1000u) return res;
+    res.match = true;
+    return res;
 }
 
 NbResult nb_eval(const NbRule& r, const NbState& s, uint16_t dwell_ms) {
