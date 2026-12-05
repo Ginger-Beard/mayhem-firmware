@@ -4664,11 +4664,16 @@ void CwTune::paint(Painter& painter) {
     }
     /* the target: a tick under the centre bin */
     painter.fill_rectangle({x0 + 10 * bw + bw / 2 - 1, r.top() + bh, 2, 3}, Color::white());
-    /* the key strip */
+    /* the key strip, in runs of one state */
     const int sy = r.top() + bh + 5, sh = r.height() - bh - 5;
-    for (size_t i = 0; i < kStrip && static_cast<int>(i) < r.width(); i++) {
-        const bool on = (strip_[i / 8] >> (7 - (i % 8))) & 1;
-        painter.fill_rectangle({r.left() + static_cast<int>(i), sy, 1, sh}, on ? Color::yellow() : Theme::getInstance()->bg_dark->background);
+    const size_t n = kStrip < static_cast<size_t>(r.width()) ? kStrip : static_cast<size_t>(r.width());
+    size_t a = 0;
+    while (a < n) {
+        const bool on = (strip_[a / 8] >> (7 - (a % 8))) & 1;
+        size_t b = a + 1;
+        while (b < n && (((strip_[b / 8] >> (7 - (b % 8))) & 1) != 0) == on) b++;
+        painter.fill_rectangle({r.left() + static_cast<int>(a), sy, static_cast<int>(b - a), sh}, on ? Color::yellow() : Theme::getInstance()->bg_dark->background);
+        a = b;
     }
 }
 

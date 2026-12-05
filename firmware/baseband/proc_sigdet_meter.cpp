@@ -44,11 +44,11 @@ void SigdetMeterProcessor::execute(const buffer_c8_t& buffer) {
         } else {
             if (morse_on_) {
                 meter_.feed(reinterpret_cast<const int8_t*>(buffer.p), buffer.count, morse_);
-                while (morse_.frame_due()) {
-                    morse_.process_frame();
-                    sigdet::cw::Report mr;
-                    if (morse_.take(mr)) send_morse(mr);
-                }
+                morse_.cic();
+                /* one piece of a frame a buffer (a whole frame in one
+                 * buffer ran over its 512 us: DMA buffers were lost) */
+                sigdet::cw::Report mr;
+                if (morse_.step() && morse_.take(mr)) send_morse(mr);
             } else {
                 meter_.feed(reinterpret_cast<const int8_t*>(buffer.p), buffer.count);
             }
