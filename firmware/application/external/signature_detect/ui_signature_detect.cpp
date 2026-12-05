@@ -3976,7 +3976,9 @@ void SignatureDetectView::restart_counters() {
 void SignatureDetectView::track_radio(const TrackTarget& t, uint8_t ble_channel) {
     if (t.kind == TrackTarget::FREQ) {
         receiver_model.set_target_frequency(static_cast<rf::Frequency>(t.f_khz) * 1000);
-        baseband::set_signature_detect(sampling_rate, SignatureDetectConfigMessage::MODE_METER, kTrackBwLog2[t.bw < kTrackBws ? t.bw : 0], 0);
+        /* below 30 MHz also the Morse test (PSDM, sigdet_morse.hpp) */
+        const uint8_t flags = t.f_khz < sigdet::cw::kMaxKhz ? SignatureDetectConfigMessage::FLAG_MORSE : 0;
+        baseband::set_signature_detect(sampling_rate, SignatureDetectConfigMessage::MODE_METER, kTrackBwLog2[t.bw < kTrackBws ? t.bw : 0], flags);
         return;
     }
     if (t.kind == TrackTarget::ZW_NET || t.kind == TrackTarget::FSK_RULE) {
@@ -4062,6 +4064,10 @@ void SignatureDetectView::resume_fox(const TrackTarget& t) {
 
 void SignatureDetectView::on_meter(const SignatureDetectMeterMessage& message) {
     if (track_) track_->on_meter(message);
+}
+
+void SignatureDetectView::on_morse(const SignatureDetectMorseMessage& message) {
+    if (track_) track_->on_morse(message);
 }
 
 namespace {
@@ -4172,12 +4178,14 @@ void TrackHistory::paint(Painter& painter) {
 TrackView::TrackView(NavigationView& nav, SignatureDetectView& main, const TrackTarget& target)
     : nav_{nav}, main_{main}, target_{target} {
     add_children({&labels_, &field_lna_, &field_vga_, &field_amp_, &check_beep_, &text_target_, &field_freq_, &field_bw_, &field_ble_,
-                  &field_sq_, &field_vol_, &text_status_, &level_, &history_, &button_reset_, &button_listen_, &button_cap_, &button_back_});
+                  &field_sq_, &field_vol_, &text_status_, &text_cw_, &button_decode_, &level_, &history_, &button_reset_, &button_listen_,
+                  &button_cap_, &button_back_});
     const bool freq = target_.kind == TrackTarget::FREQ;
     field_freq_.hidden(!freq);
     field_bw_.hidden(!freq);
     field_ble_.hidden(freq || target_.kind == TrackTarget::ZW_NET || target_.kind == TrackTarget::FSK_RULE);
     button_listen_.hidden(!freq);
+    text_cw_.hidden(!freq);
     field_lna_.set_value(receiver_model.lna());
     field_vga_.set_value(receiver_model.vga());
     field_amp_.set_value(receiver_model.rf_amp());
@@ -4190,6 +4198,7 @@ TrackView::TrackView(NavigationView& nav, SignatureDetectView& main, const Track
         stats_.clear(main_.uptime_ms());
         retune();
         show_target();
+        show_cw();
     };
     field_freq_.on_edit = [this]() {
         auto* kv = nav_.push<FrequencyKeypadView>(static_cast<rf::Frequency>(target_.f_khz) * 1000);
@@ -4244,6 +4253,16 @@ TrackView::TrackView(NavigationView& nav, SignatureDetectView& main, const Track
     button_back_.on_select = [this](Button&) {
         nav_.pop();
     };
+    /* The Morse view over this one (the meter and the Morse test run on). */
+    button_decode_.on_select = [this](Button&) {
+        if (morse_ || !cw_on()) return;
+        if (!heap_fits(sizeof(MorseView), 1024)) {
+            main_.map_nomem_ = true; /* the main status line's "NO MEM" */
+            main_.map_nomem_s_ = main_.now_s();
+            return;
+        }
+        morse_ = nav_.push<MorseView>(*this);
+    };
     button_cap_.on_select = [this](Button&) {
         auto& main = main_;
         auto& n = nav_;
@@ -4259,6 +4278,7 @@ TrackView::TrackView(NavigationView& nav, SignatureDetectView& main, const Track
     retune();
     show_target();
     update_status();
+    show_cw();
     log_row("FOX_START");
 }
 
@@ -4278,6 +4298,8 @@ void TrackView::focus() {
 void TrackView::retune() {
     static constexpr uint8_t kChannels[3] = {37, 39, 38};
     pulse_.reset(); /* a new frequency or bandwidth: no pulse history */
+    cw_verdict_ = sigdet::cw::V_OFF; /* the Morse test starts again too */
+    cw_rx_ = 0;
     main_.track_radio(target_, kChannels[ble_idx_ % 3]);
 }
 
@@ -4324,6 +4346,50 @@ void TrackView::on_meter(const SignatureDetectMeterMessage& m) {
     level_.mean_cdb = m.mean_cdb;
     level_.clip = clip;
     level_.set_dirty();
+}
+
+bool TrackView::cw_on() const {
+    return target_.kind == TrackTarget::FREQ && target_.f_khz < sigdet::cw::kMaxKhz && main_.fox_image_;
+}
+
+void TrackView::on_morse(const SignatureDetectMorseMessage& m) {
+    if (!cw_on()) return;
+    const bool changed = m.verdict != cw_verdict_ || m.wpm10 / 10 != cw_wpm10_ / 10;
+    cw_verdict_ = m.verdict;
+    cw_why_ = m.why;
+    cw_wpm10_ = m.wpm10;
+    cw_snr_cdb_ = m.snr_cdb;
+    cw_off_hz_ = m.off_hz;
+    cw_rx_++;
+    cw_ms_ = main_.uptime_ms();
+    if (changed || cw_rx_ == 1) show_cw();
+    if (morse_) morse_->on_morse(m);
+}
+
+/* "CW test: ..." below 30 MHz (the verdict, the speed for Morse), and the
+ * Decode button; above 30 MHz the line says so and the button goes. */
+void TrackView::show_cw() {
+    namespace cw = sigdet::cw;
+    Line& l = cw_line_[0];
+    Fmt f{l.text, sizeof(l.text)};
+    const bool on = cw_on();
+    if (target_.kind != TrackTarget::FREQ || !main_.fox_image_) {
+        l.text[0] = 0;
+    } else if (!on) {
+        f.s("CW test: below 30 MHz");
+        l.color = Theme::getInstance()->fg_medium->foreground;
+    } else {
+        const bool stale = !cw_rx_ || main_.uptime_ms() - cw_ms_ > 2000;
+        const uint8_t v = stale ? static_cast<uint8_t>(cw::V_OFF) : cw_verdict_;
+        f.s("CW test: ").s(cw::verdict_text(v));
+        if (v == cw::V_MORSE && cw_wpm10_) f.s(" ~").d((cw_wpm10_ + 5) / 10).s(" wpm");
+        l.color = v == cw::V_MORSE ? Color::green() : (v == cw::V_VOICE || v == cw::V_STEADY ? Color::cyan() : Color::white());
+    }
+    text_cw_.set_dirty();
+    if (button_decode_.hidden() == on) {
+        button_decode_.hidden(!on);
+        set_dirty();
+    }
 }
 
 void TrackView::on_ble(int16_t rssi_cdb) {
@@ -4415,6 +4481,7 @@ void TrackView::update_status() {
 
 void TrackView::second() {
     update_status();
+    if (cw_on() && cw_rx_ && main_.uptime_ms() - cw_ms_ > 2000) show_cw(); /* no reports: "waiting" */
     if (main_.log_on()) log_row("FOX");
 }
 
@@ -4469,12 +4536,257 @@ void TrackView::log_row(const char* event) {
         f.s(";pulse_ms=").d1(static_cast<int32_t>(pulse_.period_us() / 100)).s(";width_ms=").d1(static_cast<int32_t>(pulse_.width_us() / 100));
         f.s(";pulse_st=").s(sigdet::PulseGate::state_name(pulse_.state()));
         f.s(";reports=").d(meter_rx_);
+        if (cw_on()) {
+            /* the Morse test: verdict, the first failed criterion, speed, mark
+             * level over the noise, tracked bin - target */
+            f.s(";cw=").s(sigdet::cw::verdict_key(cw_rx_ ? cw_verdict_ : static_cast<uint8_t>(sigdet::cw::V_OFF))).s(";cw_why=").s(sigdet::cw::why_key(cw_why_));
+            f.s(";cw_wpm=").d1(cw_wpm10_).s(";cw_snr=").d(cw_snr_cdb_ / 100).s(";cw_off_hz=").d(cw_off_hz_);
+        }
     } else {
         const uint32_t r = rate_.rate100(main_.uptime_ms());
         f.s(";pkt_s=").d(static_cast<int32_t>(r / 100)).c('.').d2(static_cast<int32_t>(r % 100));
     }
     main_.put_pos_src(f);
     main_.log_line(row);
+}
+
+/* ------------------------------------------------------------ Morse view */
+
+void CwText::clear() {
+    std::memset(ch_, 0, sizeof(ch_));
+    std::memset(fl_, 0, sizeof(fl_));
+    top_ = 0;
+    n_ = 1;
+    col_ = 0;
+    sure_ = unsure_ = unknown_ = 0;
+    set_dirty();
+}
+
+/* One character: wrapped per character; a space never starts a line. */
+void CwText::add(char c, uint8_t flag) {
+    if (c == ' ' && col_ == 0) return;
+    if (col_ >= kCols) {
+        if (c == ' ') return; /* the line break is the space */
+        if (n_ < kLines) {
+            n_++;
+        } else {
+            top_ = static_cast<uint8_t>((top_ + 1) % kLines);
+        }
+        const uint8_t r = row(n_ - 1);
+        std::memset(ch_[r], 0, kCols);
+        std::memset(fl_[r], 0, kCols);
+        col_ = 0;
+    }
+    const uint8_t r = row(n_ - 1);
+    ch_[r][col_] = c;
+    fl_[r][col_] = flag;
+    col_++;
+    if (c != ' ') {
+        if (flag == sigdet::cw::C_SURE)
+            sure_++;
+        else if (flag == sigdet::cw::C_UNKNOWN)
+            unknown_++;
+        else
+            unsure_++;
+    }
+    set_dirty();
+}
+
+void CwText::paint(Painter& painter) {
+    const auto r = screen_rect();
+    const auto& st = style();
+    painter.fill_rectangle(r, st.background);
+    for (size_t i = 0; i < n_; i++) {
+        const uint8_t k = row(i);
+        const int y = r.top() + static_cast<int>(i) * 16;
+        /* runs of one colour */
+        size_t a = 0;
+        while (a < kCols && ch_[k][a]) {
+            const uint8_t f = fl_[k][a];
+            size_t b = a + 1;
+            while (b < kCols && ch_[k][b] && fl_[k][b] == f) b++;
+            const Color c = f == sigdet::cw::C_SURE ? Color::white() : (f == sigdet::cw::C_UNKNOWN ? Color::red() : Color::dark_yellow());
+            painter.draw_string({r.left() + static_cast<int>(a) * 8, y}, st.font, c, st.background, std::string_view{&ch_[k][a], b - a});
+            a = b;
+        }
+    }
+}
+
+void CwText::getAccessibilityText(std::string& result) {
+    char b[48];
+    Fmt f{b, sizeof(b)};
+    f.s("sure ").d(sure_).s(" unsure ").d(unsure_).s(" unknown ").d(unknown_).c('|');
+    result.assign(b, f.len());
+    for (size_t i = 0; i < n_; i++) {
+        const uint8_t k = row(i);
+        if (i) result.push_back('\n');
+        for (size_t j = 0; j < kCols && ch_[k][j]; j++) {
+            const bool unsure = fl_[k][j] == sigdet::cw::C_UNSURE && ch_[k][j] != ' ';
+            if (unsure) result.push_back('[');
+            result.push_back(ch_[k][j]);
+            if (unsure) result.push_back(']');
+        }
+    }
+}
+
+/* n new key columns (bit n-1 the oldest) in at the end. */
+void CwTune::shift_in(uint16_t bits, size_t n) {
+    for (size_t k = 0; k < n; k++) {
+        /* shift the strip left by one column */
+        for (size_t i = 0; i + 1 < sizeof(strip_); i++) strip_[i] = static_cast<uint8_t>((strip_[i] << 1) | (strip_[i + 1] >> 7));
+        strip_[sizeof(strip_) - 1] = static_cast<uint8_t>((strip_[sizeof(strip_) - 1] << 1) | ((bits >> (n - 1 - k)) & 1));
+    }
+}
+
+void CwTune::update(const SignatureDetectMorseMessage& m) {
+    std::memcpy(spec_, m.spec, sizeof(spec_));
+    off_hz_ = m.off_hz;
+    snr_cdb_ = m.snr_cdb;
+    key_ = (m.flags & sigdet::cw::FLAG_KEY) != 0;
+    shift_in(m.key_bits, 16);
+    set_dirty();
+}
+
+void CwTune::paint(Painter& painter) {
+    const auto r = screen_rect();
+    const auto& st = style();
+    painter.fill_rectangle(r, st.background);
+    constexpr size_t kBins = SignatureDetectMorseMessage::kSpec;
+    /* bars: 10 px wide, 1 px per 2 dB up to 28 px */
+    const int bw = 10, bh = 28;
+    const int x0 = r.left() + (r.width() - static_cast<int>(kBins) * bw) / 2;
+    const int tracked = off_hz_ >= 0 ? (off_hz_ + 61) / 122 : -((-off_hz_ + 61) / 122);
+    for (size_t i = 0; i < kBins; i++) {
+        int h = spec_[i] / 2;
+        h = h < 1 ? 1 : (h > bh ? bh : h);
+        const bool mine = static_cast<int>(i) - 10 == tracked;
+        painter.fill_rectangle({x0 + static_cast<int>(i) * bw + 1, r.top() + bh - h, bw - 2, h}, mine ? Color::green() : Color::grey());
+    }
+    /* the target: a tick under the centre bin */
+    painter.fill_rectangle({x0 + 10 * bw + bw / 2 - 1, r.top() + bh, 2, 3}, Color::white());
+    /* the key strip */
+    const int sy = r.top() + bh + 5, sh = r.height() - bh - 5;
+    for (size_t i = 0; i < kStrip && static_cast<int>(i) < r.width(); i++) {
+        const bool on = (strip_[i / 8] >> (7 - (i % 8))) & 1;
+        painter.fill_rectangle({r.left() + static_cast<int>(i), sy, 1, sh}, on ? Color::yellow() : Theme::getInstance()->bg_dark->background);
+    }
+}
+
+void CwTune::getAccessibilityText(std::string& result) {
+    char b[120];
+    Fmt f{b, sizeof(b)};
+    f.s("off ").d(off_hz_).s(" snr ").d(snr_cdb_ / 100).s(" key ").d(key_ ? 1 : 0).s(" bins ");
+    for (size_t i = 0; i < SignatureDetectMorseMessage::kSpec; i++) {
+        if (i) f.c(',');
+        f.d(spec_[i]);
+    }
+    result.assign(b, f.len());
+}
+
+MorseView::MorseView(NavigationView& nav, TrackView& fox)
+    : nav_{nav}, fox_{fox} {
+    add_children({&text_status_, &tune_, &text_, &button_clear_, &button_back_});
+    button_clear_.on_select = [this](Button&) {
+        log_flush();
+        text_.clear();
+    };
+    button_back_.on_select = [this](Button&) {
+        nav_.pop();
+    };
+    log_ms_ = fox_.main_.uptime_ms();
+    show(nullptr);
+}
+
+MorseView::~MorseView() {
+    log_flush();
+    fox_.morse_ = nullptr;
+}
+
+void MorseView::focus() {
+    button_back_.focus();
+}
+
+void MorseView::on_morse(const SignatureDetectMorseMessage& m) {
+    const size_t n = m.nchars < SignatureDetectMorseMessage::kChars ? m.nchars : SignatureDetectMorseMessage::kChars;
+    for (size_t i = 0; i < n; i++) {
+        text_.add(m.chars[i], m.cflags[i]);
+        log_add(m.chars[i], m.cflags[i]);
+    }
+    tune_.update(m);
+    show(&m);
+    /* a row at least every 20 s while text comes */
+    if (log_n_ && fox_.main_.uptime_ms() - log_ms_ > 20000) log_flush();
+}
+
+/* Line 0: frequency, verdict, speed; line 1: signal over the noise, the
+ * tracked bin's offset from the target (tune by it). */
+void MorseView::show(const SignatureDetectMorseMessage* m) {
+    namespace cw = sigdet::cw;
+    {
+        Line& l = lines_[0];
+        Fmt f{l.text, sizeof(l.text)};
+        const uint32_t k = fox_.target_.f_khz;
+        f.d(static_cast<int32_t>(k / 1000)).c('.').d2(static_cast<int32_t>((k % 1000) / 10)).d(static_cast<int32_t>(k % 10)).s(" MHz  ");
+        const uint8_t v = m ? m->verdict : static_cast<uint8_t>(cw::V_OFF);
+        f.s(cw::verdict_text(v));
+        if (v == cw::V_MORSE && m->wpm10) f.s("  ").d((m->wpm10 + 5) / 10).s(" wpm");
+        l.color = v == cw::V_MORSE ? Color::green() : Color::white();
+    }
+    {
+        Line& l = lines_[1];
+        Fmt f{l.text, sizeof(l.text)};
+        if (!m) {
+            f.s("waiting for the fox hunt image");
+            l.color = Theme::getInstance()->fg_medium->foreground;
+        } else {
+            f.s("SNR ").d(m->snr_cdb / 100).s(" dB  tone ");
+            if (m->off_hz > 0) f.c('+');
+            f.d(m->off_hz).s(" Hz");
+            if (m->flags & cw::FLAG_KEY) f.s("  KEY");
+            l.color = m->snr_cdb >= 800 ? Color::white() : Theme::getInstance()->fg_medium->foreground;
+        }
+    }
+    text_status_.set_dirty();
+}
+
+/* The log's copy of the text: unsure characters in [ ]. */
+void MorseView::log_add(char c, uint8_t flag) {
+    if (!fox_.main_.log_on()) return;
+    const bool unsure = flag == sigdet::cw::C_UNSURE && c != ' ';
+    if (static_cast<size_t>(log_n_) + (unsure ? 3u : 1u) >= sizeof(log_)) log_flush();
+    if (unsure) log_[log_n_++] = '[';
+    log_[log_n_++] = c;
+    if (unsure) log_[log_n_++] = ']';
+    if (c != ' ') {
+        if (flag == sigdet::cw::C_SURE)
+            log_sure_++;
+        else if (flag == sigdet::cw::C_UNKNOWN)
+            log_unknown_++;
+        else
+            log_unsure_++;
+    }
+    /* a row per ~50 characters, at a word's end */
+    if (c == ' ' && log_n_ >= 50) log_flush();
+}
+
+/* CW_TEXT: label = the text (CSV quoted), kind cw, the target, the mark
+ * level over the noise (dB); detail: speed, verdict, character counts. */
+void MorseView::log_flush() {
+    log_ms_ = fox_.main_.uptime_ms();
+    if (!log_n_) return;
+    auto& main = fox_.main_;
+    if (main.log_on()) {
+        log_[log_n_] = 0;
+        char row[200];
+        Fmt f{row, sizeof(row)};
+        main.row_begin(f, "CW_TEXT", "M");
+        f.c(',').d(fox_.target_.f_khz).c(',').s(log_, Fmt::Esc::Csv).s(",cw,").d(fox_.target_.f_khz).s(",,").d(fox_.cw_snr_cdb_ / 100).s(",dB,,,");
+        f.s("wpm=").d1(fox_.cw_wpm10_).s(";verdict=").s(sigdet::cw::verdict_key(fox_.cw_verdict_));
+        f.s(";sure=").d(log_sure_).s(";unsure=").d(log_unsure_).s(";unknown=").d(log_unknown_);
+        main.log_line(row);
+    }
+    log_n_ = 0;
+    log_sure_ = log_unsure_ = log_unknown_ = 0;
 }
 
 /* ---------------------------------------------------------------- capture */
