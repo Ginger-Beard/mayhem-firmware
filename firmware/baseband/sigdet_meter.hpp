@@ -101,10 +101,23 @@ class PowerMeter {
     /* Block powers also into h (nullptr: none). */
     void set_hum(HumLadder* h) { hum_ = h; }
 
+    /* No tap (feed without one). */
+    struct NoTap {
+        void add4(int32_t, int32_t) {}
+    };
+
     /* count complex samples (interleaved I, Q), a multiple of 4: the shift's
      * phase restarts with every buffer, which stays continuous as long as
      * every buffer (and every lost one) is a multiple of 4 samples long. */
     void feed(const int8_t* iq, size_t count) {
+        NoTap none;
+        feed(iq, count, none);
+    }
+
+    /* The same, and every 4-sum of the shifted samples (I, Q: 1 Msps, the
+     * target at DC) also to tap.add4() (PSDM's Morse test, sigdet_morse.hpp). */
+    template <class Tap>
+    void feed(const int8_t* iq, size_t count, Tap& tap) {
         /* State in locals and the samples as words: through member variables
          * and int8 pointers (which may alias them) the compiler stored and
          * reloaded the state after every byte, ~29 cycles a sample (the 58 %
@@ -121,8 +134,10 @@ class PowerMeter {
             const int32_t i2 = static_cast<int8_t>(w1), q2 = static_cast<int8_t>(w1 >> 8);
             const int32_t i3 = static_cast<int8_t>(w1 >> 16), q3 = static_cast<int8_t>(w1 >> 24);
             /* x (-j)^n: (i, q), (q, -i), (-i, -q), (-q, i) */
-            si += i0 + q1 - i2 - q3;
-            sq += q0 - i1 - q2 + i3;
+            const int32_t a = i0 + q1 - i2 - q3, b = q0 - i1 - q2 + i3;
+            si += a;
+            sq += b;
+            tap.add4(a, b);
             /* near full scale in any byte, four at a time (near_full); w1's
              * flags moved to bits 6, 14, 22, 30, clear of w0's (<< 1 dropped
              * bit 31, the Q of sample 3). */

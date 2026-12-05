@@ -194,6 +194,7 @@ class Message {
         SignatureDetectMeter = 132,
         SignatureDetectFsk = 133,
         SignatureDetectHum = 134,
+        SignatureDetectMorse = 135,
         MAX
     };
 
@@ -2193,6 +2194,7 @@ struct SignatureDetectConfigMessage : public Message {
     static constexpr uint8_t FLAG_TARGET = 0x80;       // MODE_GFSK_BLE: forward every advert of AdvA = sync_hi:sync_lo (low 48 bits, MSB first) and nothing else (fox hunt view)
     static constexpr uint8_t FLAG_FWD_ADV = 0x40;      // MODE_GFSK_BLE: also forward other CRC valid adverts with AdvData (SOURCE_BLE_OTHER; deduplicated per address and payload for 1 s, rate capped)
     static constexpr uint8_t FLAG_HUM = 0x10;          // MODE_METER (HackRF Pro): the mains hum check on the block powers (sigdet_hum.hpp; PSDT: its ladder in the idle Wi-Fi slots), SignatureDetectHumMessage per ~1 s window, no meter reports
+    static constexpr uint8_t FLAG_MORSE = 0x40;        // MODE_METER (PSDM only, not with FLAG_HUM): the Morse test and Morse-to-text at the target (sigdet_morse.hpp), SignatureDetectMorseMessage every 262 ms; meter reports go on
     static constexpr uint8_t SEARCH_SHIFT = 4;         // MODE_DSSS flags bits 4-5: search phases - 1 (1..3 = 2..4), 0 = the image's default (bring-up)
     static constexpr uint8_t SEARCH_MASK = 0x30;
     static constexpr uint8_t PAT_INVERT = 0x01;   // pat_flags bit 0: negative deviation
@@ -2407,6 +2409,29 @@ struct SignatureDetectMeterMessage : public Message {
     uint32_t last_period_us{0};
     uint32_t width_us{0};  // last pulse width
     uint8_t log2d{0};      // boxcar 2^log2d of 4 Msps
+};
+
+// Morse test (PSDM MODE_METER with FLAG_MORSE, sigdet_morse.hpp; codes in sigdet_cw.hpp): every 64 frames (262 ms). M4 -> M0.
+struct SignatureDetectMorseMessage : public Message {
+    static constexpr size_t kChars = 12;
+    static constexpr size_t kSpec = 21;
+    constexpr SignatureDetectMorseMessage()
+        : Message{ID::SignatureDetectMorse} {}
+
+    uint32_t t_ms{0};
+    uint8_t verdict{0};         // sigdet::cw::Verdict
+    uint8_t why{0};             // sigdet::cw::Why: the first Morse criterion that failed
+    uint8_t flags{0};           // sigdet::cw::FLAG_KEY, FLAG_LOCKED
+    uint8_t nchars{0};          // characters decoded since the last message
+    uint16_t wpm10{0};          // speed, 0.1 wpm (0: not known)
+    uint16_t marks{0};          // marks in the last 20 s
+    int16_t snr_cdb{0};         // mark level over the noise in the tracked 122 Hz bin, centi-dB
+    int16_t nf_cdb{-12000};     // noise per bin, centi-dB re full scale
+    int16_t off_hz{0};          // tracked bin - target, Hz (122 Hz steps)
+    uint16_t key_bits{0};       // key down per 16.4 ms over the message's 262 ms, the newest in bit 0
+    int8_t spec[kSpec]{};       // peak held level of the bins -10..+10 (122 Hz each) over the noise, dB 0..60
+    char chars[kChars]{};       // decoded characters ('*': not in the table; ' ': word space)
+    uint8_t cflags[kChars]{};   // sigdet::cw::CharFlag per character
 };
 
 // Mains hum check (MODE_METER with FLAG_HUM): one ~1 s ladder window, every ~1 s. M4 -> M0.

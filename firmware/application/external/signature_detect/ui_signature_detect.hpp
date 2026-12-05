@@ -46,6 +46,7 @@
 #include "sigdet_survey.hpp"
 #include "sigdet_track.hpp"
 #include "sigdet_pulse.hpp"
+#include "sigdet_cw.hpp"
 #include "sigdet_zwnet.hpp"
 #include "sigdet_capture.hpp"
 #include "sigdet_log.hpp"
@@ -212,6 +213,7 @@ class TrackView;
 class TargetView;
 class SigdetCaptureView;
 class DebugView;
+class MorseView;
 class Fmt;
 
 /* Signature Detect: Remote ID over BLE (PSDT baseband, GFSK mode) and DJI BLE
@@ -254,6 +256,7 @@ class SignatureDetectView : public View {
     friend class DebugView;
     friend class TrackView;
     friend class TargetView;
+    friend class MorseView;
 
     static constexpr uint32_t sampling_rate = 4000000;
     static constexpr uint8_t kBle = 0xFF;     /* phase_band_ of a BLE dwell; dump_band_ off */
@@ -676,6 +679,7 @@ class SignatureDetectView : public View {
     bool capture_of(const Entity& e, CaptureContext& c) const;
     void capture_of_target(const TrackTarget& t, CaptureContext& c) const;
     void on_meter(const SignatureDetectMeterMessage& message);
+    void on_morse(const SignatureDetectMorseMessage& message);
     /* FSK rules (Z-Wave is one). */
     bool zw_on() const { return sig_ready() && sig_mem_->cls.nfskg && !rf_paused_; }
     void start_zw(bool rate_switch, bool keep);
@@ -742,6 +746,11 @@ class SignatureDetectView : public View {
         Message::ID::SignatureDetectHum,
         [this](Message* const p) {
             this->on_hum(*static_cast<const SignatureDetectHumMessage*>(p));
+        }};
+    MessageHandlerRegistration message_handler_morse{
+        Message::ID::SignatureDetectMorse,
+        [this](Message* const p) {
+            this->on_morse(*static_cast<const SignatureDetectMorseMessage*>(p));
         }};
     MessageHandlerRegistration message_handler_gps{
         Message::ID::GPSPosData,
@@ -848,11 +857,14 @@ class TrackView : public View {
 
     const TrackTarget& target() const { return target_; }
     void on_meter(const SignatureDetectMeterMessage& m);
+    void on_morse(const SignatureDetectMorseMessage& m);
     void on_ble(int16_t rssi_cdb);
     void frame(uint32_t now_ms); /* every display frame */
     void second();               /* once a second: status line, FOX row */
 
    private:
+    friend class MorseView;
+
     NavigationView& nav_;
     SignatureDetectView& main_;
     TrackTarget target_;
@@ -868,7 +880,18 @@ class TrackView : public View {
     SignatureDetectMeterMessage last_{};
     sigdet::PulseGate pulse_{}; /* the meter's pulse timing, only when regular (sigdet_pulse.hpp) */
     uint32_t meter_rx_{0};
+    /* Morse test (PSDM FLAG_MORSE, below 30 MHz): the last report. */
+    uint8_t cw_verdict_{sigdet::cw::V_OFF};
+    uint8_t cw_why_{0};
+    uint16_t cw_wpm10_{0};
+    int16_t cw_snr_cdb_{0};
+    int16_t cw_off_hz_{0};
+    uint32_t cw_rx_{0};
+    uint32_t cw_ms_{0};
+    MorseView* morse_{nullptr}; /* the Morse view, while it is open over this one */
 
+    bool cw_on() const; /* the Morse test runs for this target */
+    void show_cw();
     void retune();
     void show_target();
     void update_status();
@@ -892,8 +915,13 @@ class TrackView : public View {
     AudioVolumeField field_vol_{{UI_POS_X(28), UI_POS_Y(2)}};
     Line status_lines_[2]{};
     TextLines text_status_{{0, UI_POS_Y(3), UI_POS_MAXWIDTH, UI_POS_HEIGHT(2)}, status_lines_, 2};
-    TrackLevel level_{{0, UI_POS_Y(5), UI_POS_MAXWIDTH, 72}, stats_};
-    TrackHistory history_{{0, UI_POS_Y(5) + 76, UI_POS_MAXWIDTH, UI_POS_Y_BOTTOM(3) - UI_POS_Y(5) - 80}, stats_};
+    /* the Morse test's verdict (frequency targets below 30 MHz) and the way
+     * to the Morse view */
+    Line cw_line_[1]{};
+    TextLines text_cw_{{0, UI_POS_Y(5), UI_POS_WIDTH(22), UI_POS_HEIGHT(1)}, cw_line_, 1};
+    Button button_decode_{{UI_POS_X(22), UI_POS_Y(5), UI_POS_WIDTH(8), UI_POS_HEIGHT(1)}, "Decode"};
+    TrackLevel level_{{0, UI_POS_Y(6), UI_POS_MAXWIDTH, 72}, stats_};
+    TrackHistory history_{{0, UI_POS_Y(6) + 76, UI_POS_MAXWIDTH, UI_POS_Y_BOTTOM(3) - UI_POS_Y(6) - 80}, stats_};
     Button button_reset_{
         {UI_POS_X_TABLE(4, 0), UI_POS_Y_BOTTOM(3), UI_POS_WIDTH_PERCENT(25), UI_POS_HEIGHT(2)},
         "Reset"};
@@ -905,6 +933,102 @@ class TrackView : public View {
         "Cap"};
     Button button_back_{
         {UI_POS_X_TABLE(4, 3), UI_POS_Y_BOTTOM(3), UI_POS_WIDTH_PERCENT(25), UI_POS_HEIGHT(2)},
+        "Back"};
+};
+
+/* Morse view text: the decoded characters as they come, wrapped per
+ * character, the oldest line scrolled out. Confident characters white,
+ * unsure ones (sigdet::cw::C_UNSURE) dark yellow, '*' (not in the code table)
+ * red. ui_tree: type "CwText", "sure S unsure U unknown K|" then the lines
+ * joined by '\n', unsure characters in [ ] ([ ] around a space not shown). */
+class CwText : public Widget {
+   public:
+    static constexpr size_t kLines = 11;
+    static constexpr size_t kCols = 30;
+    explicit CwText(Rect parent_rect)
+        : Widget{parent_rect} {}
+    void paint(Painter& painter) override;
+    void getAccessibilityText(std::string& result) override;
+    void getWidgetName(std::string& result) override { result = "CwText"; }
+    void add(char c, uint8_t flag);
+    void clear();
+    uint16_t sure() const { return sure_; }
+    uint16_t unsure() const { return unsure_; }
+    uint16_t unknown() const { return unknown_; }
+
+   private:
+    char ch_[kLines][kCols]{};
+    uint8_t fl_[kLines][kCols]{};
+    uint8_t top_{0};    /* ring index of the oldest line */
+    uint8_t n_{1};      /* lines in use */
+    uint8_t col_{0};    /* in the newest line */
+    uint16_t sure_{0}, unsure_{0}, unknown_{0};
+    uint8_t row(size_t i) const { return static_cast<uint8_t>((top_ + i) % kLines); }
+};
+
+/* Morse view tuning: the 21 bins around the target (122 Hz each, +-1.2 kHz)
+ * as bars over the noise, the tracked one green, the target's centre
+ * marked; under them the key, down or up per 16 ms, the last ~3.9 s
+ * scrolling. ui_tree: type "CwTune", "off H snr D key K bins B" (H Hz, D dB
+ * as the status line, K 1 down / 0 up, B the bars' dB comma separated). */
+class CwTune : public Widget {
+   public:
+    explicit CwTune(Rect parent_rect)
+        : Widget{parent_rect} {}
+    void paint(Painter& painter) override;
+    void getAccessibilityText(std::string& result) override;
+    void getWidgetName(std::string& result) override { result = "CwTune"; }
+    void update(const SignatureDetectMorseMessage& m);
+
+   private:
+    static constexpr size_t kStrip = 240; /* 16.4 ms each */
+    int8_t spec_[SignatureDetectMorseMessage::kSpec]{};
+    int16_t off_hz_{0};
+    int16_t snr_cdb_{0};
+    bool key_{false};
+    uint8_t strip_[kStrip / 8]{}; /* bit i: column i (the newest at the end) */
+    void shift_in(uint16_t bits, size_t n);
+};
+
+/* Morse to text for the Fox Hunt's target (below 30 MHz; the fox hunt image
+ * decodes, sigdet_morse.hpp): the decoded text scrolling, the speed, the
+ * verdict, the signal over the noise and the tuning. Opened over the Fox Hunt
+ * (Decode), whose meter keeps running underneath; Back returns to it.
+ * Receive only. With the log on, the text also goes to the session CSV as
+ * CW_TEXT rows (label: the text, unsure characters in [ ]). Title
+ * "Morse (SD)". */
+class MorseView : public View {
+   public:
+    MorseView(NavigationView& nav, TrackView& fox);
+    ~MorseView();
+    MorseView(const MorseView&) = delete;
+    MorseView& operator=(const MorseView&) = delete;
+
+    void focus() override;
+    std::string title() const override { return "Morse (SD)"; };
+    void on_morse(const SignatureDetectMorseMessage& m);
+
+   private:
+    NavigationView& nav_;
+    TrackView& fox_;
+    char log_[80]{}; /* text not yet in a CW_TEXT row */
+    uint8_t log_n_{0};
+    uint8_t log_sure_{0}, log_unsure_{0}, log_unknown_{0};
+    uint32_t log_ms_{0};
+
+    void show(const SignatureDetectMorseMessage* m);
+    void log_add(char c, uint8_t flag);
+    void log_flush();
+
+    Line lines_[2]{};
+    TextLines text_status_{{0, UI_POS_Y(0), UI_POS_MAXWIDTH, UI_POS_HEIGHT(2)}, lines_, 2};
+    CwTune tune_{{0, UI_POS_Y(2), UI_POS_MAXWIDTH, 44}};
+    CwText text_{{0, UI_POS_Y(2) + 48, UI_POS_MAXWIDTH, static_cast<Dim>(CwText::kLines * 16)}};
+    Button button_clear_{
+        {UI_POS_X_TABLE(2, 0), UI_POS_Y_BOTTOM(3), UI_POS_WIDTH_PERCENT(50), UI_POS_HEIGHT(2)},
+        "Clear"};
+    Button button_back_{
+        {UI_POS_X_TABLE(2, 1), UI_POS_Y_BOTTOM(3), UI_POS_WIDTH_PERCENT(50), UI_POS_HEIGHT(2)},
         "Back"};
 };
 

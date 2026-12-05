@@ -42,7 +42,16 @@ void SigdetMeterProcessor::execute(const buffer_c8_t& buffer) {
             settle_left_--;
             hop_skips_++;
         } else {
-            meter_.feed(reinterpret_cast<const int8_t*>(buffer.p), buffer.count);
+            if (morse_on_) {
+                meter_.feed(reinterpret_cast<const int8_t*>(buffer.p), buffer.count, morse_);
+                while (morse_.frame_due()) {
+                    morse_.process_frame();
+                    sigdet::cw::Report mr;
+                    if (morse_.take(mr)) send_morse(mr);
+                }
+            } else {
+                meter_.feed(reinterpret_cast<const int8_t*>(buffer.p), buffer.count);
+            }
             if (hum_on_) {
                 sigdet::HumLevels lv;
                 if (hum_.poll(ladder_, meter_, lv)) send_hum(lv);
@@ -65,6 +74,7 @@ void SigdetMeterProcessor::apply_config() {
     config_pending_ = false;
     meter_.set_hum(nullptr);
     hum_on_ = false;
+    morse_on_ = false;
     if (req_mode_ != SignatureDetectConfigMessage::MODE_METER) {
         mode_ = SignatureDetectConfigMessage::MODE_IDLE;
         return;
@@ -73,6 +83,9 @@ void SigdetMeterProcessor::apply_config() {
     if (req_flags_ & SignatureDetectConfigMessage::FLAG_HUM) {
         hum_.begin(ladder_, meter_);
         hum_on_ = true;
+    } else if (req_flags_ & SignatureDetectConfigMessage::FLAG_MORSE) {
+        morse_.reset();
+        morse_on_ = true;
     }
     settle_left_ = settle_buffers;
     mode_ = SignatureDetectConfigMessage::MODE_METER;
@@ -102,6 +115,29 @@ void SigdetMeterProcessor::send_hum(const sigdet::HumLevels& levels) {
     m.window = hum_.window();
     m.log2d = meter_.log2d();
     hum_windows_++;
+    push(m);
+}
+
+/* One Morse test report to the M0 (from the processor's own message: the
+ * report is ~80 bytes). */
+void SigdetMeterProcessor::send_morse(const sigdet::cw::Report& r) {
+    static_assert(SignatureDetectMorseMessage::kChars == sigdet::cw::kMaxChars, "chars");
+    static_assert(SignatureDetectMorseMessage::kSpec == sigdet::cw::kSpec, "spec");
+    auto& m = morse_message;
+    m.t_ms = t_ms_;
+    m.verdict = r.verdict;
+    m.why = r.why;
+    m.flags = r.flags;
+    m.nchars = r.nchars;
+    m.wpm10 = r.wpm10;
+    m.marks = r.marks;
+    m.snr_cdb = r.snr_cdb;
+    m.nf_cdb = r.nf_cdb;
+    m.off_hz = r.off_hz;
+    m.key_bits = r.key_bits;
+    std::memcpy(m.spec, r.spec, sizeof(m.spec));
+    std::memcpy(m.chars, r.chars, sizeof(m.chars));
+    std::memcpy(m.cflags, r.cflags, sizeof(m.cflags));
     push(m);
 }
 
