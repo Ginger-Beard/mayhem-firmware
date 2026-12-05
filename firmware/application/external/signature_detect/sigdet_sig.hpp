@@ -150,7 +150,7 @@ enum SigKind : uint8_t {
     SK_COUNT
 };
 const char* sig_kind_name(uint8_t kind); /* "tracker" ... */
-const char* sig_kind_tag(uint8_t kind);  /* four letters for the list: "TRKR" ... */
+const char* sig_kind_tag(uint8_t kind);  /* 3-4 letters for the list: "TRKR", "SAT" ... */
 
 enum SigValid : uint8_t {
     SV_DOC,      // from documents only

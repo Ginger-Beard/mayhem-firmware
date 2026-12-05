@@ -67,10 +67,6 @@ class Fmt {
     static constexpr int32_t kNone = INT32_MIN;
     static constexpr int32_t kDash = INT32_MIN + 1; /* the field is '-' */
     const char* t(const char* tmpl, const int32_t*& v, const char* const*& str, Esc esc = Esc::None);
-    const char* t(const char* tmpl, const int32_t* v) {
-        const char* const* none = nullptr;
-        return t(tmpl, v, none);
-    }
 
     size_t len() const { return static_cast<size_t>(p_ - start_); }
     const char* str() const { return start_; }

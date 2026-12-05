@@ -131,7 +131,7 @@ bool EspFeed::poll(Summary& out, uint32_t now_ms) {
 
     bus_fault_ = false;
     const bool got = step(out);
-    if (bus_fault_) {
+    if (bus_fault_ && state_ != State::NoApp) { /* NoApp (set in this step) stays: no retries */
         /* Not a NACK: the transfer broke the bus the Si5351 shares. */
         fault_active_ = state_ == State::Active || state_ == State::Lost;
         if (faults_ <= kFaultMaxShift) faults_++;
@@ -230,6 +230,7 @@ bool EspFeed::step(Summary& out) {
     }
     if (app == kDroneAppId) {
         count_ = next_ = fails_ = 0;
+        memset(sums_, 0, sizeof(sums_)); /* a restarted app's list: every entry is news again */
         app_due_ = now_ + kAppCheckMs;
         enter(State::Active, 0);
         return false;

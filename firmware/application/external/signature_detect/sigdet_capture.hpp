@@ -52,8 +52,8 @@ struct CaptureContext {
 
 /* Stock spectrum bandwidth option (= capture sample rate, freqman SPEC) for
  * an emitter bw_khz wide: 2.5 x its width, at least 500 kHz, at most
- * 4000 kHz (the stock table: C16 to 1 MHz, C8 to 2.25 MHz on a fast card,
- * above 2.5 MHz the M4 may drop samples). */
+ * 4000 kHz (the stock table: C16 under 1.5 MHz, C8 from 1.5 MHz (cap_is_c8);
+ * 2.25 MHz keeps up on a fast card, above 2.5 MHz the M4 may drop samples). */
 uint32_t cap_rate_for(uint32_t bw_khz);
 /* Bytes per second of a capture at rate: C16 (rate < 1.5 MHz, as the stock
  * app chooses) 4 bytes a sample, C8 2. */

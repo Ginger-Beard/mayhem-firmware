@@ -28,7 +28,10 @@ namespace ui::external_app::signature_detect {
 /* G.9959 classic frame: home ID (4), source, frame control (2: routed, ack
  * request, low power, speed modified, header type | beaming, sequence),
  * length, destination, then for a routed frame a routing header (status,
- * repeaters << 4 | hop, repeater IDs), then the command class. */
+ * repeaters << 4 | hop, repeater IDs), then the command class. A multicast
+ * (header type 2) has no destination byte: the multicast control (address
+ * offset << 5 | mask bytes, 0-29) and the node mask, then the command class;
+ * its dst reads 0xFF (as a broadcast: no node for the table). */
 bool zw_parse(const uint8_t* hdr, uint8_t nhdr, uint8_t len, ZwHeader& h) {
     h = ZwHeader{};
     if (nhdr < 9 || len < 10) return false;
@@ -39,12 +42,15 @@ bool zw_parse(const uint8_t* hdr, uint8_t nhdr, uint8_t len, ZwHeader& h) {
     h.type = hdr[5] & 0x0F;
     h.seq = hdr[6] & 0x0F;
     h.len = len;
-    h.dst = hdr[8];
+    h.dst = h.type == 2 ? 0xFF : hdr[8];
     h.cc = -1;
     if (h.type != 1 && h.type != 2 && h.type != 3 && h.type != 8) return false;
     if (h.src == 0 || h.src > 232 || h.dst == 0) return false;
     size_t p = 9;
-    if (h.routed) {
+    if (h.type == 2) {
+        if ((hdr[8] & 0x1F) > 29) return false;
+        p = 9 + (hdr[8] & 0x1F);
+    } else if (h.routed) {
         if (nhdr < 11 || len < 12) return false;
         h.nrep = hdr[10] >> 4;
         h.hop = hdr[10] & 0x0F;
@@ -106,7 +112,8 @@ ZwNet* ZwNets::add(const ZwHeader& h, int16_t rssi_cdb, uint32_t now_ms, bool& b
             /* an unconfirmed one first, the oldest; else a confirmed one gone quiet */
             const bool quiet = now_ms - c.last_ms > kZwConfirmMs;
             if (!c.confirmed || quiet) {
-                if (!spare || (spare->confirmed && !c.confirmed) || c.last_ms < spare->last_ms) spare = &c;
+                /* the oldest within the same class: never a confirmed one while an unconfirmed one is there */
+                if (!spare || (spare->confirmed && !c.confirmed) || (spare->confirmed == c.confirmed && c.last_ms < spare->last_ms)) spare = &c;
             }
         }
         if (!spare) return nullptr;

@@ -245,6 +245,11 @@ void PatternTable::end_line() {
     line_len_ = 0;
     line_long_ = false;
     if (report_.truncated) return;
+    if (n && line_[n - 1] == '\r') n--;
+    const char* b = line_;
+    const char* e = line_ + n;
+    trim(b, e);
+    if (b == e || *b == '#') return; /* blank lines and comments (long ones too) count for nothing */
     if (lineno_ > kPatMaxLines || report_.loaded >= kPatFileEntries) {
         report_.truncated = true;
         return;
@@ -253,11 +258,6 @@ void PatternTable::end_line() {
         reject("line too long");
         return;
     }
-    if (n && line_[n - 1] == '\r') n--;
-    const char* b = line_;
-    const char* e = line_ + n;
-    trim(b, e);
-    if (b == e || *b == '#') return;
     PatternEntry pe;
     const char* why = parse_line(b, e - b, pe);
     if (why) {

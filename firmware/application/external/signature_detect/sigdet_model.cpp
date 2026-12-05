@@ -159,6 +159,18 @@ const char* Tracker::drop_why_name(uint8_t why) {
 bool Tracker::attach_rid(Entity& e) {
     for (size_t i = 0; i < kMaxRid; i++) {
         if (!(rid_used_ & (1u << i))) {
+            if (e.kind != Kind::RemoteId) {
+                /* Another kind's row at this address is a Remote ID drone: the old kind's DROP
+                 * (class change), then the Remote ID is announced as such (same row and key). */
+                drop_why_ = DROP_CLASS;
+                if (e.confirmed) emit(EV_DROPPED, e);
+                e.confirmed = false;
+                e.requeued = false;
+                e.why = 0;
+                e.pdus = 0;
+                e.pat = 0;
+                e.cls[0] = 0;
+            }
             rid_used_ |= 1u << i;
             rids_[i] = RidRecord{};
             e.rid = &rids_[i];
@@ -264,8 +276,10 @@ bool Tracker::evict_oldest(bool rid_only, uint32_t now, bool for_rid) {
 
 Entity* Tracker::create(Kind kind, const uint8_t* mac, uint32_t now) {
     const bool rid = kind == Kind::RemoteId;
-    if (count_ == kMaxEntities && !evict_oldest(false, now, rid)) return nullptr;
+    /* the Remote ID records first: that eviction also frees a table place, and nothing is
+     * evicted for a newcomer that is then refused anyway */
     if (rid && rid_used_ == (1u << kMaxRid) - 1 && !evict_oldest(true, now, rid)) return nullptr;
+    if (count_ == kMaxEntities && !evict_oldest(false, now, rid)) return nullptr;
     if (count_ == kMaxEntities) return nullptr;
     /* A ghost of this address hands over its key: its row is live again
      * where it was. Then a ghost may have to make room. */
@@ -355,6 +369,13 @@ Entity* Tracker::merge(Entity* a, Entity* b, uint8_t fresh) {
         if (gone == b) keep->rssi = gone->rssi;
         keep->rssi_max = max8(keep->rssi_max, gone->rssi_max);
         for (size_t i = 0; i < kRssiHistory; i++) keep->hist[i] = max8(keep->hist[i], gone->hist[i]);
+    } else if (!gone->rssi_dbm && (gone->sources & SRC_ONBOARD)) {
+        /* keep's ESP32 dBm against gone's on-board dBFS: the on-board level is the one shown
+         * (touch() ignores dBm once SRC_ONBOARD is set: keep's would freeze) */
+        keep->rssi_dbm = false;
+        keep->rssi = gone->rssi;
+        keep->rssi_max = gone->rssi_max;
+        memcpy(keep->hist, gone->hist, sizeof(keep->hist));
     }
 
     const Entity::Key key = keep->id;
