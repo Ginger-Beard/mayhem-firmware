@@ -20,6 +20,9 @@
  */
 
 #include "sigdet_sig.hpp"
+#include "sigdet_listen.hpp"
+
+static_assert(static_cast<unsigned>(sigdet::Listen::Count) <= 16, "NbRule::listen is 4 bits");
 
 #include <cstring>
 
@@ -698,6 +701,10 @@ const char* SigParser::parse_line(const char* line, size_t len) {
             } else if (f.key("min")) {
                 if (!parse_uint(f.vb, f.ve, kNbMinMsMax, v)) return "min not 0..250 ms";
                 r.min_ms = static_cast<uint8_t>(v);
+            } else if (f.key("listen")) {
+                sigdet::Listen l{};
+                if (!sigdet::parse_listen(f.vb, f.ve, l)) return "listen: bad mode";
+                r.listen = static_cast<uint16_t>(l) & 0xF;
             } else if (f.key("period")) {
                 if (!parse_range(f.vb, f.ve, 60000, lo, hi) || !hi) return "period: lo-hi ms";
                 r.period_lo = static_cast<uint16_t>(lo);
@@ -716,7 +723,7 @@ const char* SigParser::parse_line(const char* line, size_t len) {
         if (!label) return "no label";
         if (!freq) return "no f";
         if (!bw) return "no bw";
-        r.line = c.report.lines;
+        r.line = static_cast<uint16_t>(c.report.lines) & 0xFFF;
         c.nb[c.nnb++] = r;
         return nullptr;
     }

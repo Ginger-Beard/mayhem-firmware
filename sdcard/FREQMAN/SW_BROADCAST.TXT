@@ -1,5 +1,5 @@
 # Shortwave broadcast "meter bands" (ITU Radio Regulations Article 5 edges,
-# from memory: not re-checked against the ITU tables).
+# checked against the 2020 edition's table on 2026-12-05).
 # 120 / 90 / 60 m are tropical bands; 75 m and 7200-7300 kHz of 41 m are not
 # used for broadcasting in the Americas.
 a=2300000,b=2495000,m=AM,bw=DSB 9k,s=5kHz,d=SW 120m tropical

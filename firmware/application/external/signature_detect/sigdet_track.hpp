@@ -55,6 +55,11 @@ struct TrackTarget {
     uint8_t addr[6]{};
     uint8_t rule{0};
     char label[24]{};
+    /* Listen (frequency targets): the mode from the detection's rule
+     * (sigdet::Listen; 0 = none: the band plan's, else AM) and the frequency
+     * it belongs to (kept while the target stays within kListenKeepKhz). */
+    uint8_t listen{0};
+    uint32_t listen_khz{0};
 };
 
 /* Meter statistics of the track view. */

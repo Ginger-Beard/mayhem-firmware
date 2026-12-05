@@ -638,7 +638,7 @@ SignatureDetectView::~SignatureDetectView() {
     memcpy(&opts_, &opt_.alert, sizeof(opts_)); /* settings_ saves it after this */
     /* The survey's last summaries and a STOP row while PSDT's RAM (the
      * tables) is still there; then the file is closed (synced). */
-    stop_row("exit");
+    stop_row(exit_why_);
     close_log();
     sig_mem_ = nullptr;
     rtc_time::signal_tick_second -= tick_token_;
@@ -2053,6 +2053,12 @@ void SignatureDetectView::on_frame_sync() {
     if (sig_file_ && !sig_loaded_ && !sig_load_failed_ && sig_mem_ && !SigdetMapView::alive()) load_class();
     if (pat_load_pending_ && !sig_file_) load_patterns();
     if (log_open_ && !SigdetMapView::alive() && !sig_scan_pending_) open_log(); /* not into the heap an open map still needs */
+    /* Back from the Audio app: the Fox Hunt on the target it listened to,
+     * once the log is open (its FOX_START row goes into the new file). */
+    if (resume_pending_ && !log_open_ && !sig_scan_pending_) {
+        resume_pending_ = false;
+        open_track(resume_target_);
+    }
     if (sweeping() && sweep_) sweep_->on_frame();
     /* Dwells by the clock: the frame rate differs between LCDs. While the
      * fox hunt view is open the cycle stays paused (kTrack). */
@@ -3551,6 +3557,10 @@ void DetailView::refresh() {
         line(6).s("not what device sends it");
         for (size_t i = 5; i < 7; i++) lines_[i].color = Theme::getInstance()->fg_medium->foreground;
         line(8).s("first ").d(main_.now_s() - e->first_s).s("s ago");
+        if (const auto* seg = main_.band_segment(e->freq_khz)) {
+            line(9).s("Band plan: ").s(seg->label);
+            lines_[9].color = Color::cyan();
+        }
     } else if (e->kind == Kind::Sig) {
         /* Class, kind, source, the rule and how it was validated. */
         const bool nb = (e->sources & SRC_RF) != 0;
@@ -3587,6 +3597,12 @@ void DetailView::refresh() {
             line(4).s("valid: ").s(sig_valid_name(r.valid));
         }
         line(8).s("frames ").d(e->frames).s(" first ").d(main_.now_s() - e->first_s).s("s ago");
+        if (c && nb && e->why < c->nnb) {
+            if (const auto* seg = main_.band_segment(c->nb[e->why].f_khz)) {
+                line(9).s("Band plan: ").s(seg->label);
+                lines_[9].color = Color::cyan();
+            }
+        }
     } else if (e->kind == Kind::RemoteId) {
         line(1).s("Remote ID (lost: record freed)"); /* a ghost keeps the name only */
     } else {
@@ -3847,6 +3863,9 @@ bool SignatureDetectView::target_of(const Entity& e, TrackTarget& t) const {
              * one tooth (scan_event put it in freq_khz), a narrow channel. */
             t.f_khz = e.freq_khz;
             t.bw = static_cast<uint8_t>(track_bw_for((e.rf_cls == ST_COMB || e.rf_cls == ST_PCOMB) ? 40 : e.bw_khz));
+            /* interference is heard as its envelope (buzz, ticks): AM, not the band plan's mode */
+            t.listen = static_cast<uint8_t>(sigdet::Listen::Am9);
+            t.listen_khz = e.freq_khz;
             return e.freq_khz != 0;
         case Kind::Sig:
             if (e.sources & SRC_RF) {
@@ -3854,6 +3873,8 @@ bool SignatureDetectView::target_of(const Entity& e, TrackTarget& t) const {
                 const NbRule& r = sig_mem_->cls.nb[e.why];
                 t.f_khz = r.f_khz;
                 t.bw = static_cast<uint8_t>(track_bw_for(r.bw_khz));
+                t.listen = r.listen;
+                t.listen_khz = r.f_khz;
                 return true;
             }
             t.kind = TrackTarget::BLE_ADDR;
@@ -3988,15 +4009,55 @@ void SignatureDetectView::track_end() {
     next_phase();
 }
 
-/* Hand-off to the stock Audio app in AM at f (to hear a pulsed source, e.g.
- * the comb's 10 ticks a second), as Looking Glass and Recon do; this app
- * closes (its view goes first, then Audio starts its own baseband). */
-void SignatureDetectView::listen(rf::Frequency f) {
-    auto settings = receiver_model.settings();
-    settings.frequency_app_override = f;
-    settings.frequency_step = 1000;
-    settings.mode = ReceiverModel::Mode::AMAudio;
-    nav_.replace<AnalogAudioView>(settings);
+/* The mode Listen opens: the rule's (listen=; an interference scan finding:
+ * AM), while the target is still at the rule's frequency; else the HF band
+ * plan segment's (below 30 MHz); else AM DSB 9k, which hears any signal's
+ * envelope (a pulsed source, e.g. a comb's 10 ticks a second). */
+sigdet::Listen SignatureDetectView::listen_for(const TrackTarget& t) {
+    sigdet::Listen rule = sigdet::Listen::Auto;
+    if (t.listen && t.listen < static_cast<uint8_t>(sigdet::Listen::Count) && sigdet::listen_still_applies(t.f_khz, t.listen_khz))
+        rule = static_cast<sigdet::Listen>(t.listen);
+    const sigdet::hfband::Segment* seg = rule == sigdet::Listen::Auto ? band_segment(t.f_khz) : nullptr;
+    return sigdet::listen_pick(rule, seg ? seg->listen : sigdet::Listen::Auto);
+}
+
+const sigdet::hfband::Segment* SignatureDetectView::band_segment(uint32_t f_khz) {
+    if (f_khz >= sigdet::hfband::kMaxHz / 1000) return nullptr;
+    return band_plan_.find(f_khz * 1000);
+}
+
+/* Hand-off to the stock Audio app (sigdet::listen_handoff): a LISTEN row,
+ * then this app closes as at an exit (STOP why=listen; its view goes first,
+ * then Audio starts its own baseband and loads its own settings). Back from
+ * the Audio app opens a new instance of this app on the same Fox Hunt
+ * target: the detection list, the survey and the log session start again
+ * (the Audio app needs the M0 heap this app holds, and its baseband images
+ * overwrite the M4 RAM this app keeps its tables in). Home from the Audio
+ * app goes home. */
+void SignatureDetectView::listen(const TrackTarget& t) {
+    const sigdet::Listen l = listen_for(t);
+    const uint32_t f_hz = t.f_khz * 1000;
+    if (log_on()) {
+        char row[160];
+        Fmt f{row, sizeof(row)};
+        row_begin(f, "LISTEN", "M");
+        f.c(',').d(t.f_khz).c(',').s(t.label, Fmt::Esc::Csv).s(",audio,").d(t.f_khz).s(",,,,,,mode=").s(sigdet::listen_key(l));
+        f.s(";dial_hz=").d(static_cast<int32_t>(sigdet::listen_dial_hz(f_hz, l)));
+        f.s(";from=").s(t.listen && sigdet::listen_still_applies(t.f_khz, t.listen_khz) ? "rule" : (band_segment(t.f_khz) ? "band_plan" : "default"));
+        log_line(row);
+    }
+    exit_why_ = "listen";
+    const TrackTarget back = t;
+    sigdet::listen_handoff(nav_, f_hz, l, [back](NavigationView& nav) {
+        auto* v = nav.push<SignatureDetectView>();
+        v->resume_fox(back);
+    });
+    /* this view is gone */
+}
+
+void SignatureDetectView::resume_fox(const TrackTarget& t) {
+    resume_target_ = t;
+    resume_pending_ = true;
 }
 
 void SignatureDetectView::on_meter(const SignatureDetectMeterMessage& message) {
@@ -4171,12 +4232,14 @@ TrackView::TrackView(NavigationView& nav, SignatureDetectView& main, const Track
         stats_.reset_minmax(main_.uptime_ms());
         level_.set_dirty();
     };
+    /* This view goes first (FOX_STOP), then the app hands off to the Audio
+     * app (listen()); back from it, a new instance reopens this target. */
     button_listen_.on_select = [this](Button&) {
         auto& main = main_;
         auto& n = nav_;
-        const rf::Frequency f = static_cast<rf::Frequency>(target_.f_khz) * 1000;
+        const TrackTarget t = target_;
         n.pop();
-        main.listen(f);
+        main.listen(t);
     };
     button_back_.on_select = [this](Button&) {
         nav_.pop();
@@ -4222,7 +4285,16 @@ void TrackView::show_target() {
     Line& l = target_line_[0];
     Fmt f{l.text, sizeof(l.text)};
     if (target_.kind == TrackTarget::FREQ) {
-        f.s(target_.label).s(" bw ").d(kTrackBwKhz[target_.bw < kTrackBws ? target_.bw : 0]).s("k");
+        /* The label, then the mode Listen opens (the bandwidth is the field
+         * below): cut so the mode always shows. */
+        const char* mode = sigdet::listen_shown(main_.listen_for(target_));
+        const size_t room = sizeof(l.text) - 1 - 2 - strlen(mode);
+        size_t n = strlen(target_.label);
+        if (n > room) n = room;
+        char lab[sizeof(target_.label)];
+        memcpy(lab, target_.label, n);
+        lab[n] = 0;
+        f.s(lab).s("  ").s(mode);
     } else if (target_.kind == TrackTarget::ZW_NET) {
         f.s("Z-Wave net ").hex(target_.addr, 4);
     } else if (target_.kind == TrackTarget::FSK_RULE) {
@@ -4301,9 +4373,15 @@ void TrackView::update_status() {
     {
         Line& l = status_lines_[0];
         Fmt f{l.text, sizeof(l.text)};
+        const sigdet::hfband::Segment* seg = target_.kind == TrackTarget::FREQ ? main_.band_segment(target_.f_khz) : nullptr;
         if (target_.kind == TrackTarget::FREQ && !main_.fox_image_) {
             f.s("No fox hunt image (PSDM)");
             l.color = Color::red();
+        } else if (seg) {
+            /* Below 30 MHz: what the band plan has this segment for (a hint
+             * about the band, not about the signal). */
+            f.s("Band plan: ").s(seg->label);
+            l.color = Color::cyan();
         } else {
             f.s("Detection PAUSED  M4 ").d(main_.stats_.cpu_pct).c('%');
             if (target_.kind == TrackTarget::FREQ && last_.mean_cdb > -12000) f.s(" avg ").d(last_.mean_cdb / 100);

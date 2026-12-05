@@ -14,9 +14,9 @@
 #
 BAND,name=FRS,lo=455,hi=469,points=320,dwell=300
 # FRS / GMRS channels 1-7 and 15-22 (462.5500-462.7250 MHz).
-NB,label=FRS/GMRS 462,kind=radio,f=462.638,bw=180,db=9,min=50,valid=doc
+NB,label=FRS/GMRS 462,kind=radio,f=462.638,bw=180,db=9,min=50,valid=doc,listen=nfm/12k5
 # FRS channels 8-14 and the GMRS repeater inputs (467.5500-467.7250 MHz).
-NB,label=FRS/GMRS 467,kind=radio,f=467.638,bw=180,db=9,min=50,valid=doc
+NB,label=FRS/GMRS 467,kind=radio,f=467.638,bw=180,db=9,min=50,valid=doc,listen=nfm/12k5
 # Itinerant business: 464.500 (brown dot) and 464.550 (yellow dot).
 NB,label=Business 464.5,kind=radio,f=464.525,bw=70,db=9,min=50,valid=doc
 #

@@ -1,5 +1,7 @@
-# Amateur HF and 6 m bands, US edges (47 CFR 97.301, from memory: not
-# re-checked). LSB below 10 MHz, USB above, by convention.
+# Amateur HF and 6 m bands, US edges (47 CFR 97.301(a)/(b), Region 2,
+# checked against the eCFR text on 2026-12-05; 60 m spans the 5351.5-5366.5
+# kHz band and the four channels of 97.303(h)). LSB below 10 MHz, USB above,
+# by convention. Sub-band labels: HF_SEGMENTS.TXT.
 a=1800000,b=2000000,m=AM,bw=LSB-3k,d=HAM 160m
 a=3500000,b=4000000,m=AM,bw=LSB-3k,d=HAM 80m
 a=5330500,b=5406500,m=AM,bw=USB+3k,d=HAM 60m (channels)
