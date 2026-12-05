@@ -43,7 +43,7 @@ __attribute__((section(".external_app.app_rfi_hunt.application_information"), us
     /*.desired_menu_position = */ -1,
 
 #if RFI_FULL /* the same condition as the app itself (ui_rfi_hunt.hpp): the stub runs no baseband */
-    /*.m4_app_tag = portapack::spi_flash::image_tag_signature_detect */ {'P', 'S', 'D', 'T'},
+    /*.m4_app_tag = portapack::spi_flash::image_tag_sigdet_meter */ {'P', 'S', 'D', 'M'}, /* the first image; Survey and the comb load PRFI */
 #else
     // HackRF Pro only (and flash tier 2): the app is a stub elsewhere and carries no baseband.
     /*.m4_app_tag = */ {0, 0, 0, 0},

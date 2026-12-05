@@ -601,6 +601,18 @@ if(BOARD STREQUAL "PRALINE")
 	DeclareTargets(PSDM sigdet_meter)
 	target_compile_definitions(baseband_sigdet_meter.elf PUBLIC "-DSIGDET_KEEP_SIZE=${SIGDET_KEEP_SIZE}")
 	target_link_options(baseband_sigdet_meter.elf PRIVATE "-Wl,--defsym=LD_M4_RAM_LEN=${SIGDET_M4_RAM}")
+
+	### RFI Hunt sweep (HackRF Pro): the spectrum sweep for Survey and
+	### Characterise's comb and Verify sweeps. The app runs on the fox hunt
+	### image (PSDM) otherwise; both keep its tables in the same lent RAM.
+
+	set(MODE_CPPSRC
+		proc_rfi_scan.cpp
+		spec_an_engine.cpp
+	)
+	DeclareTargets(PRFI rfi_scan)
+	target_compile_definitions(baseband_rfi_scan.elf PUBLIC "-DSIGDET_KEEP_SIZE=${SIGDET_KEEP_SIZE}")
+	target_link_options(baseband_rfi_scan.elf PRIVATE "-Wl,--defsym=LD_M4_RAM_LEN=${SIGDET_M4_RAM}")
 endif()
 
 ### GPS receiver (HackRF Pro only: needs the LPC4330's RAM)

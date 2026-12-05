@@ -51,7 +51,7 @@ constexpr uint32_t kLogSyncMs = 2000;
 constexpr int32_t kPeakDecayCdbS = 300; /* peak hold falls 3 dB a second */
 constexpr Cue kCueRange{2, {2400, 600, 0, 0}, {40, 60, 0, 0}, 20};
 
-static_assert(sizeof(Scratch) <= SignatureDetectStatsMessage::kScratchSize, "RFI Hunt's tables outgrew PSDT's lent RAM");
+static_assert(sizeof(Scratch) <= SignatureDetectStatsMessage::kScratchSize, "RFI Hunt's tables outgrew the images' lent RAM");
 
 uint32_t period_ns(uint8_t region) {
     return region == 50 ? 20000000u : 16666667u;
@@ -260,7 +260,7 @@ RfiHuntView::RfiHuntView(NavigationView& nav)
     }
     load_ref_fold();
 
-    baseband::run_image(spi_flash::image_tag_signature_detect);
+    baseband::run_image(spi_flash::image_tag_sigdet_meter);
 
     add_children({&labels_, &field_lna_, &field_vga_, &field_amp_, &check_log_, &field_vol_, &field_freq_, &field_bw_, &field_sq_,
                   &field_tone_, &field_auto_, &field_det_, &text_status_, &level_, &history_, &text_guide_, &arrow_,
@@ -431,7 +431,7 @@ void RfiHuntView::on_show() {
 }
 
 void RfiHuntView::push_screen(uint8_t which) {
-    if (!scr_) return; /* PSDT's RAM not there yet (first ~0.5 s) */
+    if (!scr_) return; /* the lent RAM not there yet (first ~0.5 s) */
     switch (which) {
         case 0:
             screen_ = nav_.push<CharView>(*this);
@@ -498,7 +498,16 @@ void RfiHuntView::set_radio(Radio r) {
     radio_ = r;
     pulse_.reset(); /* retune, bandwidth, region, meter reconfigure or a sweep: no pulse history */
     if (scr_ && scr_->sweep.sweeping()) scr_->sweep.stop();
+    sweep_due_ = false;
     if (r == Radio::Sweep) return; /* start_sweep() configures it */
+    if (image_ != Image::Fox) {
+        /* image_step() loads PSDM on the next frame and comes back here */
+        radio_due_ = true;
+        settle_until_ = now_ms() + 150;
+        smooth_.reset();
+        return;
+    }
+    radio_due_ = false;
     if (scr_) scr_->sweep.invalidate_rates();
     receiver_model.set_sampling_rate(kSampleRate);
     receiver_model.set_baseband_bandwidth(kSampleRate);
@@ -515,6 +524,7 @@ void RfiHuntView::set_radio(Radio r) {
 void RfiHuntView::start_sweep(uint64_t start, uint64_t span, uint16_t points, bool peak, uint16_t avg) {
     if (!scr_) return;
     radio_ = Radio::Sweep;
+    radio_due_ = false;
     spec_an::Sweep::Params p{};
     p.start = start;
     p.span = span;
@@ -523,8 +533,46 @@ void RfiHuntView::start_sweep(uint64_t start, uint64_t span, uint16_t points, bo
     p.detector = peak ? spec_an::Detector::Peak : spec_an::Detector::Average;
     /* a range within one tune repeats its capture every DMA buffer: paced */
     p.frame_paced = span < 12000000;
+    if (image_ != Image::Scan) {
+        /* image_step() loads PRFI on the next frame and starts it */
+        if (scr_->sweep.sweeping()) scr_->sweep.stop();
+        due_sweep_ = p;
+        sweep_due_ = true;
+        return;
+    }
+    sweep_due_ = false;
     if (!clock_manager.sampling_frequency_ok()) scr_->sweep.invalidate_rates();
     scr_->sweep.start(p);
+}
+
+/* The image the radio needs, from the frame handler: PSDM <-> PRFI, then the
+ * radio change that waited for it. The radio stays on; the lent RAM (Scratch,
+ * the sweep in it) is the same block in both images and stays; the new
+ * image's counters start at 0. A stopped sweep (Comb between snapshots)
+ * leaves PRFI running. */
+void RfiHuntView::image_step() {
+    Image want = image_;
+    if (sweep_due_)
+        want = Image::Scan;
+    else if (radio_due_)
+        want = Image::Fox;
+    if (want == image_ && !sweep_due_ && !radio_due_) return;
+    if (want != image_) {
+        if (scr_ && scr_->sweep.sweeping()) scr_->sweep.stop();
+        baseband::shutdown();
+        baseband::run_image(want == Image::Scan ? spi_flash::image_tag_rfi_scan : spi_flash::image_tag_sigdet_meter);
+        image_ = want;
+        if (scr_) scr_->sweep.invalidate_rates();
+    }
+    if (sweep_due_) {
+        sweep_due_ = false;
+        if (scr_) {
+            if (!clock_manager.sampling_frequency_ok()) scr_->sweep.invalidate_rates();
+            scr_->sweep.start(due_sweep_);
+        }
+    } else if (radio_due_) {
+        set_radio(radio_);
+    }
 }
 
 void RfiHuntView::audio(bool on) {
@@ -608,6 +656,7 @@ void RfiHuntView::on_slice(const SpecAnSliceMessage& m) {
 }
 
 void RfiHuntView::on_frame_sync() {
+    image_step();
     const uint32_t now = now_ms();
     if (scr_ && radio_ == Radio::Sweep && scr_->sweep.sweeping()) scr_->sweep.on_frame();
     tone_frame(now);

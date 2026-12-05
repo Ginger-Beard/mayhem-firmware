@@ -43,12 +43,17 @@ void SigdetMeterProcessor::execute(const buffer_c8_t& buffer) {
             hop_skips_++;
         } else {
             meter_.feed(reinterpret_cast<const int8_t*>(buffer.p), buffer.count);
+            if (fold_on_ && fold_.ready()) send_fold();
+            sigdet::MeterReport r;
             if (hum_on_) {
+                if (fold_on_ && meter_.take(r)) {
+                    hum_.add_clip(r.clip);
+                    send_meter(r);
+                }
                 sigdet::HumLevels lv;
                 if (hum_.poll(ladder_, meter_, lv)) send_hum(lv);
-            } else {
-                sigdet::MeterReport r;
-                if (meter_.take(r)) send_meter(r);
+            } else if (meter_.take(r)) {
+                send_meter(r);
             }
         }
     }
@@ -60,11 +65,14 @@ void SigdetMeterProcessor::execute(const buffer_c8_t& buffer) {
 }
 
 /* A fresh boxcar and pulse detector (a retune or a bandwidth change); with
- * FLAG_HUM a fresh ladder too. */
+ * FLAG_HUM a fresh ladder, with FLAG_FOLD a fresh fold (its phase from this
+ * block on), too. */
 void SigdetMeterProcessor::apply_config() {
     config_pending_ = false;
     meter_.set_hum(nullptr);
+    meter_.set_fold(nullptr);
     hum_on_ = false;
+    fold_on_ = false;
     if (req_mode_ != SignatureDetectConfigMessage::MODE_METER) {
         mode_ = SignatureDetectConfigMessage::MODE_IDLE;
         return;
@@ -73,6 +81,12 @@ void SigdetMeterProcessor::apply_config() {
     if (req_flags_ & SignatureDetectConfigMessage::FLAG_HUM) {
         hum_.begin(ladder_, meter_);
         hum_on_ = true;
+    }
+    if ((req_flags_ & SignatureDetectConfigMessage::FLAG_FOLD) && req_fold_ns_) {
+        fold_.configure(req_fold_ns_, sigdet::kHumWindowBlocks);
+        meter_.set_fold(&fold_);
+        fold_message.window = 0;
+        fold_on_ = true;
     }
     settle_left_ = settle_buffers;
     mode_ = SignatureDetectConfigMessage::MODE_METER;
@@ -102,6 +116,19 @@ void SigdetMeterProcessor::send_hum(const sigdet::HumLevels& levels) {
     m.window = hum_.window();
     m.log2d = meter_.log2d();
     hum_windows_++;
+    push(m);
+}
+
+/* One fold window to the M0, then the next window starts (the phase runs on). */
+void SigdetMeterProcessor::send_fold() {
+    auto& m = fold_message;
+    m.t_ms = t_ms_;
+    m.period_ns = req_fold_ns_;
+    for (size_t i = 0; i < rfi::kFoldBins; i++) m.bins_cdb[i] = sigdet::PowerMeter::to_cdb(fold_.mean(i));
+    m.blocks = static_cast<uint16_t>(fold_.blocks());
+    if (m.window < 0xFF) m.window++;
+    m.log2d = meter_.log2d();
+    fold_.restart();
     push(m);
 }
 
@@ -168,6 +195,7 @@ void SigdetMeterProcessor::on_message(const Message* const message) {
             req_mode_ = m.mode;
             req_channel_ = m.channel;
             req_flags_ = m.flags;
+            req_fold_ns_ = m.fold_period_ns;
             __asm__ volatile("" ::: "memory"); /* every req_ field written before the flag */
             config_pending_ = true;
             break;

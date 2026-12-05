@@ -19,7 +19,7 @@
  * Boston, MA 02110-1301, USA.
  */
 
-/* Characterise: what is the target? The PSDT meter runs with its mains hum
+/* Characterise: what is the target? The PSDM meter runs with its mains hum
  * ladder and the fold (FLAG_HUM | FLAG_FOLD) at the target; the meter reports
  * go on, so the Hunt history and tone carry on underneath.
  * - Hum ladder: harmonics 1..12 of the region's mains frequency (bright) and

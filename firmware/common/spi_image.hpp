@@ -145,6 +145,8 @@ constexpr image_tag_t image_tag_subghz_chat{'P', 'C', 'H', 'T'};
 constexpr image_tag_t image_tag_signature_detect{'P', 'S', 'D', 'T'};
 /* Signature Detect's fox hunt image (meter, mains hum check): HackRF Pro only. */
 constexpr image_tag_t image_tag_sigdet_meter{'P', 'S', 'D', 'M'};
+/* RFI Hunt's sweep image (spectrum sweep only): HackRF Pro only. */
+constexpr image_tag_t image_tag_rfi_scan{'P', 'R', 'F', 'I'};
 
 constexpr image_tag_t image_tag_noop{'P', 'N', 'O', 'P'};
 

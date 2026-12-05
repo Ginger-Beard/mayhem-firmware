@@ -35,10 +35,14 @@
  *     a least squares fix;
  *   Log: CSV log status, event marks, KML / GPX export, setup.
  *
- * HackRF Pro only: everything runs on the Signature Detect baseband (PSDT:
- * the track meter, its hum ladder and fold, the sweep engine) and keeps its
- * big tables in the M4 RAM that image lends the app (Scratch below), not on
- * the M0 heap. Elsewhere the app is a stub.
+ * HackRF Pro only: two baseband images, switched by the app on the next
+ * frame after the radio changes (image_step): the fox hunt image of
+ * Signature Detect (PSDM: the meter, its hum ladder and fold) for Hunt,
+ * Characterise and Bearings, and its own sweep image (PRFI: the spectrum
+ * sweep) for Survey and Characterise's comb and Verify sweeps. The big
+ * tables live in the M4 RAM both images lend the app at the same place and
+ * keep across the switch (Scratch below, sigdet_keep.hpp), not on the M0
+ * heap. Elsewhere the app is a stub.
  *
  * Position and heading: from the ESP32 add-on module (GPS, compass) when one
  * is fitted, detected at run time (rfi_pos.hpp); the app works without it,
@@ -149,9 +153,10 @@ struct MarkRec {
     char text[24];
 };
 
-/* Big tables, in the M4 RAM PSDT lends the app (SignatureDetectStatsMessage::
- * scratch, from its first stats message on): never on the M0 heap. The
- * spec_an::Sweep must be there anyway (the M4 writes its points). */
+/* Big tables, in the M4 RAM the images lend the app (SignatureDetectStats-
+ * Message::scratch, from the first stats message on; the same block in PSDM
+ * and PRFI, kept across a switch): never on the M0 heap. The spec_an::Sweep
+ * must be there anyway (PRFI's engine writes its points). */
 struct Scratch {
     spec_an::Sweep sweep{};
     SurveyTraces survey{};
@@ -306,6 +311,19 @@ class RfiHuntView : public View {
     Scratch* scr_{nullptr};
     SignatureDetectStatsMessage stats_{};
     Radio radio_{Radio::Meter};
+    /* Baseband image running: PSDM for the meter, PRFI for sweeps. A radio
+     * change that needs the other one is applied by image_step() on the next
+     * frame (baseband::shutdown() resets the application queue, so never
+     * from a baseband message's handler, where set_radio / start_sweep are
+     * also called). */
+    enum class Image : uint8_t {
+        Fox,  /* PSDM */
+        Scan, /* PRFI */
+    };
+    Image image_{Image::Fox};
+    bool radio_due_{false};               /* set_radio(radio_) once PSDM runs */
+    bool sweep_due_{false};               /* due_sweep_ once PRFI runs */
+    spec_an::Sweep::Params due_sweep_{};
     Screen* screen_{nullptr};
     rf::Frequency pending_freq_{0}; /* the shell's setfreq while a screen is open: applied on return */
     int32_t comp_ref_db_{0};
@@ -379,6 +397,7 @@ class RfiHuntView : public View {
     void write_line(const char* line);
     void audio(bool on);
     void push_screen(uint8_t which);
+    void image_step();
     void load_ref_fold();
 
     /* Top row as in the stock RX apps: gains and amp (wheel adjustable,
