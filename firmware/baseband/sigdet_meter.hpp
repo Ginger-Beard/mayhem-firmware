@@ -19,9 +19,10 @@
  * Boston, MA 02110-1301, USA.
  */
 
-/* Track meter of the Signature Detect baseband (PSDT MODE_METER): gap-free
- * channel power at one frequency for fox hunting. Header only, no ChibiOS
- * (host tested).
+/* Channel power meter of the Signature Detect fox hunt baseband (PSDM
+ * MODE_METER, proc_sigdet_meter.hpp) and of the detection baseband's hum
+ * dwells (PSDT MODE_METER with FLAG_HUM): gap-free channel power at one
+ * frequency. Header only, no ChibiOS (host tested).
  *
  * Input: 4 Msps int8 I/Q with the target at +fs/4 (the M0 tunes target as for
  * the BLE and pattern modes, sigdet_dsp.hpp "Where the channel sits"). Each sample
@@ -45,8 +46,10 @@
  * the last one and the last pulse width, to a block (256 us).
  *
  * Hum check (set_hum): every block's power also goes into a mains ladder
- * (sigdet_hum.hpp), which lives in memory lent by the Wi-Fi hand-off
- * (sigdet_wifi_slots.hpp). configure() disconnects it. */
+ * (sigdet_hum.hpp), whose ~1 s windows HumWindows below ends. Where the
+ * ladder lives is the image's: in PSDT the memory lent by the Wi-Fi hand-off
+ * (sigdet_wifi_slots.hpp HumDwell), in PSDM its own. configure()
+ * disconnects it. */
 
 #ifndef __SIGDET_METER_HPP__
 #define __SIGDET_METER_HPP__
@@ -283,6 +286,44 @@ class PowerMeter {
             }
         return v[nring_ / 2];
     }
+};
+
+/* The hum check's windows over a meter's block powers, baseband thread only:
+ * the meter feeds the ladder (set_hum), this ends its ~1 s windows and keeps
+ * the meter's clip counts for each. The processors and the host tests run
+ * exactly this. */
+class HumWindows {
+   public:
+    /* After meter.configure(): a fresh ladder, fed by the meter from now on. */
+    void begin(HumLadder& h, PowerMeter& meter) {
+        h.configure(kHumBlockRate, kHumWindowBlocks);
+        meter.set_hum(&h);
+        window_ = 0;
+        clip_ = clip_sum_ = 0;
+        mean_ = 0.0f;
+    }
+    /* After each meter.feed() (which also feeds the ladder): true when a
+     * ladder window ended: lv, and window() / mean() / clip() for it. The
+     * meter's own reports are taken and dropped (only their clip counts are
+     * kept). */
+    bool poll(HumLadder& h, PowerMeter& meter, HumLevels& lv) {
+        MeterReport r;
+        if (meter.take(r)) clip_sum_ += r.clip;
+        if (!h.take(lv)) return false;
+        if (window_ < 0xFF) window_++;
+        mean_ = h.window_mean();
+        clip_ = clip_sum_;
+        clip_sum_ = 0;
+        return true;
+    }
+    uint8_t window() const { return window_; } /* windows ended, 1-based */
+    float mean() const { return mean_; }       /* the last window's mean block power */
+    uint32_t clip() const { return clip_; }    /* raw samples at |x| >= 120 in about the last window */
+
+   private:
+    uint8_t window_{0};
+    float mean_{0.0f};
+    uint32_t clip_{0}, clip_sum_{0};
 };
 
 } /* namespace sigdet */

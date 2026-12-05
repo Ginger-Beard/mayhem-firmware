@@ -575,12 +575,33 @@ DeclareTargets(PPVW protoview)
 
 
 ### Signature Detect (BLE Remote ID demodulator + spectrum sweep engine)
+# HackRF Pro: linked with the M4 RAM shortened by SIGDET_KEEP_SIZE, the RAM
+# the image lends the app (common/sigdet_keep.hpp), which so survives the
+# switch to the fox hunt image below and back.
 
 set(MODE_CPPSRC
 	proc_signature_detect.cpp
 	spec_an_engine.cpp
 )
 DeclareTargets(PSDT signature_detect)
+
+if(BOARD STREQUAL "PRALINE")
+	set(SIGDET_KEEP_SIZE 22528)
+	math(EXPR SIGDET_M4_RAM "${M4_RAM_SIZE} - ${SIGDET_KEEP_SIZE}")
+	target_compile_definitions(baseband_signature_detect.elf PUBLIC "-DSIGDET_KEEP_SIZE=${SIGDET_KEEP_SIZE}")
+	target_link_options(baseband_signature_detect.elf PRIVATE "-Wl,--defsym=LD_M4_RAM_LEN=${SIGDET_M4_RAM}")
+
+	### Signature Detect fox hunt (HackRF Pro): one frequency, the meter and
+	### its mains hum check, for the fox hunt views. Loaded by the app when
+	### such a view opens; keeps the same lent RAM as PSDT.
+
+	set(MODE_CPPSRC
+		proc_sigdet_meter.cpp
+	)
+	DeclareTargets(PSDM sigdet_meter)
+	target_compile_definitions(baseband_sigdet_meter.elf PUBLIC "-DSIGDET_KEEP_SIZE=${SIGDET_KEEP_SIZE}")
+	target_link_options(baseband_sigdet_meter.elf PRIVATE "-Wl,--defsym=LD_M4_RAM_LEN=${SIGDET_M4_RAM}")
+endif()
 
 
 

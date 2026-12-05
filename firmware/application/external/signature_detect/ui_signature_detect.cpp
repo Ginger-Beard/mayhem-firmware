@@ -516,8 +516,8 @@ SignatureDetectView::SignatureDetectView(NavigationView& nav)
            {"man_lon"sv, &opt_.man_lon},
            {"man_meta"sv, &opt_.man_meta},
            {"sig_class"sv, &sig_name_},
-           {"trk_khz"sv, &trk_khz_},
-           {"trk_opt"sv, &trk_opt_}}} {
+           {"fox_khz"sv, &fox_khz_},
+           {"fox_opt"sv, &fox_opt_}}} {
     /* First start after the rename (Drone Detect -> Signature Detect): the
      * old settings file, read into the same fields and the radio model. */
     bool settings_loaded = settings_.loaded();
@@ -532,10 +532,22 @@ SignatureDetectView::SignatureDetectView(NavigationView& nav)
              {"man_lon"sv, &opt_.man_lon},
              {"man_meta"sv, &opt_.man_meta},
              {"sig_class"sv, &sig_name_},
-             {"trk_khz"sv, &trk_khz_},
-             {"trk_opt"sv, &trk_opt_}}};
+             {"trk_khz"sv, &fox_khz_},
+             {"trk_opt"sv, &fox_opt_}}};
         settings_loaded = old.loaded();
     }
+    /* The fox hunt keys were trk_khz / trk_opt before 2026-12 ("Track"):
+     * read the old ones (read only) when the new ones are absent; only the
+     * new ones are written back. */
+    if (fox_khz_ == kNoSetting || fox_opt_ == kNoSetting) {
+        uint32_t old_khz = kNoSetting, old_opt = kNoSetting;
+        SettingBindings old_keys{{"trk_khz"sv, &old_khz}, {"trk_opt"sv, &old_opt}};
+        load_settings("rx_sig_detect"sv, old_keys);
+        if (fox_khz_ == kNoSetting) fox_khz_ = old_khz;
+        if (fox_opt_ == kNoSetting) fox_opt_ = old_opt;
+    }
+    if (fox_khz_ == kNoSetting) fox_khz_ = 462160;
+    if (fox_opt_ == kNoSetting) fox_opt_ = 0x4405;
     /* "opts" is new: an older settings file leaves the defaults; whatever was
      * read, keep every flag in its range. */
     memcpy(&opt_.alert, &opts_, sizeof(opts_));
@@ -1201,7 +1213,7 @@ void SignatureDetectView::next_phase() {
 
 /* The dwell in progress ends: its airtime, its end processing (sweep
  * dwell: tracks; pattern dwell: the scan's verdict; DroneID: the detector
- * stops before any rate switch). The track view's pause has nothing to end. */
+ * stops before any rate switch). The fox hunt view's pause has nothing to end. */
 void SignatureDetectView::end_phase() {
     const uint8_t prev = phase_band_;
     const systime_t now = chTimeNow();
@@ -1520,7 +1532,7 @@ bool SignatureDetectView::scan_on() const {
 }
 
 /* The engine goes into the map's part of PSDT's lent RAM (free while no map
- * is open; a map or the track view pauses the RF and takes it back), its
+ * is open; a map or the fox hunt view pauses the RF and takes it back), its
  * per-window work into the RF engine's arrays (rf_memory first). */
 bool SignatureDetectView::scan_memory(bool on, uint8_t why) {
     constexpr size_t kScanAt = SignatureDetectStatsMessage::kScratchRf;
@@ -2043,10 +2055,17 @@ void SignatureDetectView::on_frame_sync() {
     if (log_open_ && !SigdetMapView::alive() && !sig_scan_pending_) open_log(); /* not into the heap an open map still needs */
     if (sweeping() && sweep_) sweep_->on_frame();
     /* Dwells by the clock: the frame rate differs between LCDs. While the
-     * track view is open the cycle stays paused (kTrack). */
+     * fox hunt view is open the cycle stays paused (kTrack). */
     const systime_t now = chTimeNow();
     if (phase_band_ == kTrack) {
-        if (track_) track_->frame(uptime_ms());
+        if (track_) {
+            track_->frame(uptime_ms());
+        } else if (fox_back_) {
+            fox_back_ = false;
+            switch_image(false);
+            phase_t0_ = chTimeNow();
+            next_phase();
+        }
     } else if (now - phase_t0_ >= phase_dwell_ms_ || rf_full_) {
         next_phase();
     }
@@ -2181,7 +2200,7 @@ void SignatureDetectView::on_rid(const SignatureDetectRidMessage& message) {
         odid = nullptr;
         rid_skip_++;
     }
-    /* Track view on a BLE target: its packets feed the meter; nothing else
+    /* Fox hunt view on a BLE target: its packets feed the meter; nothing else
      * of the (target-only or pass-all) stream goes to rules or survey. */
     if (track_ && phase_band_ == kTrack) {
         const TrackTarget& t = track_->target();
@@ -2299,6 +2318,13 @@ void SignatureDetectView::wifi_raw_line(const SignatureDetectWifiMessage& messag
 }
 
 void SignatureDetectView::on_stats(const SignatureDetectStatsMessage& message) {
+    /* The lent RAM, zeroed once (as PSDT's .bss used to be at its start):
+     * it now outlives the images, and before this app it was another app's.
+     * An image switch keeps it, and its address. */
+    if (!scratch_cleared_ && message.scratch && message.scratch_size) {
+        memset(message.scratch, 0, message.scratch_size);
+        scratch_cleared_ = true;
+    }
     /* All but the Message header (its const id is the same anyway). */
     memcpy(reinterpret_cast<uint8_t*>(&stats_) + sizeof(Message), reinterpret_cast<const uint8_t*>(&message) + sizeof(Message),
            sizeof(stats_) - sizeof(Message));
@@ -3111,7 +3137,7 @@ void SignatureDetectView::refresh_status() {
     else if (phase_band_ == kDid)
         f.s("DJI").d(tune::kDidChannelsKhz[did_cursor_] / 1000);
     else if (phase_band_ == kTrack)
-        f.s("TRACK");
+        f.s("FOX");
     else if (phase_band_ == kZw)
         f.s("ZW").d(sig_ready() ? sig_mem_->cls.zw.f_khz / 1000 : 908);
     else if (phase_band_ == kScan)
@@ -3289,8 +3315,9 @@ DetailView::DetailView(NavigationView& nav, SignatureDetectView& main, Entity::K
         n.pop();
         main.capture(c);
     };
-    /* Track this detection (its frequency, its BLE address or rule): this
-     * view goes first (heap), the track view then returns to the list. */
+    /* Fox hunt on this detection (its frequency, its BLE address or rule):
+     * this view goes first (heap), the fox hunt view then returns to the
+     * list. */
     button_track_.on_select = [this, &nav](Button&) {
         auto& main = main_;
         auto& n = nav;
@@ -3795,9 +3822,9 @@ void SignatureDetectView::zw_row(const char* event, const ZwNet& n, const ZwHead
     log_line(row);
 }
 
-/* ---------------------------------------------------------------- track (fox hunt) */
+/* ---------------------------------------------------------------- fox hunt */
 
-/* What the track view locks onto for a detection: a frequency (sweep track,
+/* What the fox hunt view locks onto for a detection: a frequency (sweep track,
  * NB rule, pattern channel, DroneID centre, Wi-Fi channel 6) or a BLE
  * advertiser (its address; for a signature rule hit also the rule, for
  * rotating addresses). */
@@ -3865,8 +3892,12 @@ bool SignatureDetectView::target_of(const Entity& e, TrackTarget& t) const {
 }
 
 /* The cycle pauses (the dwell in progress ends as at a switch), 4 Msps, and
- * the track view opens; track_end() resumes the cycle. Not while a map is
- * open; not when the heap cannot take the view (operator new would halt). */
+ * the fox hunt view opens; track_end() resumes the cycle. A frequency target
+ * runs on the fox hunt image (PSDM), loaded here; BLE, Z-Wave and FSK
+ * targets on PSDT's receivers. Not while a map is open; not when the heap
+ * cannot take the view (operator new would halt). Called from button
+ * handlers (UI events) only: the image switch must not run inside the
+ * baseband message queue's handler (switch_image). */
 void SignatureDetectView::open_track(const TrackTarget& t) {
     if (track_ || SigdetMapView::alive()) return;
     if (!heap_fits(sizeof(TrackView), 1024)) {
@@ -3880,8 +3911,42 @@ void SignatureDetectView::open_track(const TrackTarget& t) {
     phase_t0_ = chTimeNow();
     receiver_model.set_sampling_rate(sampling_rate);
     if (sweep_) sweep_->invalidate_rates();
+    fox_back_ = false; /* still on PSDM from a view closed less than a frame ago: it stays */
+    if (t.kind == TrackTarget::FREQ && fox_image_ok()) switch_image(true);
     track_ = nav_.push<TrackView>(*this, t);
     refresh_status();
+}
+
+/* The firmware has the fox hunt image (it is built in with the app on the
+ * HackRF Pro; a build without it hunts nothing on frequency targets). */
+bool SignatureDetectView::fox_image_ok() const {
+    const auto* chunk = reinterpret_cast<const spi_flash::chunk_t*>(spi_flash::images.base());
+    while (chunk->tag) {
+        if (chunk->tag == spi_flash::image_tag_sigdet_meter) return true;
+        chunk = chunk->next();
+    }
+    return false;
+}
+
+/* PSDT <-> PSDM. baseband::shutdown() resets the application queue, so this
+ * runs from UI event context only (a button, the frame handler), never from
+ * a baseband message's handler (the queue's handle() loop would skip past
+ * its reset). The radio stays on; the lent RAM is the same block in both
+ * images and stays (sigdet_keep.hpp); the M4's counters restart at 0. The
+ * caller configures the new image (the fox hunt view's retune, or the
+ * cycle's next dwell). */
+void SignatureDetectView::switch_image(bool fox) {
+    if (fox == fox_image_) return;
+    baseband::shutdown();
+    baseband::run_image(fox ? spi_flash::image_tag_sigdet_meter : spi_flash::image_tag_signature_detect);
+    fox_image_ = fox;
+    restart_counters();
+}
+
+/* A new image's counters start at 0: the 32-bit totals go on from there. */
+void SignatureDetectView::restart_counters() {
+    for (Wide16* w : {&w_drops_, &w_drops_ble_, &w_drops_sweep_, &w_drops_switch_, &w_drops_pat_, &w_drops_wifi_, &w_qf_, &w_qf_rid_, &w_other_dup_, &w_other_qf_})
+        w->prev = 0;
 }
 
 /* Radio and baseband for the target: MODE_METER at f (boxcar 2^log2d), or
@@ -3909,11 +3974,17 @@ void SignatureDetectView::track_radio(const TrackTarget& t, uint8_t ble_channel)
     }
 }
 
-/* The track view closed: the cycle resumes (a BLE dwell first). */
+/* The fox hunt view closed: the cycle resumes (a BLE dwell first). From the
+ * fox hunt image the frame handler loads PSDT first (the view may close
+ * from anywhere; when the app closes too, nothing is loaded). */
 void SignatureDetectView::track_end() {
     track_ = nullptr;
     if (phase_band_ != kTrack) return;
     phase_t0_ = chTimeNow();
+    if (fox_image_) {
+        fox_back_ = true;
+        return;
+    }
     next_phase();
 }
 
@@ -4054,7 +4125,7 @@ TrackView::TrackView(NavigationView& nav, SignatureDetectView& main, const Track
     field_freq_.set_value(static_cast<rf::Frequency>(target_.f_khz) * 1000);
     field_freq_.on_change = [this](rf::Frequency f) {
         target_.f_khz = static_cast<uint32_t>(f / 1000);
-        main_.trk_khz_ = target_.f_khz;
+        main_.fox_khz_ = target_.f_khz;
         stats_.clear(main_.uptime_ms());
         retune();
         show_target();
@@ -4066,7 +4137,7 @@ TrackView::TrackView(NavigationView& nav, SignatureDetectView& main, const Track
     field_bw_.set_selected_index(target_.bw < kTrackBws ? target_.bw : 0, false);
     field_bw_.on_change = [this](size_t i, OptionsField::value_t) {
         target_.bw = static_cast<uint8_t>(i);
-        main_.trk_opt_ = (main_.trk_opt_ & ~3u) | static_cast<uint32_t>(i & 3);
+        main_.fox_opt_ = (main_.fox_opt_ & ~3u) | static_cast<uint32_t>(i & 3);
         stats_.clear(main_.uptime_ms());
         retune();
         show_target();
@@ -4078,20 +4149,20 @@ TrackView::TrackView(NavigationView& nav, SignatureDetectView& main, const Track
         retune();
         show_target();
     };
-    field_sq_.set_value(static_cast<int32_t>((main_.trk_opt_ >> 8) & 0xFF) - 128);
+    field_sq_.set_value(static_cast<int32_t>((main_.fox_opt_ >> 8) & 0xFF) - 128);
     field_sq_.on_change = [this](int32_t v) {
-        main_.trk_opt_ = (main_.trk_opt_ & ~0xFF00u) | (static_cast<uint32_t>(v + 128) & 0xFF) << 8;
+        main_.fox_opt_ = (main_.fox_opt_ & ~0xFF00u) | (static_cast<uint32_t>(v + 128) & 0xFF) << 8;
     };
-    check_beep_.set_value((main_.trk_opt_ & 4) != 0);
+    check_beep_.set_value((main_.fox_opt_ & 4) != 0);
     check_beep_.on_select = [this](Checkbox&, bool v) {
-        main_.trk_opt_ = v ? (main_.trk_opt_ | 4u) : (main_.trk_opt_ & ~4u);
+        main_.fox_opt_ = v ? (main_.fox_opt_ | 4u) : (main_.fox_opt_ & ~4u);
         if (v && !audio_started_ && !main_.audio_on_) {
             audio::set_rate(audio::Rate::Hz_24000);
             audio::output::start();
             audio_started_ = true;
         }
     };
-    if ((main_.trk_opt_ & 4) && !main_.audio_on_) {
+    if ((main_.fox_opt_ & 4) && !main_.audio_on_) {
         audio::set_rate(audio::Rate::Hz_24000);
         audio::output::start();
         audio_started_ = true;
@@ -4114,7 +4185,7 @@ TrackView::TrackView(NavigationView& nav, SignatureDetectView& main, const Track
         auto& main = main_;
         auto& n = nav_;
         CaptureContext c{};
-        main_.capture_base(c, target_.kind == TrackTarget::FREQ ? "track" : (target_.kind == TrackTarget::ZW_NET ? "zwave" : (target_.kind == TrackTarget::FSK_RULE ? "fsk" : "ble")), target_.label,
+        main_.capture_base(c, target_.kind == TrackTarget::FREQ ? "fox" : (target_.kind == TrackTarget::ZW_NET ? "zwave" : (target_.kind == TrackTarget::FSK_RULE ? "fsk" : "ble")), target_.label,
                            main_.uptime_ms());
         main_.capture_of_target(target_, c);
         n.pop();
@@ -4125,11 +4196,11 @@ TrackView::TrackView(NavigationView& nav, SignatureDetectView& main, const Track
     retune();
     show_target();
     update_status();
-    log_row("TRK_START");
+    log_row("FOX_START");
 }
 
 TrackView::~TrackView() {
-    log_row("TRK_STOP");
+    log_row("FOX_STOP");
     if (audio_started_ && !main_.audio_on_) audio::output::stop();
     main_.track_end();
 }
@@ -4230,9 +4301,14 @@ void TrackView::update_status() {
     {
         Line& l = status_lines_[0];
         Fmt f{l.text, sizeof(l.text)};
-        f.s("Detection PAUSED  M4 ").d(main_.stats_.cpu_pct).c('%');
-        if (target_.kind == TrackTarget::FREQ && last_.mean_cdb > -12000) f.s(" avg ").d(last_.mean_cdb / 100);
-        l.color = Color::yellow();
+        if (target_.kind == TrackTarget::FREQ && !main_.fox_image_) {
+            f.s("No fox hunt image (PSDM)");
+            l.color = Color::red();
+        } else {
+            f.s("Detection PAUSED  M4 ").d(main_.stats_.cpu_pct).c('%');
+            if (target_.kind == TrackTarget::FREQ && last_.mean_cdb > -12000) f.s(" avg ").d(last_.mean_cdb / 100);
+            l.color = Color::yellow();
+        }
     }
     Line& l = status_lines_[1];
     Fmt f{l.text, sizeof(l.text)};
@@ -4261,10 +4337,10 @@ void TrackView::update_status() {
 
 void TrackView::second() {
     update_status();
-    if (main_.log_on()) log_row("TRK");
+    if (main_.log_on()) log_row("FOX");
 }
 
-/* TRK row, once a second while the log is on (and TRK_START / TRK_STOP):
+/* FOX row, once a second while the log is on (and FOX_START / FOX_STOP):
  * the target, the strongest level of the second, peak hold / min / max,
  * gains, CLIP, pulses (frequency: pulse_ms / width_ms 0 unless the gate holds
  * a regular train, pulse_st none | wait | irr | ok) or packets (BLE); own
@@ -4286,7 +4362,7 @@ void TrackView::log_row(const char* event) {
         f.s("fsk").d(target_.rule + 1);
     else
         f.s("rule").d(target_.rule);
-    f.c(',').s(target_.label, Fmt::Esc::Csv).s(",track,");
+    f.c(',').s(target_.label, Fmt::Esc::Csv).s(",fox,");
     if (freq)
         f.d(target_.f_khz).c(',').d(kTrackBwKhz[target_.bw < kTrackBws ? target_.bw : 0]);
     else
@@ -4421,7 +4497,7 @@ TargetView::TargetView(NavigationView& nav, SignatureDetectView& main)
     /* Item 0: the typed frequency; then the survey's unknowns, newest first. */
     Item m{};
     m.kind = 0;
-    m.f_khz = main_.trk_khz_;
+    m.f_khz = main_.fox_khz_;
     items_[n_++] = m;
     const uint32_t now = main_.uptime_ms();
     if (main_.sig_mem_) {
@@ -4549,7 +4625,7 @@ void TargetView::fill(CaptureContext& c, TrackTarget& t, const Item& it) const {
     } else {
         t.kind = TrackTarget::FREQ;
         t.f_khz = it.f_khz;
-        t.bw = static_cast<uint8_t>(it.kind == 1 ? track_bw_for(it.bw_khz) : (main_.trk_opt_ & 3));
+        t.bw = static_cast<uint8_t>(it.kind == 1 ? track_bw_for(it.bw_khz) : (main_.fox_opt_ & 3));
         Fmt{t.label, sizeof(t.label)}.s(it.kind == 1 ? "energy" : "manual");
     }
     char label[24];
@@ -4596,7 +4672,7 @@ void TargetView::show() {
     const Item& it = items_[i];
     auto line = [this](size_t k) { return Fmt{lines_[k].text, sizeof(lines_[k].text)}; };
     if (it.kind == 0) {
-        line(0).s("Typed frequency (Track view:");
+        line(0).s("Typed frequency (Fox Hunt:");
         line(1).s("edit it there; Capture: in");
         line(2).s("the capture view)");
     } else if (it.kind == 1) {

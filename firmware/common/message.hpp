@@ -2184,15 +2184,15 @@ struct SignatureDetectConfigMessage : public Message {
     static constexpr uint8_t MODE_GFSK_PATTERN = 4;  // 4 Msps GFSK front end, sync word search (sync_* below)
     static constexpr uint8_t MODE_DSSS = 5;          // 4 Msps 802.11b 1 Mb/s receiver on a slice of a Wi-Fi channel (Wi-Fi Remote ID)
     static constexpr uint8_t MODE_FSK = 8;           // 4 Msps narrowband FSK frame receiver (sigdet_fsk_rx.hpp) with the rules of *fsk (Z-Wave R1 is one), the M0 tunes target = the rules' f; channel: the app's tag
-    static constexpr uint8_t MODE_METER = 7;         // 4 Msps track meter (fox hunt): gap-free power at the target, channel = log2 of the boxcar (2, 4, 6, 8)
+    static constexpr uint8_t MODE_METER = 7;         // 4 Msps meter (fox hunt image PSDM; in PSDT only with FLAG_HUM): gap-free power at the target, channel = log2 of the boxcar (2, 4, 6, 8)
     static constexpr uint8_t MODE_DRONEID = 6;       // 15.36 Msps DJI DroneID burst detector (presence only), LO on the DroneID centre (HackRF Pro only)
     static constexpr uint8_t FLAG_PASS_ALL = 0x01;   // BLE: forward every CRC valid advert, not only Remote ID (never in MODE_DSSS)
     static constexpr uint8_t FLAG_RESET_STATS = 0x02;
     static constexpr uint8_t FLAG_CONJUGATE = 0x04;    // bring-up aid: mirror the spectrum (I/Q swapped)
     static constexpr uint8_t FLAG_WIFI_LEGACY = 0x08;  // MODE_DSSS bench aid: also forward French / legacy DJI drone IEs (raw)
-    static constexpr uint8_t FLAG_TARGET = 0x80;       // MODE_GFSK_BLE: forward every advert of AdvA = sync_hi:sync_lo (low 48 bits, MSB first) and nothing else (track view)
+    static constexpr uint8_t FLAG_TARGET = 0x80;       // MODE_GFSK_BLE: forward every advert of AdvA = sync_hi:sync_lo (low 48 bits, MSB first) and nothing else (fox hunt view)
     static constexpr uint8_t FLAG_FWD_ADV = 0x40;      // MODE_GFSK_BLE: also forward other CRC valid adverts with AdvData (SOURCE_BLE_OTHER; deduplicated per address and payload for 1 s, rate capped)
-    static constexpr uint8_t FLAG_HUM = 0x10;          // MODE_METER (HackRF Pro): the mains hum check on the block powers (sigdet_hum.hpp; its ladder in the idle Wi-Fi slots), SignatureDetectHumMessage per ~1 s window, no meter reports
+    static constexpr uint8_t FLAG_HUM = 0x10;          // MODE_METER (HackRF Pro): the mains hum check on the block powers (sigdet_hum.hpp; PSDT: its ladder in the idle Wi-Fi slots), SignatureDetectHumMessage per ~1 s window, no meter reports
     static constexpr uint8_t SEARCH_SHIFT = 4;         // MODE_DSSS flags bits 4-5: search phases - 1 (1..3 = 2..4), 0 = the image's default (bring-up)
     static constexpr uint8_t SEARCH_MASK = 0x30;
     static constexpr uint8_t PAT_INVERT = 0x01;   // pat_flags bit 0: negative deviation
@@ -2277,7 +2277,8 @@ struct SignatureDetectStatsMessage : public Message {
     uint16_t cpu_pct{0};  // share of the M4 spent in execute() over the period
     uint8_t chan{0};
     uint8_t mode{0};
-    /* Diagnostics. Counters are since the last FLAG_RESET_STATS, max_* since the last stats message. */
+    /* Diagnostics. Counters are since the last FLAG_RESET_STATS or the image's start (an image switch restarts
+     * them all at 0), max_* since the last stats message. */
     uint32_t triggers{0};        // access address pattern matches that ran the soft check
     uint32_t len_bad{0};         // syncs that failed the length check
     uint16_t max_exec_us{0};     // longest execute()
@@ -2292,7 +2293,7 @@ struct SignatureDetectStatsMessage : public Message {
     uint16_t dup_suppressed{0};  // Remote ID frames not forwarded: same advert within 300 ms
     uint16_t rate_capped{0};     // frames not forwarded: over 8 per 100 ms
     uint16_t scratch_size{0};    // bytes at scratch: M4 RAM the app may use as working memory (never touched by the M4)
-    uint8_t* scratch{nullptr};   // valid while the PSDT image runs
+    uint8_t* scratch{nullptr};   // valid while the PSDT or PSDM image runs; HackRF Pro: the same block in both, kept across a switch between them (sigdet_keep.hpp)
     /* Drops by phase (the sum is `drops`): demodulating BLE, sweeping, or within 8 buffers of
      * a phase change (sample rate switch). */
     uint16_t drops_ble{0};
@@ -2391,7 +2392,7 @@ struct SignatureDetectDroneIdMessage : public Message {
     uint8_t tag{0};        // SignatureDetectConfigMessage::channel of the dwell
 };
 
-// Track meter report (MODE_METER, sigdet_meter.hpp), every ~50 ms. M4 -> M0.
+// Meter report of the fox hunt image (PSDM MODE_METER, sigdet_meter.hpp), every ~50 ms. M4 -> M0.
 struct SignatureDetectMeterMessage : public Message {
     constexpr SignatureDetectMeterMessage()
         : Message{ID::SignatureDetectMeter} {}

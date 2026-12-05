@@ -166,9 +166,10 @@ class WifiSlots {
 static_assert(sizeof(HumLadder) <= WifiSlots::kBytes, "the hum ladder must fit in the Wi-Fi slots");
 static_assert(alignof(HumLadder) <= alignof(WifiSlot), "the hum ladder's alignment must fit the Wi-Fi slots'");
 
-/* The hum dwell on the M4 (MODE_METER with FLAG_HUM), baseband thread only:
- * the meter's 256 us block powers into a ladder in the lent slots. The
- * processor and the host tests run exactly this. */
+/* The hum dwell on the M4 (PSDT MODE_METER with FLAG_HUM), baseband thread
+ * only: the meter's 256 us block powers into a ladder in the lent slots
+ * (HumWindows, sigdet_meter.hpp, ends its windows). The processor and the
+ * host tests run exactly this. */
 class HumDwell {
    public:
     /* After meter.configure(): false while a frame is waiting or being
@@ -177,11 +178,7 @@ class HumDwell {
     bool begin(WifiSlots& slots, PowerMeter& meter) {
         HumLadder* h = slots.lend_hum();
         if (!h) return false;
-        h->configure(kHumBlockRate, kHumWindowBlocks);
-        meter.set_hum(h);
-        window_ = 0;
-        clip_ = clip_sum_ = 0;
-        mean_ = 0.0f;
+        w_.begin(*h, meter);
         return true;
     }
     /* After each meter.feed() of the dwell (which also feeds the ladder):
@@ -191,14 +188,7 @@ class HumDwell {
     bool poll(WifiSlots& slots, PowerMeter& meter, HumLevels& lv) {
         HumLadder* h = slots.hum();
         if (!h) return false;
-        MeterReport r;
-        if (meter.take(r)) clip_sum_ += r.clip;
-        if (!h->take(lv)) return false;
-        if (window_ < 0xFF) window_++;
-        mean_ = h->window_mean();
-        clip_ = clip_sum_;
-        clip_sum_ = 0;
-        return true;
+        return w_.poll(*h, meter, lv);
     }
     /* The end of the dwell (any new configuration): the meter lets go of the
      * ladder, the slots are returned empty. */
@@ -206,14 +196,12 @@ class HumDwell {
         meter.set_hum(nullptr);
         slots.return_hum();
     }
-    uint8_t window() const { return window_; } /* windows ended, 1-based */
-    float mean() const { return mean_; }       /* the last window's mean block power */
-    uint32_t clip() const { return clip_; }    /* raw samples at |x| >= 120 in about the last window */
+    uint8_t window() const { return w_.window(); } /* windows ended, 1-based */
+    float mean() const { return w_.mean(); }       /* the last window's mean block power */
+    uint32_t clip() const { return w_.clip(); }    /* raw samples at |x| >= 120 in about the last window */
 
    private:
-    uint8_t window_{0};
-    float mean_{0.0f};
-    uint32_t clip_{0}, clip_sum_{0};
+    HumWindows w_{};
 };
 
 } /* namespace sigdet */

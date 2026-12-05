@@ -255,7 +255,7 @@ class SignatureDetectView : public View {
     static constexpr uint8_t kPat = 0xFD;     /* phase_band_ of a pattern dwell */
     static constexpr uint8_t kWifi = 0xFC;    /* phase_band_ of a Wi-Fi dwell */
     static constexpr uint8_t kDid = 0xFB;     /* phase_band_ of a DJI DroneID dwell */
-    static constexpr uint8_t kTrack = 0xFA;   /* phase_band_ while the track view is open: the cycle is paused */
+    static constexpr uint8_t kTrack = 0xFA;   /* phase_band_ while the fox hunt view is open: the cycle is paused */
     static constexpr uint8_t kZw = 0xF9;      /* phase_band_ of an FSK dwell (PSDT MODE_FSK; Z-Wave and the class's FSK rules) */
     static constexpr uint8_t kScan = 0xF8;    /* phase_band_ of an interference scan window (a class with SCAN lines) */
     static constexpr uint8_t kHum = 0xF7;     /* phase_band_ of a hum dwell of the interference scan (PSDT MODE_METER + FLAG_HUM) */
@@ -274,8 +274,13 @@ class SignatureDetectView : public View {
     SigdetOptions opt_{};
     uint64_t opts_{kOptsDefault};
     std::string sig_name_{"Drones"}; /* signature class by name (file stem), saved; before settings_, which loads it */
-    uint32_t trk_khz_{462160};       /* manual track frequency (kHz), saved; before settings_ */
-    uint32_t trk_opt_{0x4405};       /* track view: bits 0-1 bandwidth index, bit 2 beep, bits 8-15 squelch dBFS + 128; saved */
+    /* Fox hunt view: the typed frequency (kHz) and bits 0-1 bandwidth index,
+     * bit 2 beep, bits 8-15 squelch dBFS + 128; saved as fox_khz / fox_opt
+     * (before 2026-12: trk_khz / trk_opt, read when the new key is absent).
+     * kNoSetting until read; before settings_. */
+    static constexpr uint32_t kNoSetting = 0xFFFFFFFFu;
+    uint32_t fox_khz_{kNoSetting};
+    uint32_t fox_opt_{kNoSetting};
     app_settings::SettingsManager settings_;
 
     Tracker tracker_{};
@@ -404,7 +409,7 @@ class SignatureDetectView : public View {
     RfEngine::Work* work_{nullptr};
     /* Interference scan (a class with SCAN lines, sigdet_scan.hpp): the
      * engine lives in the map's part of PSDT's lent RAM (a map takes it back:
-     * the scan starts again afterwards; the track view does not, the scan
+     * the scan starts again afterwards; the fox hunt view does not, the scan
      * goes on after it with its tables), its per-window work in the RF
      * engine's arrays, which a scan class does not use. */
     ScanEngine* scan_{nullptr};
@@ -433,7 +438,7 @@ class SignatureDetectView : public View {
     uint8_t hum_uid_{0}, hum_gen_{0}, hum_win_{0};
     uint8_t hum_lost_uid_{0}; /* the candidate whose last dwell brought no result */
     uint16_t hum_clipped_{0}; /* hum checks judged "clipped" (the ADC saturated: no verdict) */
-    uint32_t clip_s_{0};      /* last time a hum window or the track meter saw clipping (status "CLIP") */
+    uint32_t clip_s_{0};      /* last time a hum window or the fox hunt meter saw clipping (status "CLIP") */
     bool rf_paused_{false};
     RfEngine rf_{};
 
@@ -468,6 +473,12 @@ class SignatureDetectView : public View {
 
     DetailView* detail_{nullptr};
     TrackView* track_{nullptr};
+    /* Fox hunt image (PSDM, the meter): it runs while a fox hunt view on a
+     * frequency is open, PSDT (detection) otherwise. Switched from UI event
+     * context only (switch_image). */
+    bool fox_image_{false};
+    bool fox_back_{false};       /* the view closed: PSDT again on the next frame, then the cycle resumes */
+    bool scratch_cleared_{false}; /* the lent RAM zeroed once, when it was first reported */
     DebugView* debug_{nullptr};
     GeoMapView* map_{nullptr}; /* a SigdetMapView: in PSDT's lent RAM (ui_signature_detect.cpp) */
     Entity::Key map_key_{Entity::invalid_key};
@@ -631,8 +642,11 @@ class SignatureDetectView : public View {
     uint16_t band_mask() const; /* RfBand bits swept */
     void sig_dwell_end(uint16_t ms);
     void report_sig(Tracker::Event ev, const Entity& e);
-    /* Track view (fox hunt). */
+    /* Fox hunt view. */
     void open_track(const TrackTarget& t);
+    bool fox_image_ok() const;
+    void switch_image(bool fox);
+    void restart_counters();
     bool target_of(const Entity& e, TrackTarget& t) const;
     void end_phase(); /* accounting of the dwell in progress, before a switch */
     void track_radio(const TrackTarget& t, uint8_t ble_channel);
@@ -756,12 +770,13 @@ class DetailView : public View {
         {0, 0, UI_POS_MAXWIDTH, UI_POS_HEIGHT(kRows)},
         lines_,
         kRows};
+    /* Map 20 %, Fox Hunt 30 % (its 8 letters), Cap and Back 25 % each. */
     Button button_map_{
-        {UI_POS_X_TABLE(4, 0), UI_POS_Y_BOTTOM(3), UI_POS_WIDTH_PERCENT(25), UI_POS_HEIGHT(2)},
+        {0, UI_POS_Y_BOTTOM(3), UI_POS_WIDTH_PERCENT(20), UI_POS_HEIGHT(2)},
         "Map"};
     Button button_track_{
-        {UI_POS_X_TABLE(4, 1), UI_POS_Y_BOTTOM(3), UI_POS_WIDTH_PERCENT(25), UI_POS_HEIGHT(2)},
-        "Track"};
+        {UI_POS_WIDTH_PERCENT(20), UI_POS_Y_BOTTOM(3), UI_POS_WIDTH_PERCENT(30), UI_POS_HEIGHT(2)},
+        "Fox Hunt"};
     Button button_cap_{
         {UI_POS_X_TABLE(4, 2), UI_POS_Y_BOTTOM(3), UI_POS_WIDTH_PERCENT(25), UI_POS_HEIGHT(2)},
         "Cap"};
@@ -770,8 +785,8 @@ class DetailView : public View {
         "Back"};
 };
 
-/* Track view meter: big level digits and a bar with peak hold, min, max.
- * ui_tree: type "TrackLevel", "level L peak P min N max X" (dB as painted,
+/* Fox hunt view meter: big level digits and a bar with peak hold, min, max.
+ * ui_tree: type "FoxLevel", "level L peak P min N max X" (dB as painted,
  * '-' without a value), " CLIP" appended while the level is drawn red. */
 class TrackLevel : public Widget {
    public:
@@ -779,7 +794,7 @@ class TrackLevel : public Widget {
         : Widget{parent_rect}, stats_{stats} {}
     void paint(Painter& painter) override;
     void getAccessibilityText(std::string& result) override;
-    void getWidgetName(std::string& result) override { result = "TrackLevel"; }
+    void getWidgetName(std::string& result) override { result = "FoxLevel"; }
     int16_t mean_cdb{TrackStats::kNone}; /* small text: interval mean (frequency targets) */
     bool clip{false};
 
@@ -787,7 +802,7 @@ class TrackLevel : public Widget {
     const TrackStats& stats_;
 };
 
-/* Track view history: one column per 100 ms, the last 20 s. */
+/* Fox hunt view history: one column per 100 ms, the last 20 s. */
 class TrackHistory : public Widget {
    public:
     TrackHistory(Rect parent_rect, const TrackStats& stats)
@@ -798,9 +813,12 @@ class TrackHistory : public Widget {
     const TrackStats& stats_;
 };
 
-/* Fox hunt: one frequency (PSDT MODE_METER: gap-free pulse peak, 20 reports
- * a second) or one BLE advertiser (address, or the class's rule for rotating
- * addresses). The detection cycle pauses while it is open. */
+/* Fox hunt: one frequency (the fox hunt image PSDM, loaded while this view
+ * is open: MODE_METER, gap-free pulse peak, 20 reports a second) or one BLE
+ * advertiser (address, or the class's rule for rotating addresses), Z-Wave
+ * network or FSK rule (PSDT's receivers: no image switch). The detection
+ * cycle pauses while it is open. Title "Fox Hunt (Sig)": the stock external
+ * app foxhunt_rx is "Fox hunt". */
 class TrackView : public View {
    public:
     TrackView(NavigationView& nav, SignatureDetectView& main, const TrackTarget& target);
@@ -809,13 +827,13 @@ class TrackView : public View {
     TrackView& operator=(const TrackView&) = delete;
 
     void focus() override;
-    std::string title() const override { return "Track"; };
+    std::string title() const override { return "Fox Hunt (Sig)"; };
 
     const TrackTarget& target() const { return target_; }
     void on_meter(const SignatureDetectMeterMessage& m);
     void on_ble(int16_t rssi_cdb);
     void frame(uint32_t now_ms); /* every display frame */
-    void second();               /* once a second: status line, TRK row */
+    void second();               /* once a second: status line, FOX row */
 
    private:
     NavigationView& nav_;
@@ -875,7 +893,7 @@ class TrackView : public View {
 
 /* Something not in the list: a typed frequency, or one of the survey's last
  * unknowns (energy events, unmatched BLE advertisers: Survey must be on) -
- * to track or to capture. */
+ * to hunt (Fox Hunt) or to capture. */
 class TargetView : public View {
    public:
     TargetView(NavigationView& nav, SignatureDetectView& main);
@@ -910,7 +928,7 @@ class TargetView : public View {
     TextLines text_{{0, UI_POS_Y(3), UI_POS_MAXWIDTH, UI_POS_HEIGHT(6)}, lines_, 6};
     Button button_track_{
         {UI_POS_X_TABLE(3, 0), UI_POS_Y_BOTTOM(3), UI_POS_WIDTH_PERCENT(33), UI_POS_HEIGHT(2)},
-        "Track"};
+        "Fox Hunt"};
     Button button_cap_{
         {UI_POS_X_TABLE(3, 1), UI_POS_Y_BOTTOM(3), UI_POS_WIDTH_PERCENT(33), UI_POS_HEIGHT(2)},
         "Capture"};
