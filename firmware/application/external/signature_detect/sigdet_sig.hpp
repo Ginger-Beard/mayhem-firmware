@@ -149,6 +149,43 @@ constexpr size_t kSigNameLen = 16; /* class name (file stem) incl. the terminato
 constexpr size_t kSigMaxFsk = 4;   /* FSK + ZW rules, and so dwells, a class */
 constexpr size_t kSigMaxScan = 2;  /* SCAN ranges (interference scan) */
 constexpr uint32_t kSigFullRateSpanKhz = 14000; /* a custom band this wide sweeps at 20 Msps (spec_an::Sweep) */
+/* Class files listed on the wheel after the built-in Drones entry. Each one is
+ * an OptionsField entry on the M0 heap (std::pair<std::string, int32_t>: 28
+ * bytes, the name in the string's own 15 character buffer), reserved at once
+ * for kSigMaxClasses + 1 entries: 924 bytes (24 files: 700). */
+constexpr size_t kSigMaxClasses = 32;
+
+/* The class files of /SIGDET/SIGS as the wheel lists them, in directory
+ * order: a stem that can name a class (1..15 characters, not DRONES: that
+ * file documents the built-in class) is listed while fewer than
+ * kSigMaxClasses are; past that it is counted as unlisted, never dropped
+ * without a trace (the status line says "SIGS +N unlisted", the CLASS log row
+ * unlisted=N). Host testable. */
+struct SigClassListing {
+    uint8_t listed{0};
+    uint8_t unlisted{0};
+
+    static bool stem_ok(const char* stem, size_t n) {
+        if (n == 0 || n >= kSigNameLen) return false;
+        static constexpr char kBuiltin[] = "DRONES";
+        if (n != sizeof(kBuiltin) - 1) return true;
+        for (size_t i = 0; i < n; i++) {
+            const char c = stem[i] >= 'a' && stem[i] <= 'z' ? static_cast<char>(stem[i] - 'a' + 'A') : stem[i];
+            if (c != kBuiltin[i]) return true;
+        }
+        return false;
+    }
+    /* One file's stem: true when it is listed (the caller adds the entry). */
+    bool add(const char* stem, size_t n) {
+        if (!stem_ok(stem, n)) return false;
+        if (listed >= kSigMaxClasses) {
+            if (unlisted < 255) unlisted++;
+            return false;
+        }
+        listed++;
+        return true;
+    }
+};
 
 enum SigKind : uint8_t {
     SK_OTHER,

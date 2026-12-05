@@ -383,7 +383,6 @@ constexpr uint32_t kHeartbeatSeconds = 60;
  * nothing is written there (sd_root()). */
 constexpr const char* kSdRoot = "/SIGDET";
 constexpr const char* kSdRootOld = "/DRONEDET";
-constexpr size_t kMaxClasses = 24; /* files listed on the wheel (28 B each on the M0 heap) */
 /* Z-Wave dwell in a class with other receivers: a door operation is 0.6-1.3 s
  * of frames ~70 ms apart, so 1.5 s holds several of them whenever the dwell
  * overlaps it; alone in a class the dwells run back to back (100 %). */
@@ -986,6 +985,7 @@ void SignatureDetectView::start_row(const char* event) {
 #endif
     f.s(";build=").s(__DATE__ " " __TIME__, Fmt::Esc::Kv).s(";log=").s(survey_on() ? "survey" : "detections");
     f.s(";class=").s(sig_name_.c_str(), Fmt::Esc::Kv).s(";part=").d(log_part_);
+    if (sig_unlisted_) f.s(";unlisted=").d(sig_unlisted_); /* class files past kSigMaxClasses */
     f.s(";lna=").d(receiver_model.lna()).s(";vga=").d(receiver_model.vga()).s(";amp=").d(receiver_model.rf_amp());
     log_line(row);
 }
@@ -2688,16 +2688,18 @@ void SignatureDetectView::scan_classes() {
     char sig_dir[24];
     Fmt{sig_dir, sizeof(sig_dir)}.s(sd_root()).s("/SIGS");
     OptionsField::options_t opts;
-    opts.reserve(kMaxClasses + 1); /* one allocation: no growth peaks while the card is read */
+    opts.reserve(kSigMaxClasses + 1); /* one allocation: no growth peaks while the card is read */
     opts.emplace_back("Drones", 0);
     size_t sel = 0;
+    SigClassListing listing;
     scan_root_files(std::filesystem::path{sig_dir, sig_dir + strlen(sig_dir)}, u"*.TXT", [&](const std::filesystem::path& path) {
-        if (opts.size() > kMaxClasses || path.empty() || path.native()[0] == u'.') return;
+        if (path.empty() || path.native()[0] == u'.') return;
         const std::string stem = path.stem().string();
-        if (stem.empty() || stem.size() >= kSigNameLen || stem == "DRONES" || stem == "Drones") return;
+        if (!listing.add(stem.data(), stem.size())) return; /* not a class name, or past the limit (counted) */
         if (stem == sig_name_) sel = opts.size();
         opts.emplace_back(stem, static_cast<int32_t>(opts.size()));
     });
+    sig_unlisted_ = listing.unlisted;
     field_sig_.set_options(std::move(opts));
     if (sel != field_sig_.selected_index()) field_sig_.set_selected_index(sel); /* on_change: a pending pick */
     sig_pick_pending_ = false;                                                  /* the saved class at once */
@@ -2739,11 +2741,13 @@ void SignatureDetectView::select_class(size_t index) {
     sig_loaded_ = false;
     sig_load_failed_ = false;
     nb_dwell_ = false;
-    /* Custom bands of the class before go; the Drones class reloads its
-     * pattern table. */
+    /* Custom bands of the class before go (with their sweep rates in the
+     * Debug view: a new class's band is another band); the Drones class
+     * reloads its pattern table. */
     for (uint8_t b = BAND_X0; b < BAND_COUNT; b++) {
         set_custom_band(b, 0, 0, 0, 0, "");
         rf_.reset_band(b);
+        bstat_[b] = {};
     }
     if (!file) {
         pat_load_pending_ = true;
@@ -3339,6 +3343,9 @@ void SignatureDetectView::refresh_status() {
         else
             g.s("SIG ln").d(sig_mem_->cls.report.bad_line).s("? ");
     }
+    /* Class files past the wheel's kSigMaxClasses (in the card's directory
+     * order): not listed, and said so instead of left out silently. */
+    if (sig_unlisted_) g.s("SIGS +").d(sig_unlisted_).s(" unlisted ");
     if (map_nomem_ && now_s() - map_nomem_s_ > 5) map_nomem_ = false;
     /* open_map() / Set on map refused (map_fits). What is left to free: the
      * CSV log (0.6 KB and its file) - say so. */
@@ -3358,7 +3365,7 @@ void SignatureDetectView::refresh_status() {
     if (log_on() && !log_bad) g.s(log_ ? (survey_on() ? " SRV" : " LOG") : " LOG...");
     if (opt_.json) g.s(" JSON");
     if (demo_on_) g.s(" DEMO");
-    l1.color = (log_bad || map_nomem_ || clk_bad || i2c_bad) ? Color::red() : ((demo_on_ || cls_bad || clip) ? Color::yellow() : Color::white());
+    l1.color = (log_bad || map_nomem_ || clk_bad || i2c_bad) ? Color::red() : ((demo_on_ || cls_bad || clip || sig_unlisted_) ? Color::yellow() : Color::white());
     text_status_.set_dirty();
 }
 

@@ -328,6 +328,7 @@ class SignatureDetectView : public View {
     bool sig_loaded_{false};      /* ... and loaded into sig_mem_ */
     bool sig_scan_pending_{true}; /* list /SIGDET/SIGS on the first frame */
     bool sig_load_failed_{false}; /* the file could not be opened */
+    uint8_t sig_unlisted_{0};     /* class files past kSigMaxClasses: not on the wheel (status line, CLASS row) */
     bool sd_legacy_{false};       /* /SIGDET/SIGS missing, /DRONEDET/SIGS read instead (one release) */
     /* The wheel's pick: applied once it has rested kClassSettleMs (each
      * change drops every entry and writes a CLASS row). */

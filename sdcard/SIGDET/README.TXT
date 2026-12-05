@@ -25,9 +25,11 @@ The "Sig" field on the main view (turn the wheel) picks the class:
 "Drones" is built in (every drone detector, as set in Setup > "Drones
 class..."; works without an SD card), then one entry per .TXT file in
 /SIGDET/SIGS, named after the file (up to 15 characters, of which the wheel
-shows the first 12, cut without a mark: keep those unique; up to 24 files;
-DRONES.TXT only documents the built-in class and is not listed). The choice is
-saved by name. The class changes once the wheel has rested for 1 s (each change
+shows the first 12, cut without a mark: keep those unique; up to 32 files, in
+the card's directory order, usually the order they were copied: files past
+the 32nd are not listed and the status line says so, "SIGS +<N> unlisted"
+(yellow), and the CLASS log row adds unlisted=<N>; DRONES.TXT only documents
+the built-in class and is not listed). The choice is saved by name. The class changes once the wheel has rested for 1 s (each change
 drops every entry of the old class and writes a CLASS row; see RX below for
 the rows), so turning past classes changes nothing.
 
@@ -307,9 +309,24 @@ WHAT EACH SHIPPED CLASS RUNS
                      at 5 kHz (SCAN lines)
   SAT_VHF            one custom sweep band, 137-138 MHz: Orbcomm and Meteor-M
                      LRPT downlinks by energy, during passes (VHF antenna)
-  SAT_LBAND          two custom sweep bands: Iridium 1616-1627 MHz (bursts)
-                     and the Inmarsat-C carrier at 1537.70 MHz (L-band patch
-                     and an amplifier)
+  SAT_LBAND          one custom sweep band: the Inmarsat-C carrier at
+                     1537.70 MHz (L-band patch and an amplifier; Iridium
+                     moved to SAT_IRIDIUM in build 22)
+  SAT_IRIDIUM        one custom sweep band, 1616-1627 MHz, swept all the
+                     time: Iridium by energy and timing, never decoded.
+                     "Iridium ring?" (ring alert channel 1626.27 MHz),
+                     "Iridium paging?" (primary / secondary messaging
+                     1626.44 / 1626.40), "Iridium STL/msg?" (time and
+                     location / tertiary messaging 1626.10 / 1626.15), "Iri
+                     duplex <MHz>?" (energy in a 2 MHz piece of the duplex
+                     channels 1618-1626 MHz: satellite traffic or broadcast,
+                     or a terminal), "Iridium TX near?" (30 dB or more over
+                     the noise there, a terminal close by). A look is a
+                     ~0.2 ms snapshot every ~7 ms: a channel busy in every
+                     90 ms frame is seen in every 500 ms dwell, one busy in
+                     every fourth frame in about half of them, a single
+                     8 ms burst never listed. Sources, Doppler and what energy
+                     cannot tell (uplink from downlink) are in its header
   SAT_SDARS          one custom sweep band, 2290-2390 MHz: SiriusXM satellite
                      and repeater segments by energy
   PAGERS             FSK sync rules for POCSAG 1200 / 2400 and FLEX (example
@@ -341,7 +358,7 @@ WHAT EACH SHIPPED CLASS RUNS
                      20 m FT8 (HF antenna)
   SUBGHZ             two custom sweep bands: 315 / 319.5 / 345 / 433.92 MHz
                      bursts by energy, the SimpliSafe Gen3 FSK frame rule
-                     (all of the above and the three SAT classes: documents
+                     (all of the above and the four SAT classes: documents
                      only, not yet tested on the device; navigation
                      satellites are below the noise and cannot be found by
                      energy)
@@ -665,7 +682,8 @@ detail     key=value pairs separated by ';' (keys below; empty ones left out)
 Events
   REOPEN   the log reopened after an error (same detail as START)
   START    the log opened: detail format, fw (version), build (date), log
-           (detections|survey), class, part, lna, vga, amp
+           (detections|survey), class, part, lna, vga, amp; unlisted (class
+           files past the 32 the wheel lists, only when there are some)
   CLASS    the signature class changed (same detail as START)
   STOP     the log closed (app exit or Log unticked): label = class; rows
            (this file's rows, the STOP row included, the header line not

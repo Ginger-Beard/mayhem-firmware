@@ -1,0 +1,110 @@
+# Signature Detect signature class: Iridium (LEO, 1616-1626.5 MHz).
+# Energy only (NB rules, low confidence '?'): "energy where and when Iridium
+# transmits", a hint about band and timing, never a decode. Format:
+# /SIGDET/README.TXT.
+# ALL RULES valid=doc: from the sources below (checked 2026-12-05), NOT YET
+# TESTED ON THE DEVICE against a real Iridium signal. Iridium was in
+# SAT_LBAND until build 22: alone in this class the band is swept all the
+# time (in SAT_LBAND every second dwell went to Inmarsat), and Iridium wants
+# the antenna pointed up, Inmarsat towards the satellite.
+#
+# Sources (numbers in [ ] below):
+#  [1] sigidwiki "Iridium" (sigidwiki.com/wiki/Iridium, Frequencies): 1616-
+#      1626.5 MHz; 240 duplex channels 1616-1626 MHz, centre 1616 +
+#      0.020833 (2n - 1) MHz, 41.667 kHz apart; a 12-channel simplex
+#      (downlink only) block 1626.0-1626.5 MHz with its table: ring alert
+#      1626.270833, primary / secondary / tertiary / quaternary messaging
+#      1626.437500 / .395833 / .145833 / .104167, the others guard; DE-QPSK,
+#      25 ksym/s, 31.5 kHz occupied; a burst every 8.28 ms of 90 ms (9.2 %).
+#  [2] iridium-toolkit (github.com/muccc/iridium-toolkit, commit f32730f):
+#      util.py 163-164 base_freq 1616 MHz, channel_width 1e7 / (30 x 8)
+#      (30 sub-bands of 8), 191-206 sub-band 31 = simplex, accesses 1-12
+#      (the same centres as [1]); bitsparser.py 35 "f_doppler= 36e3 #
+#      maximum doppler_shift".
+#  [3] gr-iridium (github.com/muccc/gr-iridium, commit a09b254): README
+#      "Iridium is currently using the spectrum between 1.618 GHz and
+#      1.6265 GHz"; docs/channels.svg names 1.62610 GHz "Time and
+#      Location", 1.62627 "Ring Alert", 1.62644 "Pager / Global Burst?";
+#      lib/iridium.h: 25,000 symbols/s, preamble 16 or 64 symbols, duplex
+#      frames up to 191 symbols ((16 + 191) / 25,000 = 8.28 ms), simplex
+#      frames 80 (a one-page ring alert) to 444 symbols ((64 + 80) / 25,000
+#      = 5.76 ms to (64 + 444) / 25,000 = 20.32 ms).
+#  [4] arXiv 2006.10284 (ring alert study): the ring alert channel at
+#      1626.27 MHz, downlink only, unencrypted; "each beam transmits an IRA
+#      message every 4.32 seconds ... a receiver will receive a generic IRA
+#      message every 90ms (4320/48)".
+#  [5] arXiv 2603.12062: "each TDMA frame is 90 ms long and contains 4
+#      uplink and 4 downlink time slots"; devices acquire a control channel,
+#      then get traffic channels for calls and data sessions.
+#  Not found in a primary source: the ICAO Iridium AMS(R)S manual could not
+#  be fetched (404). The simplex slot's 20.32 ms comes from [3]'s frame
+#  lengths and an unofficial copy of the frame table (a patent snippet says
+#  20.48 ms); guard times and downlink power were not found. No rule below
+#  depends on those numbers.
+#
+# Antenna: an L-band patch or helix with a view of the sky, pointed up, and
+# expect to need a low-noise amplifier. The app never switches antenna power:
+# if the amplifier is fed through the coax, turn antenna power on yourself,
+# and only into something meant to take it. A GNSS antenna with a 1575 MHz
+# filter may not pass 1616-1627 MHz. Indoors expect nothing, or only the
+# strongest satellites by a window.
+#
+# --- How the sweep sees an 8 ms burst (measured on the device, build 21:
+# this band takes ~7.1 ms a look, 14 looks per 100 ms; 20 Msps, one tune,
+# 1024 point FFTs, 34.5 kHz points; each look is a snapshot of ~0.2 ms of
+# samples, so a look sees a burst only if it falls inside it). A 500 ms
+# dwell holds ~69 looks. Simulated on that look timing (host test): one
+# channel bursting every 90 ms frame (a call or data session) is seen in 2
+# or more looks in every dwell, duty ~10 %; every second frame 98 % of
+# dwells; every fourth frame ~50 % of dwells. A single burst on its own is
+# never listed (2 looks in a dwell, 2 dwells within 60 s). All of that only
+# when the burst is db= over the noise in its point. burst= / period= are
+# no use: a burst is shorter than the time between two looks.
+# Doppler: up to +-36 kHz on satellite signals [2], so a burst lands up to
+# about one channel off its own; every width below adds 2 x 36 kHz to the
+# channels it covers. Duty: the simplex block only transmits in the simplex
+# slot (at most 20.32 ms of each 90 ms frame [3]), so above ~30 % it is not
+# Iridium; a duplex channel carries at most 4 downlink and 4 uplink 8.28 ms
+# bursts a frame (~74 %).
+BAND,name=IRI,lo=1616,hi=1627,points=320,dwell=500
+#
+# --- Simplex block 1626.0-1626.5 MHz: satellite downlink only [1].
+# Ring alert, 1626.270833 MHz [1][3][4]: sent to one beam after another,
+# a new beam every 90 ms [4]; how many of them reach you above the noise
+# (the beams around yours, more than one satellite) decides whether this
+# lists: only your own beam's every 4.32 s is too rare (one look a dwell).
+# Width 110 kHz: the channel +-(36 kHz Doppler + half a burst); the channels
+# either side are guard channels [1].
+NB,label=Iridium ring,kind=sat,f=1626.271,bw=110,db=8,duty=1-35,valid=doc
+# Primary and secondary messaging, 1626.4375 and 1626.395833 MHz [1]
+# ("Pager / Global Burst?" [3]): one-way messages and pages. 1626.342-
+# 1626.492 MHz with Doppler.
+NB,label=Iridium paging,kind=sat,f=1626.417,bw=150,db=8,duty=1-35,valid=doc
+# 1626.104167 MHz ("Time and Location" [3], quaternary messaging [1]) and
+# tertiary messaging 1626.145833 MHz [1]: 41.7 kHz apart, which Doppler
+# blurs into one. 1626.050-1626.200 MHz.
+NB,label=Iridium STL/msg,kind=sat,f=1626.125,bw=150,db=8,duty=1-35,valid=doc
+#
+# --- Duplex channels: TDMA voice, data and SBD (short burst data, what
+# messengers and trackers use), 4 uplink + 4 downlink slots of 8.28 ms a
+# 90 ms frame [1][5]. Iridium's channel plan starts at 1616 MHz [1], but it
+# is in use from about 1618 MHz [3]: the rules cover 1618-1626 MHz.
+# What energy cannot tell: a handset's uplink and a satellite's downlink
+# share these frequencies and the frame; with no frame timing (the looks
+# are not locked to Iridium's frame) only the level differs. And not every
+# downlink burst is traffic: the satellites' broadcast bursts (IBC [3]) are
+# on duplex channels too. So:
+# "Iri duplex <MHz>?": energy in that 2 MHz piece (1618-1620 ... 1624-
+# 1626), weak or strong: satellite traffic or broadcast, or a terminal
+# transmitting. Four pieces instead of one wide rule: a steady spur (duty
+# 100 %) hides only its own piece.
+NB,label=Iri duplex,kind=sat,f=1619.000,to=1625.000,step=2000,bw=2000,db=9,duty=1-85,valid=doc
+# "Iridium TX near?": 30 dB or more over the noise. Not a satellite in our
+# reading of the link (Iridium is received near the noise; to be checked
+# against a recording), so a terminal close by: a phone, messenger or
+# tracker in a call, sending or registering. It sends in one 8.28 ms slot
+# a frame (~10 % of looks); a carrier that strong and steady is not it
+# (duty over 30 %). Its duplex piece lists as well. A transmitter of about a
+# watt a few metres away can overload the receiver (lower LNA / VGA / amp
+# by hand); while it does, other rules here may match on its spread.
+NB,label=Iridium TX near,kind=sat,f=1622.000,bw=8000,db=30,duty=1-30,valid=doc
