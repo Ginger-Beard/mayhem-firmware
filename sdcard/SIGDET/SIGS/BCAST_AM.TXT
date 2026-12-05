@@ -20,10 +20,20 @@
 #    up to 15 kHz from a station's carrier) are a flat hump, not a peak;
 #  - duty=80-100 and dwells=2 as for FM.
 # Reception: medium wave wants a long wire or a loop (a VHF whip hears only
-# the strongest stations, often only at night); a strong local station can
-# overload the front end (CLIP on the status line, and intermodulation
-# products that land between the channels): lower LNA / VGA, AMP off. The
-# band is listed from a few km away from a transmitter in daytime; at night
-# distant stations come in by skywave and fill many more channels.
+# the strongest stations). The whole band reaches the front end at once:
+# with the gains up it clips, and the intermodulation products of the
+# stations land exactly ON the 10 kHz channels (every station is on the
+# raster, so are their sums and differences) and read as stations. Open a
+# Fox Hunt on a station: if its status line says CLIP, lower LNA / VGA and
+# AMP off until it does not (indoors with a whip here: LNA 8-16, VGA 8-24,
+# AMP off), then come back to the list.
+# Not a station: a line from a switching power supply or other local
+# interference within +-2.5 kHz of a channel (a comb of them, ~10 kHz
+# apart, lights channel after channel). The sweep's ~3.7 kHz points cannot
+# tell such a line from a carrier. Check with Fox Hunt > Decode (the Morse
+# view: a station's carrier sits in the middle bin with its audio in the
+# bins around it; an interference line is off the middle and alone) or with
+# Listen. At night distant stations come in by skywave and fill many more
+# channels.
 BAND,name=AM,lo=0.53,hi=1.71,points=320,dwell=300
-NB,label=AM,kind=radio,f=0.54,to=1.7,step=10,bw=5,db=10,peak=6,duty=80-100,listen=am,valid=doc
+NB,label=AM,kind=radio,f=0.54,to=1.7,step=10,bw=5,db=10,peak=6,duty=80-100,listen=am,valid=real

@@ -52,7 +52,7 @@ class Fmt {
     Fmt& d1(int32_t tenths);
     /* Hundredths shown with one decimal: cm/s -> "21.0" m/s. */
     Fmt& d2to1(int32_t hundredths);
-    /* kHz as MHz with the decimals it needs: "98.7", "0.54", "851". */
+    /* kHz as MHz with the decimals it needs: "99.9", "0.54", "851". */
     Fmt& mhz(uint32_t khz);
     /* 1e-7 degrees as "-12.3456789". */
     Fmt& e7(int32_t v);

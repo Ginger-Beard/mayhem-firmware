@@ -25,8 +25,10 @@
  * frequency. Header only, no ChibiOS (host tested).
  *
  * Input: 4 Msps int8 I/Q with the target at +fs/4 (the M0 tunes target as for
- * the BLE and pattern modes, sigdet_dsp.hpp "Where the channel sits"). Each sample
- * is shifted by -fs/4 ((-j)^n, sign swaps only) and summed in a boxcar of D =
+ * the BLE and pattern modes, sigdet_dsp.hpp "Where the channel sits"), or at
+ * -fs/4 below fs/4 (the receiver tunes above the target there: the stock
+ * RxFs4Config "Up", set_shift_up). Each sample is shifted by -fs/4 ((-j)^n,
+ * sign swaps only; +fs/4, j^n, when up) and summed in a boxcar of D =
  * 2^log2d samples (D = 4, 16, 64, 256): one output per D inputs, the power
  * |y|^2 / D^2 of the channel D wide. The boxcar's -3 dB width is ~0.89 fs / D
  * (890, 220, 55, 14 kHz), its first nulls at +-fs / D, sidelobes -13 dB; the DC
@@ -107,6 +109,10 @@ class PowerMeter {
     void set_hum(HumLadder* h) { hum_ = h; }
     /* Block powers also into f (nullptr: none). */
     void set_fold(rfi::FoldAccumulator* f) { fold_ = f; }
+    /* The target at -fs/4 (true: shift by +fs/4) or +fs/4 (false, the
+     * default). Kept across configure(): the receiver's tuning decides it. */
+    void set_shift_up(bool up) { up_ = up; }
+    bool shift_up() const { return up_; }
 
     /* No tap (feed without one). */
     struct NoTap {
@@ -132,6 +138,7 @@ class PowerMeter {
         int32_t si = si_, sq = sq_;
         uint32_t cnt = cnt_, braw = braw_, clip = clip_;
         const uint32_t d = d_;
+        const bool up = up_;
         for (size_t n = 0; n + 4 <= count; n += 4, iq += 8) {
             uint32_t w0, w1;
             std::memcpy(&w0, iq, 4);
@@ -140,8 +147,10 @@ class PowerMeter {
             const int32_t i1 = static_cast<int8_t>(w0 >> 16), q1 = static_cast<int8_t>(w0 >> 24);
             const int32_t i2 = static_cast<int8_t>(w1), q2 = static_cast<int8_t>(w1 >> 8);
             const int32_t i3 = static_cast<int8_t>(w1 >> 16), q3 = static_cast<int8_t>(w1 >> 24);
-            /* x (-j)^n: (i, q), (q, -i), (-i, -q), (-q, i) */
-            const int32_t a = i0 + q1 - i2 - q3, b = q0 - i1 - q2 + i3;
+            /* x (-j)^n: (i, q), (q, -i), (-i, -q), (-q, i); up, x j^n:
+             * (i, q), (-q, i), (-i, -q), (q, -i) */
+            const int32_t a = up ? i0 - q1 - i2 + q3 : i0 + q1 - i2 - q3;
+            const int32_t b = up ? q0 + i1 - q2 - i3 : q0 - i1 - q2 + i3;
             si += a;
             sq += b;
             tap.add4(a, b);
@@ -252,6 +261,7 @@ class PowerMeter {
     uint16_t ipulses_{0};
     HumLadder* hum_{nullptr};
     rfi::FoldAccumulator* fold_{nullptr};
+    bool up_{false};
 
     void start_interval() {
         ipeak_ = 0.0f;

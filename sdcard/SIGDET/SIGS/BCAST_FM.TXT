@@ -1,6 +1,6 @@
 # Signature Detect signature class: FM broadcast stations, energy only (NB
 # raster rules, low confidence '?'). Format: /SIGDET/README.TXT (NB step= /
-# to= / peak=). Each station heard is its own detection, "FM 98.7?", and
+# to= / peak=). Each station heard is its own detection, "FM 99.9?", and
 # Listen opens the Audio app in WFM on it.
 #
 # Channel plan (United States): the FM broadcast band is 88-108 MHz, 100
@@ -30,8 +30,16 @@
 # listed (the strongest first) and never push other detections out; the
 # detail view shows how many channels were on in the last dwell ("ch on").
 # Antenna: any VHF whip; strong local stations can overload the front end
-# (CLIP on the status line): lower LNA / VGA, AMP off.
+# (CLIP on the Fox Hunt status line): lower LNA / VGA, AMP off.
+# Checked on the device (2026-12-05, indoors, a whip, no clipping): each
+# detected channel was checked with the Fox Hunt meter (14 kHz, 25 kHz
+# steps); most were a station centred on that channel; the few false hits
+# sat next to a stronger station or next to a narrow off-channel carrier
+# (within the 32 kHz points' reach), never on an empty stretch of the band.
+# Weak stations (~5 dB over the noise in 14 kHz) stay off the list (db=10,
+# duty=80-100); lower db= to list them, at the price of more false hits.
+# A detection is energy on an FM channel: Listen tells you what it is.
 BAND,name=FM1,lo=87.9,hi=98.1,points=320,dwell=300
 BAND,name=FM2,lo=97.9,hi=108.1,points=320,dwell=300
-NB,label=FM,kind=radio,f=88.1,to=97.9,step=200,bw=100,db=10,peak=6,duty=80-100,band=FM1,listen=wfm,valid=doc
-NB,label=FM,kind=radio,f=98.1,to=107.9,step=200,bw=100,db=10,peak=6,duty=80-100,band=FM2,listen=wfm,valid=doc
+NB,label=FM,kind=radio,f=88.1,to=97.9,step=200,bw=100,db=10,peak=6,duty=80-100,band=FM1,listen=wfm,valid=real
+NB,label=FM,kind=radio,f=98.1,to=107.9,step=200,bw=100,db=10,peak=6,duty=80-100,band=FM2,listen=wfm,valid=real
