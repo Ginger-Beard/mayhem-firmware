@@ -22,9 +22,10 @@
 #include "sigdet_sig.hpp"
 #include "sigdet_listen.hpp"
 
-static_assert(static_cast<unsigned>(sigdet::Listen::Count) <= 16, "NbRule::listen is 4 bits");
-
 #include <cstring>
+
+static_assert(static_cast<unsigned>(sigdet::Listen::Count) <= 16, "NbRule::listen is 4 bits");
+static_assert(static_cast<unsigned>(sigdet::Listen::Auto) == 0, "NbRule::listen 0 = not set (Listen::Auto)");
 
 namespace ui::external_app::signature_detect {
 
@@ -740,11 +741,9 @@ const char* SigParser::parse_line(const char* line, size_t len) {
             if ((to_khz - r.f_khz) % r.step_khz) return "to: not on the step";
             const uint32_t n = (to_khz - r.f_khz) / r.step_khz + 1;
             if (n > kNbMaxChan) return "over 256 channels";
-            if (c.nchan + n > kNbMaxChan) return "class: >256 chans";
             if (r.burst_hi || r.period_hi) return "step: no burst/per";
             r.nchan = static_cast<uint16_t>(n);
-            r.chan0 = c.nchan;
-            c.nchan = static_cast<uint16_t>(c.nchan + n);
+            /* its place in the class's channel table: finish(), from the rules kept */
         }
         r.line = static_cast<uint16_t>(c.report.lines) & 0xFFF;
         c.nb[c.nnb++] = r;
@@ -1030,6 +1029,16 @@ void SigParser::finish() {
             reject(r.line, "min: over the dwell");
             continue;
         }
+        /* A raster rule's channels, in the order of the rules kept (a rule
+         * dropped above takes none). */
+        if (r.nchan) {
+            if (c.nchan + r.nchan > kNbMaxChan) {
+                reject(r.line, "class: >256 chans");
+                continue;
+            }
+            r.chan0 = c.nchan;
+            c.nchan = static_cast<uint16_t>(c.nchan + r.nchan);
+        }
         c.band_bits |= static_cast<uint16_t>(1u << r.band);
         c.nb[keep++] = r;
         c.report.nb++;
@@ -1191,7 +1200,10 @@ void nb_look(const SigClass& cls, NbState* st, NbChan* chans, const int16_t* cdb
         if (!s.active) continue;
         const NbRule& r = cls.nb[i];
         if (r.nchan) {
-            /* Each channel as a rule of its own; counts stop at 255 looks. */
+            /* Each channel as a rule of its own; counts stop at 255 looks
+             * (NbChan's bytes). A dwell has far fewer, ~70 at most (<= 500 ms
+             * at >= ~7 ms a look, the narrowest custom band), which
+             * nb_chan_eval's "a run over every look" (longest == n) needs. */
             if (chans && s.n < 255) {
                 for (uint16_t k = 0; k < r.nchan; k++) {
                     NbChan& c = chans[r.chan0 + k];

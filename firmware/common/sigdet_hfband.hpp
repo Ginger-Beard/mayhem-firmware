@@ -34,10 +34,13 @@
  * d= is required (cut to kLabelLen characters); m= / bw= are optional (the
  * Audio app's names: m=AM bw=LSB-3k, m=NFM bw=16k; without them the caller's
  * default mode); other keys (s=, c=, t=, ...) are ignored. '#' starts a
- * comment line. The FIRST line that holds a frequency wins: specific lines
+ * comment line (of any length); a UTF-8 byte order mark before the first
+ * line is skipped. The FIRST line that holds a frequency wins: specific lines
  * (time signal stations, channels) go before the wide ones. A line that does
  * not parse (no d=, no frequency, a > b, an m= / bw= the Audio app does not
- * have, over kLineMax characters) is skipped and counted.
+ * have, over kLineMax characters) is skipped and counted. Lines after the
+ * first kMaxLines segment and bad lines are ignored (comments and blank
+ * lines do not count), for every question alike.
  *
  * The file is not kept in RAM: Lookup streams it once per question and also
  * returns the interval around the frequency over which the answer holds, so
@@ -55,7 +58,7 @@ namespace hfband {
 constexpr uint32_t kMaxHz = 30000000;  /* HF: RFI Hunt asks below this only; Signature Detect uses lines at any frequency */
 constexpr size_t kLabelLen = 16;       /* characters of d= kept */
 constexpr size_t kLineMax = 160;       /* characters in a line, longer lines are skipped */
-constexpr uint32_t kMaxLines = 400;    /* lines read at most (the rest is ignored) */
+constexpr uint32_t kMaxLines = 400;    /* segment and bad lines read at most (the rest is ignored) */
 constexpr uint32_t kSingleHz = 5000;   /* an f= line covers f +- this */
 
 struct Segment {
@@ -81,11 +84,7 @@ inline void trim(const char*& b, const char*& e) {
     while (e > b && is_space(e[-1])) e--;
 }
 
-inline bool eq(const char* b, const char* e, const char* s) {
-    for (; b < e; b++, s++)
-        if (!*s || *b != *s) return false;
-    return *s == 0;
-}
+using listen_detail::exact;
 
 /* Decimal Hz, digits only, below 2^32. */
 inline bool parse_hz(const char* b, const char* e, uint32_t& out) {
@@ -125,22 +124,22 @@ inline LineKind parse_line(const char* s, size_t n, Segment& out) {
             const char* ve = fe;
             trim(kb, ke);
             trim(vb, ve);
-            if (eq(kb, ke, "a")) {
+            if (exact(kb, ke, "a")) {
                 if (!parse_hz(vb, ve, a)) return LineKind::Bad;
                 have_a = true;
-            } else if (eq(kb, ke, "b")) {
+            } else if (exact(kb, ke, "b")) {
                 if (!parse_hz(vb, ve, bb)) return LineKind::Bad;
                 have_b = true;
-            } else if (eq(kb, ke, "f")) {
+            } else if (exact(kb, ke, "f")) {
                 if (!parse_hz(vb, ve, f)) return LineKind::Bad;
                 have_f = true;
-            } else if (eq(kb, ke, "m")) {
+            } else if (exact(kb, ke, "m")) {
                 mb = vb;
                 me = ve;
-            } else if (eq(kb, ke, "bw")) {
+            } else if (exact(kb, ke, "bw")) {
                 wb = vb;
                 we = ve;
-            } else if (eq(kb, ke, "d")) {
+            } else if (exact(kb, ke, "d")) {
                 size_t i = 0;
                 for (const char* p = vb; p < ve && i < kLabelLen; p++) out.label[i++] = (*p >= ' ' && *p < 127) ? *p : '?';
                 out.label[i] = 0;
@@ -211,8 +210,9 @@ class Lookup {
     const Segment& segment() const { return seg_; }
     uint32_t valid_lo() const { return valid_lo_; }
     uint32_t valid_hi() const { return valid_hi_; }
-    /* File statistics: lines read, good segment lines, bad lines (and the
-     * first bad one's number), whether lines past kMaxLines were ignored. */
+    /* File statistics: lines read (comments too), good segment lines, bad
+     * lines (and the first bad one's number), whether segment or bad lines
+     * past kMaxLines were ignored. */
     uint32_t lines() const { return lines_; }
     uint32_t segments() const { return segments_; }
     uint32_t bad() const { return bad_; }
@@ -221,17 +221,26 @@ class Lookup {
 
    private:
     void end_line() {
-        if (lines_ >= kMaxLines) {
-            truncated_ = true;
-            len_ = 0;
-            overflow_ = false;
-            return;
-        }
-        lines_++;
-        Segment s;
-        const LineKind k = overflow_ ? LineKind::Bad : parse_line(line_, len_, s);
+        const bool overflow = overflow_;
+        const size_t len = len_;
         len_ = 0;
         overflow_ = false;
+        if (lines_ < 0xFFFFFFFFu) lines_++;
+        /* a byte order mark (an editor's UTF-8) hides the first line's key */
+        size_t off = 0;
+        if (lines_ == 1 && len >= 3 && static_cast<uint8_t>(line_[0]) == 0xEF && static_cast<uint8_t>(line_[1]) == 0xBB &&
+            static_cast<uint8_t>(line_[2]) == 0xBF)
+            off = 3;
+        /* blank and comment lines (a long comment too: its start is kept) */
+        size_t i = off;
+        while (i < len && detail::is_space(line_[i])) i++;
+        if (i == len ? !overflow : line_[i] == '#') return;
+        if (segments_ + bad_ >= kMaxLines) {
+            truncated_ = true;
+            return;
+        }
+        Segment s;
+        const LineKind k = overflow ? LineKind::Bad : parse_line(line_ + off, len - off, s);
         if (k == LineKind::Skip) return;
         if (k == LineKind::Bad) {
             if (!bad_) bad_line_ = lines_;

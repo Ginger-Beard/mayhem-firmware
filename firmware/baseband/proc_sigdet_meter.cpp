@@ -26,6 +26,8 @@
 #include "audio_dma.hpp"
 #include "hal.h"
 
+#include <cstring>
+
 SigdetMeterProcessor::SigdetMeterProcessor() {
     CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
     DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;

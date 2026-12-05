@@ -4089,8 +4089,11 @@ void SignatureDetectView::open_track(const TrackTarget& t) {
     phase_t0_ = chTimeNow();
     receiver_model.set_sampling_rate(sampling_rate);
     if (sweep_) sweep_->invalidate_rates();
-    fox_back_ = false; /* still on PSDM from a view closed less than a frame ago: it stays */
-    if (t.kind == TrackTarget::FREQ && fox_image_ok()) switch_image(true);
+    /* A view closed less than a frame ago leaves PSDM loaded (fox_back_):
+     * it stays for a frequency target, PSDT comes back for the others
+     * (BLE, Z-Wave, FSK run on PSDT's receivers). */
+    fox_back_ = false;
+    switch_image(t.kind == TrackTarget::FREQ && fox_image_ok());
     track_ = nav_.push<TrackView>(*this, t);
     refresh_status();
 }
@@ -4198,13 +4201,21 @@ const sigdet::hfband::Segment* SignatureDetectView::band_segment(uint32_t f_khz)
  * app goes home. */
 void SignatureDetectView::listen(const TrackTarget& t) {
     const sigdet::Listen l = listen_for(t);
-    const uint32_t f_hz = t.f_khz * 1000;
+    const uint64_t f_hz = static_cast<uint64_t>(t.f_khz) * 1000; /* up to 7.25 GHz: past a uint32 */
     if (log_on()) {
         char row[160];
         Fmt f{row, sizeof(row)};
         row_begin(f, "LISTEN", "M");
         f.c(',').d(t.f_khz).c(',').s(t.label, Fmt::Esc::Csv).s(",audio,").d(t.f_khz).s(",,,,,,mode=").s(sigdet::listen_key(l));
-        f.s(";dial_hz=").d(static_cast<int32_t>(sigdet::listen_dial_hz(f_hz, l)));
+        /* Fmt::d is 32 bits: kHz, then the 3 digits of Hz */
+        const uint64_t dial = sigdet::listen_dial_hz(f_hz, l);
+        f.s(";dial_hz=");
+        if (dial >= 1000) {
+            const int32_t r = static_cast<int32_t>(dial % 1000);
+            f.d(static_cast<int32_t>(dial / 1000)).d(r / 100).d2(r % 100);
+        } else {
+            f.d(static_cast<int32_t>(dial));
+        }
         f.s(";from=").s(t.listen && sigdet::listen_still_applies(t.f_khz, t.listen_khz) ? "rule" : (band_segment(t.f_khz) ? "band_plan" : "default"));
         log_line(row);
     }

@@ -2337,7 +2337,8 @@ struct SignatureDetectStatsMessage : public Message {
     uint16_t scratch_size{0};    // bytes at scratch: M4 RAM the app may use as working memory (never touched by the M4)
     uint8_t* scratch{nullptr};   // valid while the PSDT or PSDM image runs; HackRF Pro: the same block in both, kept across a switch between them (sigdet_keep.hpp)
     /* Drops by phase (the sum is `drops`): demodulating BLE, sweeping, or within 8 buffers of
-     * a phase change (sample rate switch). */
+     * a phase change (sample rate switch) and in the other modes (PSDT's MODE_FSK / MODE_METER
+     * buffers; PSDM runs nothing else, so its drops_switch is all of `drops`). */
     uint16_t drops_ble{0};
     uint16_t drops_sweep{0};
     uint16_t drops_switch{0};

@@ -49,7 +49,7 @@ namespace sigdet {
  * kept with the interval around the frequency over which it holds, so a
  * frequency moving inside one segment (or one gap) reads nothing. A missing
  * file is remembered: no label for the rest of the session (the app reads it
- * again when it is next opened). RAM: this object, ~44 bytes. */
+ * again when it is next opened). RAM: this object, ~40 bytes. */
 class BandPlan {
    public:
     /* The segment that holds f_hz, else nullptr: no file, no line for it, or
@@ -68,12 +68,10 @@ class BandPlan {
         Work* w = new (mem) Work{};
         static constexpr char kPath[] = "/FREQMAN/HF_SEGMENTS.TXT";
         if (w->file.open(std::filesystem::path{kPath, kPath + sizeof(kPath) - 1}).is_valid()) {
-            missing_ = true;
             found_ = false;
             lo_ = 0;
             hi_ = 0xFFFFFFFFu;
         } else {
-            missing_ = false;
             w->lookup.begin(f_hz);
             for (size_t total = 0; total < 32768;) {
                 const auto r = w->file.read(w->buf, sizeof(w->buf));
@@ -86,9 +84,6 @@ class BandPlan {
             if (found_) seg_ = w->lookup.segment();
             lo_ = w->lookup.valid_lo();
             hi_ = w->lookup.valid_hi();
-            segments_ = static_cast<uint16_t>(w->lookup.segments());
-            bad_ = static_cast<uint16_t>(w->lookup.bad());
-            bad_line_ = static_cast<uint16_t>(w->lookup.bad_line());
         }
         known_ = true;
         w->~Work();
@@ -96,16 +91,9 @@ class BandPlan {
         return found_ ? &seg_ : nullptr;
     }
 
-    /* After a find(): the file was not there; its good and bad lines. */
-    bool missing() const { return missing_; }
-    uint16_t segments() const { return segments_; }
-    uint16_t bad() const { return bad_; }
-    uint16_t bad_line() const { return bad_line_; }
-
    private:
-    bool known_{false}, found_{false}, missing_{false};
+    bool known_{false}, found_{false};
     uint32_t lo_{0}, hi_{0};
-    uint16_t segments_{0}, bad_{0}, bad_line_{0};
     hfband::Segment seg_{};
 };
 
@@ -120,10 +108,10 @@ class BandPlan {
  * the caller. Not when the navigation goes home (NavigationView::home() pops
  * without showing the views below, so the navigation has no child then):
  * Home from the Audio app goes home. */
-inline void listen_handoff(ui::NavigationView& nav, uint32_t f_hz, Listen l, std::function<void(ui::NavigationView&)> back) {
+inline void listen_handoff(ui::NavigationView& nav, uint64_t f_hz, Listen l, std::function<void(ui::NavigationView&)> back) {
     const ListenPlan& p = listen_plan(l);
     auto s = portapack::receiver_model.settings();
-    s.frequency_app_override = listen_dial_hz(f_hz, l);
+    s.frequency_app_override = static_cast<rf::Frequency>(listen_dial_hz(f_hz, l));
     s.frequency_step = p.step_hz;
     s.mode = p.mod == LISTEN_NFM ? ReceiverModel::Mode::NarrowbandFMAudio
                                  : (p.mod == LISTEN_WFM ? ReceiverModel::Mode::WidebandFMAudio : ReceiverModel::Mode::AMAudio);
