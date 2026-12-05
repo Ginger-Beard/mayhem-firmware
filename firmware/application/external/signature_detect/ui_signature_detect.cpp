@@ -59,6 +59,12 @@ uint32_t clock_s() {
     return chTimeNow() / CH_FREQUENCY;
 }
 
+/* ms since boot, 64 bit product (chTimeNow() * 1000 in 32 bits wraps after 71.6 min); differences
+ * of two values are right across the 49.7 day wrap of the result */
+uint32_t now_ms() {
+    return static_cast<uint32_t>(chTimeNow() * 1000ull / CH_FREQUENCY);
+}
+
 /* Source bits as list letters: B on-board BLE, W ESP32 WiFi, E ESP32 BLE, D demo, R RF sweep, P pattern scan,
  * H on-board (HackRF) Wi-Fi, O on-board DJI DroneID (OcuSync) burst detector. */
 void put_sources(Fmt& f, uint8_t sources, size_t max) {
@@ -515,7 +521,9 @@ SignatureDetectView::SignatureDetectView(NavigationView& nav)
     /* First start after the rename (Drone Detect -> Signature Detect): the
      * old settings file, read into the same fields and the radio model. */
     bool settings_loaded = settings_.loaded();
-    if (!settings_loaded) {
+    /* only when that file is there: the manager writes its file when it goes out of scope */
+    static constexpr char kOldSettings[] = "/SETTINGS/rx_drone_detect.ini";
+    if (!settings_loaded && file_exists(std::filesystem::path{kOldSettings, kOldSettings + sizeof(kOldSettings) - 1})) {
         app_settings::SettingsManager old{
             "rx_drone_detect",
             app_settings::Mode::RX,
@@ -1085,10 +1093,6 @@ bool SignatureDetectView::wifi_due() const {
 uint8_t SignatureDetectView::band_id(uint8_t setup_bit) const {
     if (setup_bit == 5) return BAND_51;
     return setup_bit < BAND_915 ? setup_bit : static_cast<uint8_t>(opt_.region ? BAND_868 : BAND_915);
-}
-
-uint8_t SignatureDetectView::setup_bit(uint8_t band) {
-    return band < BAND_915 ? band : (band == BAND_51 ? 5 : 4);
 }
 
 uint8_t SignatureDetectView::swept_bands() const {
@@ -2351,12 +2355,6 @@ void SignatureDetectView::beep() {
     baseband::request_audio_beep(1400, 24000, 120);
 }
 
-/* CSV row and USB JSON line (Sky-Spy style keys) for a detection event. */
-void SignatureDetectView::put_time(Fmt& f) {
-    const auto t = rtc_time::now();
-    f.d(t.year()).c('-').d2(t.month()).c('-').d2(t.day()).c(' ').d2(t.hour()).c(':').d2(t.minute()).c(':').d2(t.second()).c(',');
-}
-
 void SignatureDetectView::on_rf_event(void* ctx, RfEngine::Event ev, const RfTrack& t) {
     static_cast<SignatureDetectView*>(ctx)->on_rf(ev, t);
 }
@@ -2851,7 +2849,7 @@ void SignatureDetectView::report_sig(Tracker::Event ev, const Entity& e) {
 /* ---------------------------------------------------------------- survey log */
 
 uint32_t SignatureDetectView::uptime_ms() const {
-    return static_cast<uint32_t>(chTimeNow() * 1000ull / CH_FREQUENCY);
+    return now_ms();
 }
 
 /* An advert no detector and no rule took: the survey table, a BLE_SEEN row
@@ -4790,7 +4788,7 @@ void SigdetCaptureView::poll() {
             recv_bytes_ = rx;
             drop_bytes_ = dr;
         }
-        const uint32_t el = chTimeNow() * 1000u / CH_FREQUENCY - t0_ms_;
+        const uint32_t el = now_ms() - t0_ms_;
         const uint32_t pct = drop_pct();
         Fmt{buf_, 24}.s(duration_ms() ? "REC auto " : "REC ").d(static_cast<int32_t>(el / 1000)).c('s');
         Fmt{buf_ + 24, 24}.s("drop ").d(static_cast<int32_t>(pct)).c('%');
@@ -4801,7 +4799,7 @@ void SigdetCaptureView::poll() {
         }
         return;
     }
-    if (step_ == STEP_REC && !wall_ms_) wall_ms_ = chTimeNow() * 1000u / CH_FREQUENCY - t0_ms_; /* stopped by the button or an error */
+    if (step_ == STEP_REC && !wall_ms_) wall_ms_ = now_ms() - t0_ms_; /* stopped by the button or an error */
     if (step_ == STEP_PREP) {
         prepare_and_start();
         return;
@@ -4831,11 +4829,18 @@ void SigdetCaptureView::prepare_and_start() {
         f.c('_').s(label_.c_str());
         ensure_directory(to_path(session_));
     }
-    /* P01_OFF, or P01_OFF_2 if that name exists already */
-    for (uint8_t dup = 0; dup < 9; dup++) {
+    /* P01_OFF, or P01_OFF_2 if that name exists already; none free (P99 reached, its 9 names
+     * used): no recording rather than one over an earlier capture */
+    bool free_name = false;
+    for (uint8_t dup = 0; dup < 9 && !free_name; dup++) {
         cap_base_name(pair_, state_, dup, base_, sizeof(base_));
         Fmt{pa_, sizeof(pa_)}.s(session_).c('/').s(base_).s(cap_is_c8(rate_) ? ".C8" : ".C16");
-        if (!file_exists(to_path(pa_))) break;
+        free_name = !file_exists(to_path(pa_));
+    }
+    if (!free_name) {
+        step_ = STEP_IDLE;
+        stage("REC: no free name", Theme::getInstance()->fg_red);
+        return;
     }
     log_row("CAP_START", 0, 0);
     stage("rec: starting", Theme::getInstance()->fg_yellow);
@@ -4848,7 +4853,7 @@ void SigdetCaptureView::prepare_and_start() {
         stage("REC FAILED to start", Theme::getInstance()->fg_red);
         return;
     }
-    t0_ms_ = chTimeNow() * 1000u / CH_FREQUENCY;
+    t0_ms_ = now_ms();
     step_ = STEP_REC;
     stage(duration_ms() ? "REC (auto stop)" : "REC", Theme::getInstance()->fg_yellow);
 }
@@ -4990,7 +4995,7 @@ void SigdetCaptureView::recover() {
 void SigdetCaptureView::log_row(const char* event, uint32_t dur_ms, uint64_t bytes) {
     if (!ctx_.log_name[0]) return;
     Fmt f{buf_, sizeof(buf_)};
-    f.d(static_cast<int32_t>(chTimeNow() * 1000u / CH_FREQUENCY)).c(',');
+    f.d(static_cast<int32_t>(now_ms())).c(',');
     rtc::RTC t;
     rtc_time::now(t);
     f.d(t.year()).c('-').d2(t.month()).c('-').d2(t.day()).c(' ').d2(t.hour()).c(':').d2(t.minute()).c(':').d2(t.second());

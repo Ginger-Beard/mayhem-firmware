@@ -2233,7 +2233,7 @@ struct SignatureDetectConfigMessage : public Message {
     static constexpr uint8_t FLAG_FOLD = 0x20;         // MODE_METER (HackRF Pro): also fold the block powers modulo fold_period_ns (rfi_fold.hpp), SignatureDetectFoldMessage per ~1 s window; meter reports go on (also with FLAG_HUM)
     static constexpr uint8_t SEARCH_SHIFT = 4;         // MODE_DSSS flags bits 4-5: search phases - 1 (1..3 = 2..4), 0 = the image's default (bring-up)
     static constexpr uint8_t SEARCH_MASK = 0x30;
-    static constexpr uint8_t PAT_INVERT = 0x01;   // pat_flags: bit 1 = negative deviation
+    static constexpr uint8_t PAT_INVERT = 0x01;   // pat_flags bit 0: negative deviation
     static constexpr uint8_t PAT_RATE_SHIFT = 1;  // pat_flags bits 1-2: sigdet::PatternRate (only 0, 1 Mb/s, is built)
 
     constexpr SignatureDetectConfigMessage(

@@ -560,7 +560,6 @@ class SignatureDetectView : public View {
     void on_pattern_hit(const SignatureDetectPatternHitMessage& message);
     void report_other(Tracker::Event ev, const Entity& e);
     uint8_t band_id(uint8_t setup_bit) const;
-    static uint8_t setup_bit(uint8_t band);
     uint8_t swept_bands() const; /* setup band bits swept (set = on), Drones class */
     uint8_t next_band(bool advance);
     void next_phase();
@@ -593,7 +592,6 @@ class SignatureDetectView : public View {
     bool usbq_sent_{false};                /* a transfer was started from usbq_ */
     uint32_t usb_dropped_{0};
     void stat_line();
-    void put_time(Fmt& f);
     void log_line(const char* line);
     void open_log();
     void close_log();

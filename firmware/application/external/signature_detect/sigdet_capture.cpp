@@ -26,7 +26,8 @@ namespace ui::external_app::signature_detect {
 
 namespace {
 
-/* The stock spectrum bandwidth options (freqman_db.cpp SPEC), up to 4 MHz. */
+/* The stock spectrum bandwidth options (freqman_db.cpp SPEC), up to 4 MHz. The entries under
+ * 500 kHz cannot be picked (cap_rate_for's floor): kept to mirror the stock table. */
 constexpr uint32_t kRates[] = {12500, 16000, 25000, 32000, 50000, 75000, 100000, 150000, 250000, 500000, 600000, 750000,
                                1000000, 1250000, 1500000, 1750000, 2000000, 2250000, 2500000, 3000000, 3500000, 4000000};
 

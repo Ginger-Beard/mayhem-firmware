@@ -151,10 +151,14 @@ __attribute__((noinline)) uint8_t sat8(int32_t v) {
     return v < 0 ? 0 : (v > 255 ? 255 : static_cast<uint8_t>(v));
 }
 
-/* Value at `pct` percent of v[a..b), 0.5 dB resolution over 64 dB from ref. */
+/* Value at `pct` percent of v[a..b), 0.5 dB resolution over 64 dB from ref (higher levels count
+ * in the top bin: masking them wrapped a strong signal into the bottom bins). */
 int16_t pctl(const int16_t* v, size_t a, size_t b, int16_t ref, uint8_t pct) {
     uint16_t h[128] = {};
-    for (size_t i = a; i < b; i++) h[sat8(((v[i] - ref) * 41) >> 11) & 0x7F]++;
+    for (size_t i = a; i < b; i++) {
+        const uint8_t k = sat8(((v[i] - ref) * 41) >> 11);
+        h[k > 127 ? 127 : k]++;
+    }
     const size_t target = ((b - a) * pct) / 100;
     size_t acc = 0, k = 0;
     while (k < 127 && (acc += h[k]) <= target) k++;
@@ -502,10 +506,7 @@ void RfEngine::measure(RfSeg& s) {
     s.duty = duty > 100 ? 100 : duty;
 }
 
-/* A duty class's threshold for one dwell: kDutySlackPct lower, so a short
- * dwell (~10 looks) with a missed look or two keeps its class. The track
- * accumulates the duty of every such dwell and confirms only at the full
- * threshold over kConfirmLooks looks (track()). */
+/* The slice (tune) a frequency falls in and its offset from the slice centre. */
 bool RfEngine::slice_of(uint32_t f_khz, uint16_t& index, uint32_t& off_khz) const {
     if (!slice_step_hz_) return false;
     const int64_t d = static_cast<int64_t>(f_khz) * 1000 - slice_f0_hz_;
@@ -554,6 +555,10 @@ bool RfEngine::slice_artefact(const RfSeg& s) const {
     return echoes >= 2;
 }
 
+/* A duty class's threshold for one dwell: kDutySlackPct lower, so a short
+ * dwell (~10 looks) with a missed look or two keeps its class. The track
+ * accumulates the duty of every such dwell and confirms only at the full
+ * threshold over kConfirmLooks looks (track()). */
 uint8_t RfEngine::duty_need(uint8_t pct) const {
     return static_cast<uint8_t>(pct > kDutySlackPct ? pct - kDutySlackPct : 0);
 }

@@ -289,7 +289,7 @@ const char* parse_fsk(Fields& f, FskRuleDef& d, sigdet::FskRule& r) {
     uint8_t pre[2] = {}, sync[4] = {};
     uint8_t pre_bits = 0, sync_bits = 0;
     uint32_t pre_min = 2, err = 255, minf = 0, v = 0;
-    bool label = false, have_len = false, have_lmin = false, have_poly = false;
+    bool label = false, have_len = false, have_lmin = false, have_lmax = false, have_poly = false;
     bool refin = false, refout = false;
     while (f.next()) {
         if (!f.has_eq) return "no '=' in a field";
@@ -299,7 +299,7 @@ const char* parse_fsk(Fields& f, FskRuleDef& d, sigdet::FskRule& r) {
         } else if (f.key("kind")) {
             if (!parse_kind(f.vb, f.ve, d.kind)) return "unknown kind";
         } else if (f.key("valid")) {
-            if (!parse_valid(f.vb, f.ve, d.valid)) return "valid: real/standin/doc";
+            if (!parse_valid(f.vb, f.ve, d.valid)) return "unknown valid";
         } else if (f.key("f")) {
             if (!parse_mhz(f.vb, f.ve, d.f_khz)) return "bad f";
         } else if (f.key("bw")) {
@@ -327,7 +327,7 @@ const char* parse_fsk(Fields& f, FskRuleDef& d, sigdet::FskRule& r) {
             if (equals(f.vb, f.ve, "lsb_first"))
                 r.flags |= FSK_F_LSB;
             else if (!equals(f.vb, f.ve, "msb_first"))
-                return "order: msb/lsb_first";
+                return "order msb/lsb_first";
         } else if (f.key("pre")) {
             if (!parse_hex_bits(f.vb, f.ve, 4, pre, pre_bits) || (pre_bits & 7)) return "pre: 2 or 4 hex";
         } else if (f.key("pre_min")) {
@@ -376,6 +376,7 @@ const char* parse_fsk(Fields& f, FskRuleDef& d, sigdet::FskRule& r) {
                 have_lmin = true;
             } else {
                 r.len_max = static_cast<uint8_t>(v);
+                have_lmax = true;
             }
         } else if (f.key("check")) {
             if (equals(f.vb, f.ve, "none"))
@@ -392,7 +393,7 @@ const char* parse_fsk(Fields& f, FskRuleDef& d, sigdet::FskRule& r) {
                 return "unknown check";
         } else if (f.key("seed") || f.key("poly") || f.key("xorout")) {
             uint16_t x;
-            if (!parse_hex_u16(f.vb, f.ve, x)) return "seed/poly/xorout hex";
+            if (!parse_hex_u16(f.vb, f.ve, x)) return "seed/poly/xor: hex";
             if (f.key("seed"))
                 r.seed = x;
             else if (f.key("poly"))
@@ -434,6 +435,8 @@ const char* parse_fsk(Fields& f, FskRuleDef& d, sigdet::FskRule& r) {
     if (!d.rate) return "no rate";
     if (!sync_bits) return "no sync";
     if (!have_len) return "no len";
+    /* a fixed length is the frame total (len_min): lmin / lmax would replace it, by field order */
+    if (r.len_mode == FSK_LEN_FIXED && (have_lmin || have_lmax)) return "lmin/lmax: len=N";
     if (refin) r.flags |= FSK_F_REFIN;
     if (refout) r.flags |= FSK_F_REFOUT;
     if ((r.check == FSK_CHK_CRC8 || r.check == FSK_CHK_CRC16) && !have_poly) return "crc: needs poly";
@@ -453,7 +456,7 @@ const char* parse_fsk(Fields& f, FskRuleDef& d, sigdet::FskRule& r) {
     d.decim = static_cast<uint8_t>(4 * (k < 1 ? 1 : (k > 62 ? 62 : k)));
     const uint32_t fs2 = kFskInputRate / d.decim;
     d.chip_hz = d.rate * fsk_chips_per_bit(r.coding);
-    if (d.chip_hz * 4 > fs2) return "rate too high for bw";
+    if (d.chip_hz * 4 > fs2) return "rate too high (bw)";
     const uint32_t spc10 = fs2 * 10 / d.chip_hz;
     const uint32_t ma = (spc10 + 13) / 26;
     d.ma = static_cast<uint8_t>(ma < 1 ? 1 : (ma > 8 ? 8 : ma));
@@ -574,7 +577,7 @@ const char* SigParser::parse_line(const char* line, size_t len) {
         if (c.nble >= kSigMaxBle) return "over 20 BLE rules";
         BleRule r{};
         r.valid = SV_DOC;
-        bool label = false;
+        bool label = false, sd_given = false;
         uint32_t v = 0;
         while (f.next()) {
             if (!f.has_eq) return "no '=' in a field";
@@ -584,7 +587,7 @@ const char* SigParser::parse_line(const char* line, size_t len) {
             } else if (f.key("kind")) {
                 if (!parse_kind(f.vb, f.ve, r.kind)) return "unknown kind";
             } else if (f.key("valid")) {
-                if (!parse_valid(f.vb, f.ve, r.valid)) return "valid: real/standin/doc";
+                if (!parse_valid(f.vb, f.ve, r.valid)) return "unknown valid";
             } else if (f.key("cid")) {
                 if (!parse_hex16(f.vb, f.ve, r.cid)) return "cid: 4 hex digits";
                 r.flags |= BR_CID | BR_MFR;
@@ -594,7 +597,10 @@ const char* SigParser::parse_line(const char* line, size_t len) {
             } else if (f.key("mfr") || f.key("sd")) {
                 if (r.data.n || (r.flags & BR_NAME)) return "one of mfr/sd/name";
                 if (!parse_pattern(f.vb, f.ve, r.data)) return "bad pattern";
-                if (f.key("mfr")) r.flags |= BR_MFR;
+                if (f.key("mfr"))
+                    r.flags |= BR_MFR;
+                else
+                    sd_given = true;
             } else if (f.key("name")) {
                 if (r.data.n) return "one of mfr/sd/name";
                 const size_t n = f.ve - f.vb;
@@ -635,9 +641,14 @@ const char* SigParser::parse_line(const char* line, size_t len) {
             }
         }
         if (!label) return "no label";
-        if (!(r.flags & (BR_CID | BR_UUID | BR_SDATA | BR_NAME))) return "no cid/uuid/sdata/name";
+        if (!(r.flags & (BR_CID | BR_UUID | BR_SDATA | BR_NAME))) return "no cid/uuid/sdat/nm";
+        /* combinations rule_hit would test against the wrong field (cid= sets BR_MFR: the
+         * pattern then applies to the manufacturer data) */
+        if ((r.flags & BR_NAME) && (r.flags & (BR_MFR | BR_SDATA))) return "name: no cid/sdata";
+        if (sd_given && (r.flags & BR_CID)) return "sd with cid";
         if (r.data.n && !(r.flags & (BR_MFR | BR_NAME | BR_SDATA))) return "sd needs sdata";
         if ((r.flags & BR_SDATA) && (r.flags & BR_MFR) && r.data.n) return "mfr with sdata";
+        if ((r.nnot || r.minlen) && !(r.flags & (BR_MFR | BR_SDATA))) return "not/minlen: no data";
         c.ble[c.nble++] = r;
         c.rx |= RX_BLE;
         c.report.ble++;
@@ -662,7 +673,7 @@ const char* SigParser::parse_line(const char* line, size_t len) {
             } else if (f.key("kind")) {
                 if (!parse_kind(f.vb, f.ve, r.kind)) return "unknown kind";
             } else if (f.key("valid")) {
-                if (!parse_valid(f.vb, f.ve, r.valid)) return "valid: real/standin/doc";
+                if (!parse_valid(f.vb, f.ve, r.valid)) return "unknown valid";
             } else if (f.key("f")) {
                 if (!parse_mhz(f.vb, f.ve, r.f_khz)) return "bad f";
                 freq = true;
@@ -697,7 +708,7 @@ const char* SigParser::parse_line(const char* line, size_t len) {
                     for (size_t i = 0; i < c.nbands; i++)
                         if (equals(f.vb, f.ve, c.bands[i].name)) r.band = static_cast<uint8_t>(BAND_X0 + i);
                 }
-                if (r.band == BAND_COUNT) return "band: unknown (BAND first)";
+                if (r.band == BAND_COUNT) return "band: BAND first";
             } else {
                 return "unknown key";
             }
@@ -713,7 +724,7 @@ const char* SigParser::parse_line(const char* line, size_t len) {
     if (equals(tb, te, "BAND")) {
         SigBand b{0, 0, 320, 25, {}};
         const char *nb = nullptr, *ne = nullptr;
-        bool custom = false;
+        bool custom = false, tuned = false;
         uint32_t v = 0;
         while (f.next()) {
             if (!f.has_eq) return "no '=' in a field";
@@ -727,17 +738,20 @@ const char* SigParser::parse_line(const char* line, size_t len) {
             } else if (f.key("points")) {
                 if (!parse_uint(f.vb, f.ve, RfEngine::kMaxPoints, v) || v < 64) return "points not 64..320";
                 b.points = static_cast<uint16_t>(v);
+                tuned = true;
             } else if (f.key("dwell")) {
                 if (!parse_uint(f.vb, f.ve, 500, v) || v < 50) return "dwell not 50..500";
                 b.dwell_cs = static_cast<uint8_t>(v / 10);
+                tuned = true;
             } else {
                 return "unknown key";
             }
         }
-        if (!nb) return "no name";
+        if (!nb || nb == ne) return "no name";
         if (!custom) {
             const uint8_t id = builtin_band(nb, ne);
             if (id == BAND_COUNT) return "unknown band";
+            if (tuned) return "built-in: no points";
             c.band_bits |= static_cast<uint16_t>(1u << id);
             c.report.bands++;
             return nullptr;
@@ -746,6 +760,8 @@ const char* SigParser::parse_line(const char* line, size_t len) {
         if (ne - nb > 3) return "name: 1..3 chars";
         if (!b.lo_mhz || b.hi_mhz <= b.lo_mhz || b.hi_mhz - b.lo_mhz > 100) return "span 1..100 MHz";
         if (c.nbands >= kSigMaxBands) return "over 2 custom bands";
+        for (size_t i = 0; i < c.nbands; i++)
+            if (equals(nb, ne, c.bands[i].name)) return "name used twice";
         memcpy(b.name, nb, ne - nb);
         b.name[ne - nb] = 0;
         c.bands[c.nbands] = b;
@@ -774,7 +790,7 @@ const char* SigParser::parse_line(const char* line, size_t len) {
                 if (!parse_uint(f.vb, f.ve, ScanEngine::kMaxLooks, v) || v < 1) return "looks not 1..8";
                 r.looks = static_cast<uint8_t>(v);
             } else if (f.key("fft")) {
-                if (!parse_uint(f.vb, f.ve, 2048, v)) return "fft: 0 256 512 1024 2048";
+                if (!parse_uint(f.vb, f.ve, 2048, v)) return "fft: 0/256..2048";
                 uint8_t idx = 0;
                 if (v == 256)
                     idx = 1;
@@ -785,7 +801,7 @@ const char* SigParser::parse_line(const char* line, size_t len) {
                 else if (v == 2048)
                     idx = 4;
                 else if (v != 0)
-                    return "fft: 0 256 512 1024 2048";
+                    return "fft: 0/256..2048";
                 r.rbw_idx = idx;
             } else {
                 return "unknown key";
@@ -834,7 +850,7 @@ const char* SigParser::parse_line(const char* line, size_t len) {
             } else if (f.key("kind")) {
                 if (!parse_kind(f.vb, f.ve, r.kind)) return "unknown kind";
             } else if (f.key("valid")) {
-                if (!parse_valid(f.vb, f.ve, r.valid)) return "valid: real/standin/doc";
+                if (!parse_valid(f.vb, f.ve, r.valid)) return "unknown valid";
             } else if (f.key("f")) {
                 if (!parse_mhz(f.vb, f.ve, r.f_khz)) return "bad f";
             } else if (f.key("rate")) {
@@ -901,7 +917,7 @@ const char* SigParser::parse_line(const char* line, size_t len) {
             else if (f.key("rfcls"))
                 c.rx |= RX_RFCLS;
             else
-                return "RX: ble/wifi/droneid/rid/dji/rfcls";
+                return "unknown RX";
         }
         return nullptr;
     }
@@ -916,20 +932,21 @@ void SigParser::end_line() {
     len_ = 0;
     long_ = false;
     if (r.truncated) return;
-    if (r.lines >= kSigMaxLines) {
-        r.truncated = true;
-        return;
-    }
-    r.lines++;
-    if (long_line) {
-        reject(r.lines, "line too long");
-        return;
-    }
     if (n && line_[n - 1] == '\r') n--;
     const char* b = line_;
     const char* e = line_ + n;
     trim(b, e);
-    if (b == e || *b == '#') return;
+    const bool blank = b == e || *b == '#'; /* blank lines and comments (long ones too) count for nothing */
+    if (r.lines >= kSigMaxLines) {
+        if (!blank) r.truncated = true;
+        return;
+    }
+    r.lines++;
+    if (blank) return;
+    if (long_line) {
+        reject(r.lines, "line too long");
+        return;
+    }
     const char* why = parse_line(b, e - b);
     if (why) reject(r.lines, why);
 }
