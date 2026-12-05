@@ -54,6 +54,7 @@
 #include "ui_freq_field.hpp"
 #include "spec_an_sweep.hpp"
 #include "file.hpp"
+#include "sigdet_listen_app.hpp"
 
 #include <memory>
 #endif
@@ -240,6 +241,11 @@ class SignatureDetectView : public View {
 
     void focus() override;
     std::string title() const override { return "Sig Detect"; };
+
+    /* Back from the Audio app (listen()): this new instance opens the Fox
+     * Hunt on the target it was listening to (on the frame after the log
+     * has opened). */
+    void resume_fox(const TrackTarget& t);
 
    private:
     friend class DetailView;
@@ -651,7 +657,18 @@ class SignatureDetectView : public View {
     void end_phase(); /* accounting of the dwell in progress, before a switch */
     void track_radio(const TrackTarget& t, uint8_t ble_channel);
     void track_end();
-    void listen(rf::Frequency f); /* hand-off: the stock Audio app (AM) at f, this app closes */
+    /* Listen: hand-off to the stock Audio app on the target's frequency, in
+     * the mode listen_for() picks; this app closes, and Back from the Audio
+     * app opens it again on the same Fox Hunt target (resume_fox). */
+    void listen(const TrackTarget& t);
+    sigdet::Listen listen_for(const TrackTarget& t);
+    /* HF band plan (/FREQMAN/HF_SEGMENTS.TXT): the segment holding f_khz
+     * (below 30 MHz), else nullptr. A hint about the band, not the signal. */
+    const sigdet::hfband::Segment* band_segment(uint32_t f_khz);
+    sigdet::BandPlan band_plan_{};
+    const char* exit_why_{"exit"}; /* STOP row why= at the exit (listen: the Audio hand-off) */
+    bool resume_pending_{false};   /* reopened from the Audio app: the Fox Hunt opens once the log is open */
+    TrackTarget resume_target_{};
     /* Capture (IQ for the PC tool): this app closes, its capture view opens
      * with the stock capture baseband, RecordView and waterfall. */
     void capture(CaptureContext c);

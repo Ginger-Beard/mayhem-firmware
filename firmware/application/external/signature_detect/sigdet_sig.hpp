@@ -198,13 +198,15 @@ struct NbRule {
     uint8_t duty_lo, duty_hi;
     uint16_t burst_lo, burst_hi;   /* ms, hi 0 = any */
     uint16_t period_lo, period_hi; /* ms, hi 0 = any */
-    uint16_t line;                 /* file line (a rule rejected at the end) */
+    uint16_t line : 12;            /* file line (a rule rejected at the end; kSigMaxLines fits) */
+    uint16_t listen : 4;           /* listen=: the Audio app mode for Listen (sigdet::Listen), 0 = not set */
     uint8_t kind;
     uint8_t valid;
     uint8_t dwells; /* dwells with a hit (within kNbPairSeconds) before it is listed, default kNbDwellsDefault */
     uint8_t min_ms; /* shortest run of looks with energy, ms (min=), 0 = off; in the padding byte (size unchanged) */
     char label[kSigLabelLen];
 };
+static_assert(kSigMaxLines < (1u << 12), "NbRule::line is 12 bits");
 constexpr uint8_t kNbMinMsMax = 250;
 constexpr uint8_t kNbDwellsDefault = 2; /* one dwell's burst of Wi-Fi or BLE listed "Zigbee ch15?" 54 times on a drive */
 constexpr uint32_t kNbPairSeconds = 60;

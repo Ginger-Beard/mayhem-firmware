@@ -15,6 +15,8 @@ bar fits 14 characters at most.)
                          with Log ticked (and a new part, _1, _2 ..., past 16 MB
                          or after a write error)
 /SETTINGS/position.ini   the position shared by all apps (Setup Load / Save)
+/FREQMAN/HF_SEGMENTS.TXT the HF band plan labels (see HF BAND PLAN), shared
+                         with RFI Hunt
 
 
 SIGNATURE CLASSES (/SIGDET/SIGS)
@@ -90,6 +92,13 @@ NB   narrowband energy rule (up to 10 per class), from the energy sweep.
      dwells=  dwells with a hit (each within 60 s of the last) before it is
               listed, 1..9 (default 2: one dwell's Wi-Fi or BLE burst is not
               enough); once listed, every hit keeps it
+     listen=  the Audio app mode Listen opens for this rule (see LISTEN):
+              am (DSB 9k), am/6k, usb, lsb, cw, nfm (16k), nfm/8k5, nfm/11k,
+              nfm/12k5, wfm (200k), wfm/180k, wfm/80k. Leave it off when the
+              mode is not certain. The shipped files set it on airband voice
+              and ACARS (am), NOAA weather and marine VHF (nfm), the 2 m /
+              70 cm calling and APRS spots and the ISS (nfm), FRS/GMRS
+              (nfm/12k5), WWV (am) and the FT8 spots (usb)
      With a ZW line, an NB rule within 100 kHz (plus half its bw) of the ZW
      frequency is the Z-Wave energy fallback: it lists only while a Z-Wave
      network has been decoded in the last 10 min.
@@ -403,6 +412,60 @@ INTERFERENCE SCAN (SCAN lines)
   slots taken), emit_full (new emitters with no slot they could take). The
   HB cyc_ms of a scan class is the last pass time.
 
+LISTEN (AUDIO APP HAND-OFF)
+---------------------------
+The Fox Hunt view's Listen button (frequency targets: a detection's Fox Hunt,
+or Target > Manual frequency) opens the stock Audio app on the target. This
+app closes as at an exit (LISTEN row, then STOP why=listen); Back from the
+Audio app opens it again on the same Fox Hunt target (a new session: the
+detection list, the survey and the log file start again; the class and the
+settings are as before). Home from the Audio app goes home.
+The mode, in this order:
+  1. the detection's rule: its listen= key (an interference scan finding: AM),
+     while the target is within 100 kHz of the rule's frequency;
+  2. below 30 MHz: the HF band plan segment's m= / bw= (see HF BAND PLAN);
+  3. AM, DSB 9k: hears any signal's envelope (pulses, buzz, AM voice).
+The Fox Hunt target line shows the mode (AM NFM WFM USB LSB CW) after the
+label. The Audio app opens with the dial on the target (CW: 700 Hz below, so
+a carrier on the target is a 700 Hz tone in its 600-800 Hz filter; USB / LSB:
+on the target, as SSB frequencies are quoted: an energy detection's centre
+may be 1-2 kHz off the suppressed carrier, tune with the wheel), the step
+1 kHz (AM, NFM), 100 Hz (USB, LSB, CW) or 100 kHz (WFM), and the filter.
+The Audio app keeps its own settings (/SETTINGS/rx_audio.ini) as when it is
+started from the menu: a hand-off leaves its frequency, step, modulation and
+that modulation's filter there (am_config_index / nbfm_config_index /
+wfm_config_index, and previous_AM_mode_option for AM), as the stock Looking
+Glass and Recon hand-offs leave the first three. Gains, volume and squelch in
+the Audio app are its own; this app comes back with its own.
+Log row LISTEN: src M, id and freq_khz the target, label, kind audio, detail
+mode (the listen= form), dial_hz, from (rule | band_plan | default).
+
+HF BAND PLAN (/FREQMAN/HF_SEGMENTS.TXT)
+---------------------------------------
+Below 30 MHz the app shows what the band segment is normally used for:
+"Band plan: 40m ham CW/data" on a detection's detail page (energy rules and
+interference scan findings) and on the Fox Hunt view's status line. It is a
+hint about the BAND, not an identification of the signal: anything can
+transmit anywhere, and band plans differ by region. The file is in the stock
+FREQMAN format (the Freqman and Recon apps read it too), one segment a line:
+  a=<Hz>,b=<Hz>,m=<mode>,bw=<filter>,d=<label>   range, both ends included
+  f=<Hz>,m=..,bw=..,d=<label>                     one frequency, +-5 kHz
+d= is required (shown cut to 16 characters); m= / bw= are optional, with the
+Audio app's names (m=AM bw=DSB 9k / DSB 6k / USB+3k / LSB-3k / CW, m=NFM
+bw=8k5 / 11k / 12k5 / 16k, m=WFM bw=200k / 180k / 80k) and give Listen's mode
+there; other FREQMAN keys are ignored. The first line that holds a frequency
+wins (put specific lines first). A line that does not parse (no d=, no
+frequency, a above b, an unknown m= / bw=, over 160 characters) is skipped;
+at most 400 lines are read; lines above 30 MHz are never used. The shipped
+file holds the US amateur sub-bands (47 CFR 97.301 / 97.305 / 97.303, 160 m
+split from the ARRL band plan), the HF broadcasting bands and the standard
+frequency / time signal bands (ITU Radio Regulations Article 5), the AM
+broadcast band and CB; its header cites the sources. Without the file the
+app shows no labels and Listen falls back to AM. The file is not held in
+memory: it is read when a frequency below 30 MHz needs a label (a ~0.9 KB
+block of M0 heap for the read, freed at once; the last answer is kept, ~44
+bytes); a missing file is not looked for again until the app is reopened.
+
 LIST COLUMNS
   ID (name), Src (receiver letters; signature rows: the label continues here),
   dB, then Dist / Kind: "Dist" in the Drones class (distance of a Remote ID
@@ -508,7 +571,8 @@ Events
   CLASS    the signature class changed (same detail as START)
   STOP     the log closed (app exit or Log unticked): label = class; rows
            (this file's rows, the STOP row included, the header line not
-           counted), lost, why (exit | log_off), evictions, requeues. Before
+           counted), lost, why (exit | log_off | listen: the Audio app
+           hand-off, see LISTEN), evictions, requeues. Before
            it: a
            SIG_DROP (why=stop) for each signature entry and an SCN_DROP
            (drop=stop) for each scan finding still listed, and the survey's
@@ -602,6 +666,7 @@ Events
            deviation), off_khz (carrier offset), rate (bit rate the clock
            settled to), viol (Manchester violations), hex (the first <= 8
            bytes: device identifiers, local only), frames.
+  LISTEN   the Audio app hand-off (see LISTEN), before the STOP row
   FOX_START / FOX / FOX_STOP   the Fox Hunt view, FOX once a second (named
            TRK_START / TRK / TRK_STOP, kind track, before 2026-12, when the
            view was called Track). A frequency target runs on its own

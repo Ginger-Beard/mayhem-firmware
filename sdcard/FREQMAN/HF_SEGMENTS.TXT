@@ -1,0 +1,98 @@
+# HF band plan labels (US / ITU Region 2), read by Sig Detect and RFI Hunt
+#
+# What each part of the HF spectrum is normally used for, shown next to a
+# detection or a Fox Hunt / RFI Hunt target below 30 MHz ("40m ham CW/data",
+# "31m broadcast"). A label describes the band segment, NOT the signal:
+# anything can transmit anywhere. The m= / bw= of a line is the Audio app
+# mode Sig Detect's Listen opens there when the detection's rule names none.
+#
+# Stock FREQMAN format (the Freqman and Recon apps read this file too):
+#   a=<Hz>,b=<Hz>,m=<mode>,bw=<filter>,d=<label>   range a..b, ends included
+#   f=<Hz>,m=..,bw=..,d=<label>                     one frequency, +-5 kHz
+# d= is required and shown cut to 16 characters; m= / bw= use the Audio app's
+# names (m=AM bw=DSB 9k / DSB 6k / USB+3k / LSB-3k / CW, m=NFM, m=WFM).
+# The FIRST line that holds a frequency wins: specific lines go first. A line
+# that does not parse is skipped. At most 400 lines are read. Lines above
+# 30 MHz are never used. Edit freely for your region; reopen the app after.
+#
+# Sources (read 2026-12-05):
+#  - Amateur: 47 CFR 97.301(b) (Amateur Extra band edges, Region 2),
+#    97.305(c) (emission types per segment: "RTTY, data" = CW/data here;
+#    "phone, image" = phone; CW is allowed anywhere, 97.305(a)), 97.303(h)(3)
+#    (60 m: the 5351.5-5366.5 kHz band and four channels; channel centres
+#    5332, 5348, 5373, 5405 kHz). eCFR, current text (97.301 / 97.305 as
+#    amended 91 FR 1430-1431, Jan. 14, 2026: 80 m 3500-3600 kHz is RTTY /
+#    data, 75 m 3600-4000 kHz phone).
+#    https://www.ecfr.gov/current/title-47/chapter-I/subchapter-D/part-97
+#  - 160 m has no phone / data split in Part 97; the split below is the
+#    ARRL band plan's (digital 1.800-1.810, SSB 1.843-2.000 MHz):
+#    https://www.arrl.org/band-plan
+#  - Sideband: LSB below 10 MHz, USB above is a convention (IARU Region 2
+#    band plan, "Sideband usage"), not a rule; 60 m is USB by convention.
+#    http://www.arrl.org/files/media/News/R2_LF-MF-HF_Bandplan_2010.pdf
+#  - Broadcasting and standard frequency / time signal bands: ITU Radio
+#    Regulations (2020), Article 5, Table of Frequency Allocations. 120, 90
+#    and 60 m broadcasting is limited to the Tropical Zone (RR 23.6);
+#    7200-7300 and 7400-7450 kHz are broadcasting in Regions 1 and 3 only
+#    (Region 2: amateur, and fixed / mobile); 3900-4000 kHz is not
+#    broadcasting in Region 2 (it is in the 75 m amateur band here).
+#  - WWV / WWVH (2.5, 5, 10, 15, 20, 25 MHz; WWVH not 20 / 25) use double
+#    sideband AM (nist.gov, radio station WWV / WWVH pages).
+#  - AM broadcast band 535-1705 kHz: 47 CFR 73.14. Citizens Band channels
+#    1-40, 26.965-27.405 MHz, AM / SSB / FM voice: 47 CFR 95.963, 95.971.
+# Not listed: CHU (Canada; 3330 / 7850 / 14670 kHz): its status could not be
+# confirmed from the source on 2026-12-05.
+
+# --- Standard frequency and time signal bands (ITU RR Art. 5, Region 2)
+a=2495000,b=2505000,m=AM,bw=DSB 9k,d=Time signal 2.5
+a=4995000,b=5005000,m=AM,bw=DSB 9k,d=Time signal 5
+a=9995000,b=10005000,m=AM,bw=DSB 9k,d=Time signal 10
+a=14990000,b=15010000,m=AM,bw=DSB 9k,d=Time signal 15
+a=19990000,b=20010000,m=AM,bw=DSB 9k,d=Time signal 20
+a=24990000,b=25010000,m=AM,bw=DSB 9k,d=Time signal 25
+
+# --- Amateur, US (47 CFR 97.301 / 97.305 / 97.303)
+a=1800000,b=1843000,m=AM,bw=CW,d=160m ham CW/data
+a=1843000,b=2000000,m=AM,bw=LSB-3k,d=160m ham phone
+a=3500000,b=3600000,m=AM,bw=CW,d=80m ham CW/data
+a=3600000,b=4000000,m=AM,bw=LSB-3k,d=75m ham phone
+a=5351500,b=5366500,m=AM,bw=USB+3k,d=60m ham band
+f=5332000,m=AM,bw=USB+3k,d=60m ham channel
+f=5348000,m=AM,bw=USB+3k,d=60m ham channel
+f=5373000,m=AM,bw=USB+3k,d=60m ham channel
+f=5405000,m=AM,bw=USB+3k,d=60m ham channel
+# 7075-7100 kHz is also phone, but only west of 130 W or south of 20 N.
+a=7000000,b=7125000,m=AM,bw=CW,d=40m ham CW/data
+a=7125000,b=7300000,m=AM,bw=LSB-3k,d=40m ham phone
+a=10100000,b=10150000,m=AM,bw=CW,d=30m ham CW/data
+a=14000000,b=14150000,m=AM,bw=CW,d=20m ham CW/data
+a=14150000,b=14350000,m=AM,bw=USB+3k,d=20m ham phone
+a=18068000,b=18110000,m=AM,bw=CW,d=17m ham CW/data
+a=18110000,b=18168000,m=AM,bw=USB+3k,d=17m ham phone
+a=21000000,b=21200000,m=AM,bw=CW,d=15m ham CW/data
+a=21200000,b=21450000,m=AM,bw=USB+3k,d=15m ham phone
+a=24890000,b=24930000,m=AM,bw=CW,d=12m ham CW/data
+a=24930000,b=24990000,m=AM,bw=USB+3k,d=12m ham phone
+a=28000000,b=28300000,m=AM,bw=CW,d=10m ham CW/data
+a=28300000,b=29700000,m=AM,bw=USB+3k,d=10m ham phone
+
+# --- Broadcasting (ITU RR Art. 5)
+a=535000,b=1705000,m=AM,bw=DSB 9k,d=MW broadcast
+a=2300000,b=2495000,m=AM,bw=DSB 9k,d=120m broadcast
+a=3200000,b=3400000,m=AM,bw=DSB 9k,d=90m broadcast
+a=4750000,b=4995000,m=AM,bw=DSB 9k,d=60m broadcast
+a=5005000,b=5060000,m=AM,bw=DSB 9k,d=60m broadcast
+a=5900000,b=6200000,m=AM,bw=DSB 9k,d=49m broadcast
+a=7300000,b=7400000,m=AM,bw=DSB 9k,d=41m broadcast
+a=7400000,b=7450000,m=AM,bw=DSB 9k,d=41m bc (R1/R3)
+a=9400000,b=9900000,m=AM,bw=DSB 9k,d=31m broadcast
+a=11600000,b=12100000,m=AM,bw=DSB 9k,d=25m broadcast
+a=13570000,b=13870000,m=AM,bw=DSB 9k,d=22m broadcast
+a=15100000,b=15800000,m=AM,bw=DSB 9k,d=19m broadcast
+a=17480000,b=17900000,m=AM,bw=DSB 9k,d=16m broadcast
+a=18900000,b=19020000,m=AM,bw=DSB 9k,d=15m broadcast
+a=21450000,b=21850000,m=AM,bw=DSB 9k,d=13m broadcast
+a=25670000,b=26100000,m=AM,bw=DSB 9k,d=11m broadcast
+
+# --- Citizens Band (47 CFR 95.963)
+a=26965000,b=27405000,m=AM,bw=DSB 9k,d=CB radio
