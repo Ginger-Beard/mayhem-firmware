@@ -466,6 +466,62 @@ memory: it is read when a frequency below 30 MHz needs a label (a ~0.9 KB
 block of M0 heap for the read, freed at once; the last answer is kept, ~44
 bytes); a missing file is not looked for again until the app is reopened.
 
+MORSE TEST AND MORSE VIEW
+-------------------------
+A Fox Hunt on a frequency below 30 MHz also runs a Morse test on the target
+(the fox hunt image does it beside the meter; above 30 MHz, and for BLE,
+Z-Wave and FSK targets, it is off: on VHF/UHF on-off keyed bursts are mostly
+data, not Morse). The line under the status lines reads
+  CW test: Morse ~18 wpm   keyed on and off with Morse timing, the speed
+  CW test: voice-like      wideband level going up and down like syllables
+                           (SSB or AM voice; music too)
+  CW test: steady          narrow and on all the time (a carrier; FT8, PSK31
+                           and other constant envelope modes read so too)
+  CW test: unknown         a signal, but none of these (RTTY and other FSK,
+                           fading carriers, keying too irregular, or too few
+                           marks yet: Morse needs ~12 marks and ~1 s more)
+  CW test: nothing         nothing narrow or voice-like near the target
+  CW test: waiting         no report from the image yet
+How: within +-1.2 kHz of the target the strongest 122 Hz wide bin is
+followed (a frequency off by up to that much still works; the Morse view
+shows by how much); its level is keyed with a threshold half way between the
+noise and the mark level; the marks must come in two lengths about 1:3, the
+gaps 1, 3 and 7 dots, the dot 24..300 ms (50..4 wpm), the mark level steady
+from one mark to the next, nothing else in the band keyed with it (voice,
+data) and no other tone coming on when it goes off (FSK), and the decoded
+characters mostly in the code table. It says unknown rather than guess.
+It needs the keyed signal ~8 dB over the noise in that bin (about -4 dB in
+2.5 kHz); weaker Morse reads unknown or nothing. Two signals within +-1.2 kHz:
+the stronger is followed. Tested on synthetic signals only (no on-air Morse
+check yet): clean Morse 5..40 wpm decoded exactly; hand keying with +-20 %
+timing; -1.1..+0.7 kHz off; fading and flutter; noise, carriers, SSB and AM
+voice, RTTY, FT8-like and PSK31-like signals, random on-off data and static
+crashes are never called Morse.
+Decode (the button beside the line) opens the Morse view for the target:
+  line 1   frequency, the verdict, the speed while it is Morse
+  line 2   SNR (mark level over the noise in the tracked bin, dB), tone
+           (the tracked bin minus the target, Hz, 122 Hz steps: tune by it),
+           KEY while the key is down
+  bars     the 21 bins around the target (+-1.2 kHz) over the noise, the
+           followed one green, a tick under the target; under them the key,
+           down (yellow) or up, the last ~4 s
+  text     the decoded characters, scrolling. White: confident (the verdict
+           is Morse, every mark and gap clearly a dot / dash / gap, no fade
+           next to it); dark yellow: unsure (before the speed is known, a
+           mark or gap near a boundary, a fading mark or one beside it, or
+           the verdict not Morse); red '*': a pattern not in the code table.
+           Unsure text is a guess; read it as one.
+  Clear    empties the text; Back returns to the Fox Hunt (its meter ran on).
+The speed follows the sender (from the last 24 marks; a new speed takes a
+word or two, decoded unsure meanwhile). Receive only: nothing is sent.
+Characters: A-Z, 0-9 and the punctuation of the stock Morse table; prosigns
+show as their letters (AR = '+', BT = '=', KN = '('); SK and others as '*'.
+Log: FOX rows (below 30 MHz) gain cw (off | none | unknown | steady | voice
+| morse), cw_why (the first Morse criterion that failed: ok, weak, idle, few,
+one_len, spread, speed, gaps, flat, fsk, wide, undecodable), cw_wpm, cw_snr
+(dB), cw_off_hz. With the log on the Morse view writes the text as CW_TEXT
+rows (see Events). Decoded text is what was on the air: keep logs private.
+
 LIST COLUMNS
   ID (name), Src (receiver letters; signature rows: the label continues here),
   dB, then Dist / Kind: "Dist" in the Drones class (distance of a Remote ID
@@ -667,6 +723,13 @@ Events
            settled to), viol (Manchester violations), hex (the first <= 8
            bytes: device identifiers, local only), frames.
   LISTEN   the Audio app hand-off (see LISTEN), before the STOP row
+  CW_TEXT  text from the Morse view (see MORSE TEST AND MORSE VIEW), with
+           the log on, a row per ~50 characters (at a word's end), at least
+           every 20 s while text comes, on Clear and when the view closes:
+           src M, id and freq_khz the target, label the text (unsure
+           characters in [ ], '*' not in the table; ',' shows as ';' as in
+           every label), kind cw, level the SNR, unit dB; detail wpm,
+           verdict, sure, unsure, unknown (character counts of the row)
   FOX_START / FOX / FOX_STOP   the Fox Hunt view, FOX once a second (named
            TRK_START / TRK / TRK_STOP, kind track, before 2026-12, when the
            view was called Track). A frequency target runs on its own
@@ -686,7 +749,8 @@ Events
            no pulse lately; wait: pulses, too few yet to judge; irr: pulses
            at irregular gaps, no period given; ok: the latest gap agreed with
            the median within 20 % for 4 new pulses in a row, cleared when no
-           pulse comes within 3 periods, 0.25-5 s), reports; BLE,
+           pulse comes within 3 periods, 0.25-5 s), reports, below 30 MHz
+           cw, cw_why, cw_wpm, cw_snr, cw_off_hz (see MORSE TEST); BLE,
            Z-Wave and FSK targets (src B, no frequency or width): pkt_s
            (frames a second); pos_src, pos_age_s
   Survey rows (Survey ticked; at most 30 at once, then 1 a second):
