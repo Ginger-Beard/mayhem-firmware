@@ -62,7 +62,7 @@ uint32_t fat_seconds(uint32_t fat) {
 }  // namespace
 
 bool Position::valid() const {
-    return source != SOURCE_NONE && lat_e7 >= -900000000 && lat_e7 <= 900000000 &&
+    return source != SOURCE_NONE && source <= SOURCE_MAP && lat_e7 >= -900000000 && lat_e7 <= 900000000 &&
            lon_e7 >= -1800000000 && lon_e7 <= 1800000000 && (lat_e7 != 0 || lon_e7 != 0);
 }
 
@@ -109,7 +109,11 @@ const char* source_name(uint8_t source) {
 }
 
 void format_age(char* buf, size_t size, int32_t age) {
-    if (!buf || size < 6) return;
+    if (!buf || size == 0) return;
+    if (size < 6) {
+        buf[0] = 0;
+        return;
+    }
     if (age < 0) {
         buf[0] = '?';
         buf[1] = 0;
