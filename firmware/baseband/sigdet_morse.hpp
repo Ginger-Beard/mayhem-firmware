@@ -24,10 +24,12 @@
  * only, no ChibiOS (host tested); receive only.
  *
  * Front end: the meter's 4-sums (sigdet_meter.hpp: 4 Msps shifted by -fs/4,
- * the target at DC, 4 samples summed: 1 Msps) into a 3rd order CIC
- * decimating by 32: 31,250 complex samples a second, flat to a few kHz, the
- * aliases of a narrow channel in nulls (>= 60 dB down; the 4-sum's own
- * nulls take the ones at 1 MHz multiples, ~50 dB at +-3 kHz from them).
+ * the target at DC, 4 samples summed: 1 Msps; kept by add4(), run by cic()
+ * after the meter's loop) into a 3rd order CIC decimating by 32: 31,250
+ * complex samples a second, flat to a few kHz, the aliases of a narrow
+ * channel in nulls (>= 60 dB down; the 4-sum's own nulls take the ones at
+ * 1 MHz multiples, ~50 dB at +-3 kHz from them). On the M4 a frame is done
+ * in 6 pieces, one a DMA buffer (step()): window, FFT, analysis.
  *
  * Frames: a 256 point FFT (Hann, 8.2 ms, bins 122 Hz, noise bandwidth
  * 183 Hz: about a CW filter) every 128 samples (4.096 ms). Per frame:
@@ -160,6 +162,8 @@ class MorseRx {
         ia1_ = ia2_ = ia3_ = ib1_ = ib2_ = ib3_ = 0;
         za1_ = za2_ = za3_ = zb1_ = zb2_ = zb3_ = 0;
         dec_ = 0;
+        n4_ = 0;
+        stage_ = 0;
         wpos_ = 0;
         fresh_ = 0;
         nsamp_ = 0;
@@ -228,29 +232,47 @@ class MorseRx {
         report_ready_ = false;
     }
 
-    /* One 4-sum of the meter (sigdet_meter.hpp feed): the CIC's integrators;
-     * every 32nd a sample out. Wrapping uint32 arithmetic (the CIC's
-     * output fits: 10 bits in, 15 of gain). */
+    /* One 4-sum of the meter (sigdet_meter.hpp feed): kept for cic(), which
+     * runs after the meter's loop (the CIC's state stays in registers there;
+     * in the meter's loop it cost ~5 cycles a sample). */
     void add4(int32_t a, int32_t b) {
-        ia1_ += static_cast<uint32_t>(a);
-        ia2_ += ia1_;
-        ia3_ += ia2_;
-        ib1_ += static_cast<uint32_t>(b);
-        ib2_ += ib1_;
-        ib3_ += ib2_;
-        if (++dec_ < kCicR) return;
-        dec_ = 0;
-        const uint32_t a1 = ia3_ - za1_, a2 = a1 - za2_, a3 = a2 - za3_;
-        za1_ = ia3_;
-        za2_ = a1;
-        za3_ = a2;
-        const uint32_t b1 = ib3_ - zb1_, b2 = b1 - zb2_, b3 = b2 - zb3_;
-        zb1_ = ib3_;
-        zb2_ = b1;
-        zb3_ = b2;
-        /* gain 4 x 32^3 = 2^17 on |x| <= 128: a full scale tone reads 1 */
-        constexpr float kScale = 1.0f / 16777216.0f;
-        push(static_cast<float>(static_cast<int32_t>(a3)) * kScale, static_cast<float>(static_cast<int32_t>(b3)) * kScale);
+        if (n4_ < k4) {
+            a4_[n4_] = static_cast<int16_t>(a);
+            b4_[n4_] = static_cast<int16_t>(b);
+            n4_++;
+        }
+    }
+
+    /* The 4-sums kept since the last call through the CIC: every 32nd a
+     * sample out. Wrapping uint32 arithmetic (the CIC's output fits: 10 bits
+     * in, 15 of gain). */
+    void cic() {
+        uint32_t ia1 = ia1_, ia2 = ia2_, ia3 = ia3_, ib1 = ib1_, ib2 = ib2_, ib3 = ib3_;
+        uint32_t dec = dec_;
+        for (size_t k = 0; k < n4_; k++) {
+            ia1 += static_cast<uint32_t>(static_cast<int32_t>(a4_[k]));
+            ia2 += ia1;
+            ia3 += ia2;
+            ib1 += static_cast<uint32_t>(static_cast<int32_t>(b4_[k]));
+            ib2 += ib1;
+            ib3 += ib2;
+            if (++dec < kCicR) continue;
+            dec = 0;
+            const uint32_t a1 = ia3 - za1_, a2 = a1 - za2_, a3 = a2 - za3_;
+            za1_ = ia3;
+            za2_ = a1;
+            za3_ = a2;
+            const uint32_t b1 = ib3 - zb1_, b2 = b1 - zb2_, b3 = b2 - zb3_;
+            zb1_ = ib3;
+            zb2_ = b1;
+            zb3_ = b2;
+            /* gain 4 x 32^3 = 2^17 on |x| <= 128: a full scale tone reads 1 */
+            constexpr float kScale = 1.0f / 16777216.0f;
+            push(static_cast<float>(static_cast<int32_t>(a3)) * kScale, static_cast<float>(static_cast<int32_t>(b3)) * kScale);
+        }
+        ia1_ = ia1, ia2_ = ia2, ia3_ = ia3, ib1_ = ib1, ib2_ = ib2, ib3_ = ib3;
+        dec_ = dec;
+        n4_ = 0;
     }
 
     /* One 31,250 Hz complex sample (add4's output; the host tests' input). */
@@ -264,8 +286,39 @@ class MorseRx {
 
     bool frame_due() const { return nsamp_ >= kN && fresh_ >= kHop; }
 
-    /* One frame (the newest kN samples up to kHop after the last frame). */
+    /* A frame in pieces, one piece a call (the M4: one a DMA buffer, so no
+     * buffer's work runs over its 512 us): the window, the FFT two levels
+     * at a time, the analysis. 6 calls a frame; a frame is 8 buffers. True
+     * when a frame was finished. */
+    bool step() {
+        if (stage_ == 0) {
+            if (!frame_due()) return false;
+            window();
+            stage_ = 1;
+            return false;
+        }
+        if (stage_ <= 4) {
+            fft_levels(2 * (stage_ - 1), 2 * stage_);
+            stage_++;
+            return false;
+        }
+        stage_ = 0;
+        analyse();
+        return true;
+    }
+
+    /* One whole frame at once (the host tests). */
     void process_frame() {
+        while (!step()) {
+        }
+    }
+
+   private:
+    uint8_t stage_{0};
+
+    /* The newest kN samples up to kHop after the last frame, windowed, in
+     * bit reversed order. */
+    void window() {
         fresh_ -= kHop;
         const uint32_t end = (wpos_ - fresh_) & (kRing - 1);
         uint32_t idx = (end - kN) & (kRing - 1);
@@ -274,7 +327,37 @@ class MorseRx {
             fi_[n] = xi_[idx] * hann_[n];
             idx = (idx + 1) & (kRing - 1);
         }
-        fft();
+        for (size_t i = 1, j = 0; i < kN; i++) {
+            size_t bit = kN >> 1;
+            for (; j & bit; bit >>= 1) j ^= bit;
+            j ^= bit;
+            if (i < j) {
+                std::swap(fr_[i], fr_[j]);
+                std::swap(fi_[i], fi_[j]);
+            }
+        }
+    }
+
+    /* FFT levels from..to-1 (8 in all; level l: butterflies 2^l apart). */
+    void fft_levels(size_t from, size_t to) {
+        for (size_t l = from; l < to; l++) {
+            const size_t half = static_cast<size_t>(1) << l, len = half << 1, step = kN / len;
+            for (size_t i = 0; i < kN; i += len) {
+                for (size_t k = 0; k < half; k++) {
+                    const float wr = twr_[k * step], wi = twi_[k * step];
+                    const size_t a = i + k, b = a + half;
+                    const float tr = fr_[b] * wr - fi_[b] * wi;
+                    const float ti = fr_[b] * wi + fi_[b] * wr;
+                    fr_[b] = fr_[a] - tr;
+                    fi_[b] = fi_[a] - ti;
+                    fr_[a] += tr;
+                    fi_[a] += ti;
+                }
+            }
+        }
+    }
+
+    void analyse() {
         constexpr float kPow = 1.0f / (128.0f * 128.0f); /* sum of the window: a tone of amplitude 1 reads 1 */
         for (int k = -kNoise; k <= kNoise; k++) {
             const size_t bin = static_cast<size_t>(k + static_cast<int>(kN)) & (kN - 1);
@@ -296,7 +379,8 @@ class MorseRx {
         }
     }
 
-    /* After each process_frame(): true once per kEvalFrames, r filled
+   public:
+    /* After each step() that finished a frame: true once per kEvalFrames, r filled
      * (the characters decoded since, up to kMaxChars). */
     bool take(Report& r) {
         if (!report_ready_) return false;
@@ -344,6 +428,9 @@ class MorseRx {
     uint32_t ia1_{0}, ia2_{0}, ia3_{0}, ib1_{0}, ib2_{0}, ib3_{0};
     uint32_t za1_{0}, za2_{0}, za3_{0}, zb1_{0}, zb2_{0}, zb3_{0};
     uint32_t dec_{0};
+    static constexpr size_t k4 = 1024; /* 4-sums a feed (a 2048 sample buffer has 512) */
+    int16_t a4_[k4]{}, b4_[k4]{};
+    size_t n4_{0};
     /* samples, FFT */
     float xr_[kRing]{}, xi_[kRing]{};
     uint32_t wpos_{0}, fresh_{0}, nsamp_{0};
@@ -425,33 +512,6 @@ class MorseRx {
     static float db(float p) { return p > 1e-15f ? 3.0103f * PowerMeter::fast_log2(p) : -150.0f; }
     static float log2f_(float x) { return PowerMeter::fast_log2(x); }
     float pw(int k) const { return pw_[k + kNoise]; }
-
-    void fft() {
-        for (size_t i = 1, j = 0; i < kN; i++) {
-            size_t bit = kN >> 1;
-            for (; j & bit; bit >>= 1) j ^= bit;
-            j ^= bit;
-            if (i < j) {
-                std::swap(fr_[i], fr_[j]);
-                std::swap(fi_[i], fi_[j]);
-            }
-        }
-        for (size_t len = 2, step = kN / 2; len <= kN; len <<= 1, step >>= 1) {
-            const size_t half = len >> 1;
-            for (size_t i = 0; i < kN; i += len) {
-                for (size_t k = 0; k < half; k++) {
-                    const float wr = twr_[k * step], wi = twi_[k * step];
-                    const size_t a = i + k, b = a + half;
-                    const float tr = fr_[b] * wr - fi_[b] * wi;
-                    const float ti = fr_[b] * wi + fi_[b] * wr;
-                    fr_[b] = fr_[a] - tr;
-                    fi_[b] = fi_[a] - ti;
-                    fr_[a] += tr;
-                    fi_[a] += ti;
-                }
-            }
-        }
-    }
 
     /* Median of the bins away from the tracked one: the mean noise per bin
      * (an exponential's median is ln 2 of its mean). */
