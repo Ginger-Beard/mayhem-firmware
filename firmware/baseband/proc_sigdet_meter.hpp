@@ -86,6 +86,7 @@ class SigdetMeterProcessor : public BasebandProcessor {
     bool hum_on_{false};
     bool fold_on_{false};
     uint32_t req_fold_ns_{0};
+    uint32_t fold_ns_{0}; /* the period the fold runs with (applied, baseband thread) */
     bool morse_on_{false};
     uint8_t settle_left_{0};
 

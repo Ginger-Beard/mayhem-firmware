@@ -98,7 +98,8 @@ void SigdetMeterProcessor::apply_config() {
         morse_on_ = true;
     }
     if ((req_flags_ & SignatureDetectConfigMessage::FLAG_FOLD) && req_fold_ns_) {
-        fold_.configure(req_fold_ns_, sigdet::kHumWindowBlocks);
+        fold_ns_ = req_fold_ns_;
+        fold_.configure(fold_ns_, sigdet::kHumWindowBlocks);
         meter_.set_fold(&fold_);
         fold_message.window = 0;
         fold_on_ = true;
@@ -138,7 +139,7 @@ void SigdetMeterProcessor::send_hum(const sigdet::HumLevels& levels) {
 void SigdetMeterProcessor::send_fold() {
     auto& m = fold_message;
     m.t_ms = t_ms_;
-    m.period_ns = req_fold_ns_;
+    m.period_ns = fold_ns_; /* not req_fold_ns_: the event thread may have written the next config's already */
     for (size_t i = 0; i < rfi::kFoldBins; i++) m.bins_cdb[i] = sigdet::PowerMeter::to_cdb(fold_.mean(i));
     m.blocks = static_cast<uint16_t>(fold_.blocks());
     if (m.window < 0xFF) m.window++;

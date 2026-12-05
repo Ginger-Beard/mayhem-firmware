@@ -351,7 +351,7 @@ RfiHuntView::RfiHuntView(NavigationView& nav)
          * with them); Back from the Audio app opens it again on the target,
          * Home goes home. */
         stop_why_ = "listen";
-        sigdet::listen_handoff(nav_, static_cast<uint32_t>(target()), sigdet::Listen::Am9,
+        sigdet::listen_handoff(nav_, static_cast<uint64_t>(target()), sigdet::Listen::Am9,
                                [](NavigationView& nav) { nav.push<RfiHuntView>(); });
         /* this view is gone */
     };
