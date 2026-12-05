@@ -817,8 +817,8 @@ class TrackHistory : public Widget {
  * is open: MODE_METER, gap-free pulse peak, 20 reports a second) or one BLE
  * advertiser (address, or the class's rule for rotating addresses), Z-Wave
  * network or FSK rule (PSDT's receivers: no image switch). The detection
- * cycle pauses while it is open. Title "Fox Hunt (Sig)": the stock external
- * app foxhunt_rx is "Fox hunt". */
+ * cycle pauses while it is open. Title "Fox Hunt (SD)" (the title bar holds
+ * 13 characters): the stock external app foxhunt_rx is "Fox hunt". */
 class TrackView : public View {
    public:
     TrackView(NavigationView& nav, SignatureDetectView& main, const TrackTarget& target);
@@ -827,7 +827,7 @@ class TrackView : public View {
     TrackView& operator=(const TrackView&) = delete;
 
     void focus() override;
-    std::string title() const override { return "Fox Hunt (Sig)"; };
+    std::string title() const override { return "Fox Hunt (SD)"; };
 
     const TrackTarget& target() const { return target_; }
     void on_meter(const SignatureDetectMeterMessage& m);
