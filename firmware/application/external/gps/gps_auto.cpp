@@ -42,7 +42,7 @@ void auto_new_run(AutoState& a) {
     a.have_meas = 0;
     a.sf_read = 0;
     a.meas_seq = 0;
-    a.sf_total = a.sf_eph = 0;
+    a.sf_total = 0;
     a.tow_at_sample = 0;
     std::memset(static_cast<void*>(&a.meas), 0, sizeof(a.meas));
     std::memset(static_cast<void*>(a.ch), 0, sizeof(a.ch));
@@ -102,7 +102,6 @@ int auto_finish_set(AutoState& a, EphCollect& cs, int32_t week_hint, Orbit* tabl
                        (o.toe == t.toe && (o.af0 != t.af0 || o.m0 != t.m0)); /* same toe, new upload */
     if (!c->fresh && t.valid && t.ephemeris && !newer) return 0;
     c->fresh = 1;
-    a.sf_eph++;
     if (!newer) return 0;
     t = o;
     return c->prn;
@@ -115,6 +114,7 @@ int auto_take_subframe(AutoState& a, const gps_trk::SubframeSlot& s, int32_t wee
     a.tow_s = nav::sf_tow_start(w);
     if (id == 1) a.week = nav::full_week(nav::sf1_week10(w), week_hint > 0 ? week_hint : a.week);
     if (id >= 1 && id <= 3) {
+        if (s.prn < 1 || s.prn > 32) return 0; /* from the M4's ring: the orbit table has 32 */
         EphCollect* c = slot_for(a, s.prn);
         if (!c) return 0;
         /* a new issue (IODE / IODC) restarts the set; subframes kept from an earlier

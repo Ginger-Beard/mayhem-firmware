@@ -46,6 +46,7 @@ namespace gal_inav {
 
 constexpr int kPart = 250; /* symbols per page part */
 constexpr int kSync = 10;
+constexpr uint32_t kRingMargin = 16; /* symbols (64 ms): the M4 writes on while a part is read */
 constexpr int kCoded = 240;
 constexpr int kBits = 120;               /* decoded bits per part, 6 of them tail */
 constexpr uint16_t kSyncPattern = 0x160; /* 0101100000, first symbol in bit 9 */
@@ -231,7 +232,9 @@ inline bool word_gst(const Page& p, uint32_t* wn, uint32_t* tow) {
  * completed (CRC good or not). */
 inline bool step(Work& w, int ch, uint8_t prn, const int8_t* ring, uint32_t n_ring, uint32_t write, uint16_t epoch, Page* page) {
     ChanState& c = w.ch[ch];
-    if (c.prn != prn || c.epoch != epoch || write < c.read || write - c.read > n_ring) { /* new channel, restart or overrun */
+    /* new channel, restart or overrun; an overrun already when the oldest symbol still to read is
+     * within kRingMargin of being overwritten (c.next, when synced, is at most 1 before c.read) */
+    if (c.prn != prn || c.epoch != epoch || write < c.read || write - c.read > n_ring - kRingMargin) {
         std::memset(static_cast<void*>(&c), 0, sizeof(c));
         c.prn = prn;
         c.epoch = epoch;

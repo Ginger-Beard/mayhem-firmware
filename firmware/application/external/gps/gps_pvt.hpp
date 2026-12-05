@@ -28,9 +28,11 @@
  * so the pseudoranges have no millisecond ambiguity. Least squares in x, y,
  * z, clock (4 unknowns, >= 4 satellites; a fifth, the Galileo - GPS clock
  * offset, with PvtWork::isb and Galileo satellites), satellite clocks (incl.
- * relativity and TGD / BGD), Sagnac, a simple troposphere (2.4 m / sin el, as
- * the snapshot solver); NO ionosphere model (a few m, up to ~10 m at low
- * elevation and high solar activity: part of the error estimate). With >= 5 satellites a
+ * relativity and TGD / BGD), Sagnac, the troposphere (PvtWork::tropo: 2, the
+ * default, Saastamoinen with a mapping function; 1 the snapshot solver's
+ * 2.4 m / sin el) and the broadcast (Klobuchar) ionosphere when
+ * PvtWork::iono_ok (without it a few m, up to ~10 m at low elevation and high
+ * solar activity: part of the error estimate). With >= 5 satellites a
  * RAIM-style check drops the worst residual while the rms is too large.
  * Velocity and clock drift from the Dopplers (optional, 3 more orbit
  * evaluations per satellite). Runs in the app's low-priority solver thread. */
@@ -81,7 +83,6 @@ struct PvtSolution {
     bool vel_ok{false};
     bool ok{false};
     uint8_t fail{PVT_OK};
-    uint8_t iters{0};    /* least-squares iterations of the last solve */
     uint8_t used_gal{0}; /* of `used`: Galileo satellites */
     int16_t isb_dm{0};   /* Galileo - GPS clock offset solved (PvtWork::isb), decimetres */
 };
@@ -132,8 +133,9 @@ double tropo_delay_m(double el_deg, double lat_deg, double h_m);
 /* Broadcast ionosphere (IS-GPS-200 20.3.3.5.2.5, Klobuchar) on L1, m. */
 double iono_delay_m(const float a[4], const float b[4], double lat_deg, double lon_deg, double az_deg, double el_deg, double tow_s);
 
-/* On-screen error estimate (horizontal, m): HDOP x 6 m (code noise, no
- * ionosphere model, simple troposphere); an estimate, not a measured figure. */
+/* On-screen error estimate (horizontal, m): HDOP x 6 m (code noise and what
+ * the models leave: Saastamoinen troposphere, Klobuchar ionosphere only when
+ * decoded); an estimate, not a measured figure. */
 inline double pvt_err_m(float hdop) {
     return hdop * 6.0;
 }

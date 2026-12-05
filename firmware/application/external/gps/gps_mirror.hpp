@@ -49,8 +49,9 @@ struct MirrorResult {
     float clk_hz;     /* the clock term of the reading chosen */
 };
 
-/* largest group of residuals within tol of one another's centre; *centre its mean */
-inline int mirror_group(const float* r, int n, float tol, float* centre) {
+/* largest group of residuals within tol of one another's centre whose mean (the clock term) is
+ * plausible (|mean| <= max_clk); *centre its mean. 0 when no group is plausible. */
+inline int mirror_group(const float* r, int n, float tol, float max_clk, float* centre) {
     int best = 0;
     float c = 0;
     for (int i = 0; i < n; i++) {
@@ -61,7 +62,7 @@ inline int mirror_group(const float* r, int n, float tol, float* centre) {
                 k++;
                 s += r[j];
             }
-        if (k > best) {
+        if (k > best && std::fabs(s / k) <= max_clk) {
             best = k;
             c = s / k;
         }
@@ -84,9 +85,8 @@ inline MirrorResult mirror_classify(const float* meas, const float* pred, int n,
         rm[i] = -meas[i] - pred[i];
     }
     float cd = 0, cm = 0;
-    int kd = mirror_group(rd, n, tol, &cd), km = mirror_group(rm, n, tol, &cm);
-    if (std::fabs(cd) > max_clk) kd = n > 0 ? 1 : 0; /* an implausible clock term: no agreement */
-    if (std::fabs(cm) > max_clk) km = n > 0 ? 1 : 0;
+    /* a group with an implausible clock term is no agreement: the largest plausible one counts */
+    const int kd = mirror_group(rd, n, tol, max_clk, &cd), km = mirror_group(rm, n, tol, max_clk, &cm);
     res.direct = static_cast<uint8_t>(kd);
     res.mirrored = static_cast<uint8_t>(km + n_reason4);
     if (kd >= 2 && kd > km + n_reason4) {

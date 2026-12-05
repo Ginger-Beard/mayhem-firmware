@@ -571,6 +571,7 @@ void GpsView::log_aided(int prn, float el, double code, double dop, double clk, 
 }
 
 void GpsView::log_handover() {
+    log_rel_seen_ = 0; /* the new tracker counts its releases from 0 */
     if (!log_active() || !trk_sh_) return;
     Fmt f = log_row("HO");
     f.c(',').u(trk_sh_->handovers).c(',').u(trk_sh_->handover_age_ms).c(',');
@@ -585,11 +586,11 @@ void GpsView::log_subframes() {
     const AutoState& a = mem_->autos;
     const uint32_t w = trk_sh_->sf_write;
     uint32_t k = a.sf_read;
-    if (w - k > static_cast<uint32_t>(gps_trk::kSfSlots)) {
+    if (w - k > static_cast<uint32_t>(gps_trk::kSfSlots - 1)) { /* as auto_poll: slot w is the M4's next */
         Fmt f = log_row("ERR");
-        f.s(",subframe ring overrun,lost ").u(w - k - gps_trk::kSfSlots);
+        f.s(",subframe ring overrun,lost ").u(w - k - (gps_trk::kSfSlots - 1));
         log_end(f);
-        k = w - gps_trk::kSfSlots;
+        k = w - gps_trk::kSfSlots + 1;
     }
     for (; k != w; k++) {
         const gps_trk::SubframeSlot& s = trk_sh_->sf[k % gps_trk::kSfSlots];
@@ -697,7 +698,7 @@ void GpsView::log_iono() {
     if (iono_src_) {
         const float* ia = a.pvt.ion_a;
         const float* ib = a.pvt.ion_b;
-        for (int k = 0; k < 4; k++) f.c(',').d(static_cast<int32_t>(std::lround(ia[k] * 1e9 * (k == 0 ? 1.0 : 1.0))));
+        for (int k = 0; k < 4; k++) f.c(',').d(static_cast<int32_t>(std::lround(ia[k] * 1e9)));
         for (int k = 0; k < 4; k++) f.c(',').d(static_cast<int32_t>(std::lround(ib[k])));
     }
     log_end(f);

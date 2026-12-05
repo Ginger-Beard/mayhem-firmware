@@ -67,22 +67,23 @@ class Fmt {
     Fmt& d2(uint32_t v) { return u(v, 2, '0'); }
     /* v / 10^dec with dec decimals (v already scaled). */
     Fmt& fixed(int32_t v, int dec) {
+        uint32_t a = static_cast<uint32_t>(v); /* magnitude unsigned: -INT32_MIN overflows */
         if (v < 0) {
             c('-');
-            v = -v;
+            a = static_cast<uint32_t>(-static_cast<int64_t>(v));
         }
-        int32_t p = 1;
+        uint32_t p = 1;
         for (int k = 0; k < dec; k++) p *= 10;
-        u(static_cast<uint32_t>(v / p));
+        u(a / p);
         if (dec) {
             c('.');
-            u(static_cast<uint32_t>(v % p), dec, '0');
+            u(a % p, dec, '0');
         }
         return *this;
     }
-    /* Pad with blanks to column col. */
+    /* Pad with blanks to column col (or to the end of the buffer). */
     Fmt& pad(size_t col) {
-        while (i_ < col) c(' ');
+        while (i_ < col && i_ + 1 < n_) c(' ');
         return *this;
     }
     size_t len() const { return i_; }

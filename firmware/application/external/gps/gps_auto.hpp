@@ -75,7 +75,7 @@ struct AutoState {
     uint8_t pad[2];
     uint32_t sf_read;  /* subframe ring: slots read */
     uint32_t meas_seq; /* last measurement set copied */
-    uint32_t sf_total, sf_eph;
+    uint32_t sf_total;
     int32_t week;           /* full GPS week from subframe 1, 0 unknown */
     uint32_t tow_s;         /* latest subframe start TOW */
     uint64_t tow_at_sample; /* not used by the solver: display only */
@@ -129,17 +129,23 @@ void auto_flush(AutoState& a, int32_t week_hint, Orbit* table, F&& on_eph) {
 template <typename F>
 bool auto_poll(AutoState& a, const gps_trk::Shared* sh, int32_t week_hint, Orbit* table, F&& on_eph) {
     if (!sh) return false;
-    /* channel table */
+    /* channel table. The compiler barriers keep the plain copies between the counter reads.
+     * Three torn tries in a row (the M4 publishing each time) leave a torn table: it is only
+     * shown and used to pick aided searches, and the next poll (~0.2 s) replaces it. */
     for (int tries = 0; tries < 3; tries++) {
         const uint32_t s1 = sh->ch_seq;
         if (s1 & 1u) continue;
+        asm volatile("" ::: "memory");
         for (int i = 0; i < gps_trk::kMaxCh; i++) a.ch[i] = sh->ch[i];
         a.ch_n = sh->active;
+        asm volatile("" ::: "memory");
         if (sh->ch_seq == s1) break;
     }
-    /* subframes */
+    /* subframes: slot w % kSfSlots is the one the M4 writes next, so at most kSfSlots - 1
+     * complete ones can be read */
     const uint32_t w = sh->sf_write;
-    if (w - a.sf_read > static_cast<uint32_t>(gps_trk::kSfSlots)) a.sf_read = w - gps_trk::kSfSlots; /* overrun: the oldest are gone */
+    asm volatile("" ::: "memory");
+    if (w - a.sf_read > static_cast<uint32_t>(gps_trk::kSfSlots - 1)) a.sf_read = w - gps_trk::kSfSlots + 1; /* overrun: the oldest are gone */
     while (a.sf_read != w) {
         const gps_trk::SubframeSlot slot = sh->sf[a.sf_read % gps_trk::kSfSlots];
         a.sf_read++;
@@ -150,11 +156,16 @@ bool auto_poll(AutoState& a, const gps_trk::Shared* sh, int32_t week_hint, Orbit
     /* measurements */
     const uint32_t ms = sh->meas_seq;
     if (ms == a.meas_seq || ms == 0) return false;
+    asm volatile("" ::: "memory");
     a.meas = sh->meas[(ms - 1) & 1u];
-    const bool ok = sh->meas_seq == ms && a.meas.seq == ms;
+    asm volatile("" ::: "memory");
+    if (sh->meas_seq != ms || a.meas.seq != ms) { /* overwritten while copied: no channels, again next poll */
+        a.meas.n = 0;
+        return false;
+    }
     a.meas_seq = ms;
-    if (ok) a.have_meas = 1;
-    return ok;
+    a.have_meas = 1;
+    return true;
 }
 
 /* PVT inputs from a.meas: channels with subframe sync and a verified signal
