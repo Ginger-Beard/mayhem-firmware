@@ -68,18 +68,17 @@
  *   SignatureDetectDroneIdMessage. Presence only, no decoding. Its memory is the
  *   pattern and Wi-Fi receivers' (mode arena in the .cpp): they are taken
  *   down for a DroneID dwell and rebuilt after it, counters kept.
- * - Track meter (MODE_METER, HackRF Pro): channel power at the target
- *   (sigdet_meter.hpp), SignatureDetectMeterMessage every ~50 ms. With
- *   FLAG_HUM it is the interference scan's hum dwell instead: the block
- *   powers go into the mains ladder (sigdet_hum.hpp), whose ~630 B live in
- *   the Wi-Fi hand-off slots for the dwell (sigdet::HumDwell); one
+ * - Hum dwell (MODE_METER with FLAG_HUM, HackRF Pro): the interference
+ *   scan's mains hum check, part of a scan class's dwell cycle, so here and
+ *   not only in the fox hunt image (PSDM, proc_sigdet_meter.hpp, which has
+ *   the meter's reports): the channel power at the target (sigdet_meter.hpp)
+ *   in 256 us blocks into the mains ladder (sigdet_hum.hpp), whose ~630 B
+ *   live in the Wi-Fi hand-off slots for the dwell (sigdet::HumDwell); one
  *   SignatureDetectHumMessage per ~1 s window, no meter reports. The dwell
  *   starts only once both slots are empty (until then nothing is fed, the
  *   request stays pending: hum_deferred_), and any next configuration ends
- *   it first, leaving the slots zeroed and empty. With FLAG_FOLD the block
- *   powers also go into a mains-synchronous fold (rfi_fold.hpp, for the RFI
- *   Hunt app), one SignatureDetectFoldMessage per ~1 s window, and the meter
- *   reports go on (with FLAG_HUM too).
+ *   it first, leaving the slots zeroed and empty. MODE_METER without
+ *   FLAG_HUM is idle here.
  * - Sweep: entered with SpecAnConfig and served by spec_an::Engine exactly as
  *   in proc_wideband_spectrum, so the M0 drives it with spec_an::Sweep. Left
  *   with any SignatureDetectConfig.
@@ -258,22 +257,16 @@ class SignatureDetectProcessor : public BasebandProcessor {
     SignatureDetectPatternHitMessage hit_message{};
     SignatureDetectWifiMessage wifi_message{};   /* event thread */
     SignatureDetectDroneIdMessage did_message{}; /* event thread */
-    /* Track view: MODE_METER, and the BLE target (FLAG_TARGET). */
+    /* Hum dwell (MODE_METER with FLAG_HUM), baseband thread. */
 #ifdef PRALINE
     sigdet::PowerMeter meter_{};
-    SignatureDetectMeterMessage meter_message{};
-    /* Hum dwell (FLAG_HUM), baseband thread. */
     sigdet::HumDwell hum_{};
     bool hum_waiting_{false};  /* a hum request waits for the Wi-Fi slots */
     uint16_t hum_wait_{0};     /* ... buffers so far (then sent with its windows) */
     uint16_t hum_deferred_{0}; /* hum dwells that had to wait */
     uint16_t hum_windows_{0};  /* ladder windows ended */
-    /* Fold (FLAG_FOLD), baseband thread. */
-    rfi::FoldAccumulator fold_{};
-    SignatureDetectFoldMessage fold_message{};
-    uint32_t req_fold_ns_{0};
-    bool fold_on_{false};
 #endif
+    /* Fox hunt view on a BLE advertiser: the BLE target (FLAG_TARGET). */
     bool target_on_{false};
     uint8_t target_[6]{};
     uint32_t tgt_window_start_{0};
@@ -282,8 +275,6 @@ class SignatureDetectProcessor : public BasebandProcessor {
     void execute_meter(const buffer_c8_t& buffer);
     bool hum_request() const;
     void send_hum(const sigdet::HumLevels& levels);
-    void send_meter(const sigdet::MeterReport& r);
-    void send_fold();
     /* FSK frame rules (MODE_FSK; Z-Wave R1 is one). */
     sigdet::FskRx fsk_{};
     sigdet::FskDwell req_fsk_{};

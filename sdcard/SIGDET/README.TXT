@@ -320,7 +320,7 @@ INTERFERENCE SCAN (SCAN lines)
                      15-320 kHz HF), seen in 2 passes. PComb: teeth on in
                      fewer than 3 of 4 looks (gated by a duty cycle), or seen
                      in fewer than half of its passes when listed (a comb
-                     first seen pulsed stays PComb). Track tunes to the tooth
+                     first seen pulsed stays PComb). Fox Hunt tunes to the tooth
                      nearest the centre of its extent (tooth_khz in the log),
                      55 kHz wide.
     Floor+<dB> <MHz> the noise floor of the quietest look 4 dB or more over
@@ -368,7 +368,7 @@ INTERFERENCE SCAN (SCAN lines)
   If the ADC clipped during the check (raw samples at full scale, 1 in 1,000
   or more), the verdict is "Clip" (why=clipped, conf -) instead of NoHum: the
   envelope was flattened. From 1 in 100,000 the status line shows CLIP
-  (yellow) for 10 s; the track meter's clipping does the same. Turn LNA / VGA
+  (yellow) for 10 s; the Fox Hunt meter's clipping does the same. Turn LNA / VGA
   / amp down by hand: the app never changes the gains.
   It cannot: see anything under the noise; see emissions shorter than a
   pass reliably (an emission is looked at ~16 ms every ~12.5 s); find combs
@@ -381,8 +381,8 @@ INTERFERENCE SCAN (SCAN lines)
   mains-modulated one correctly (its pattern leaks into the channel: Hum);
   tell intermodulation in the
   receiver from real signals; give dBm, distance or the device. Opening a
-  map restarts the scan (its tables live in the map's RAM); the track view
-  does not (the scan goes on with its tables afterwards). Log rows: SCN_NEW
+  map restarts the scan (its tables live in the map's RAM); the Fox Hunt
+  view does not (the scan goes on with its tables afterwards). Log rows: SCN_NEW
   / SCN_DROP / SCN_SRV (detail: type, conf, why, lo_khz, hi_khz and what was
   measured: spacing_hz + teeth + tooth_khz, rise_cdb + windows, range_hz +
   rate_hz_min, mains_hz + harmonics, ripple_cdb + fill_pct, passes, duty,
@@ -497,7 +497,7 @@ level      number in the unit of the next column
 unit       dBFS (on-board receivers, uncalibrated), dBm (ESP32), dB>floor (sweep)
 lat, lon   degrees: the drone's position (RID rows); our own position (GPS or
            the manual one) when known in SIG, SCN_*, BLE_SEEN / BLE_SUM,
-           NRG_*, ZW_*, FSK_*, TRK*, HB, HB2 and HB3 rows; the saved position
+           NRG_*, ZW_*, FSK_*, FOX*, HB, HB2 and HB3 rows; the saved position
            in POS_LOAD / POS_SAVE. Never in RF, PAT, DJI, DID, CAP rows
 detail     key=value pairs separated by ';' (keys below; empty ones left out)
 
@@ -542,7 +542,7 @@ Events
            lna, vga, amp, fsk_nochk (frames of FSK rules without a check),
            fsk_rx (FSK frames the app got).
            rid_fwd counts every frame the BLE receiver queued as SOURCE_BLE:
-           Remote ID, and also the Track view's BLE target / rule frames
+           Remote ID, and also the Fox Hunt view's BLE target / rule frames
            (rid_ok counts Remote ID only). Counters run from the app start.
   RID_NEW / RID_LOC / RID_DROP   Remote ID: level, unit, drone lat/lon; detail
            mac, id_type, ua_type, status, alt_geo_m, height_m, speed_ms,
@@ -602,11 +602,13 @@ Events
            deviation), off_khz (carrier offset), rate (bit rate the clock
            settled to), viol (Manchester violations), hex (the first <= 8
            bytes: device identifiers, local only), frames.
-  TRK_START / TRK / TRK_STOP   the Track view (fox hunt), TRK once a second:
+  FOX_START / FOX / FOX_STOP   the Fox Hunt view, FOX once a second (named
+           TRK_START / TRK / TRK_STOP, kind track, before 2026-12, when the
+           view was called Track):
            src M (meter at a frequency) or B (BLE or frame target); id
            frequency kHz, BLE address, rule<n> (BLE rule), the home ID (hex,
            Z-Wave network) or fsk<n> (FSK rule number); label the target;
-           kind track; freq_khz / bw_khz (meter); level = strongest dBFS
+           kind fox; freq_khz / bw_khz (meter); level = strongest dBFS
            of that second; lat/lon own position; detail peak_hold, min,
            max (dBFS), lna, vga, amp, clip
            (1 = near full scale in the last 2 s), meter: mean, floor,
@@ -669,7 +671,7 @@ so an 8 hour night is at most ~7 MB.
 
 CAPTURES (IQ for the PC tool)
 -----------------------------
-Start a capture from a detection's detail view (Cap), from the Track view (Cap)
+Start a capture from a detection's detail view (Cap), from the Fox Hunt view (Cap)
 or from the main view's Target button (a typed frequency, or one of the survey's
 last unknowns: NRG energy events and unmatched BLE advertisers, newest first;
 Survey must be on to collect them). Signature Detect closes and its capture view
@@ -731,7 +733,8 @@ The .SIG sidecar, format 1: key=value lines (CRLF), in this order:
   state=off                 off or on
   pair=P01                  shared by the OFF and ON files of a pair
   label=door_remote
-  target_kind=zwave         manual, track, rf, nb, ble, energy, zwave, pattern,
+  target_kind=zwave         manual, fox (track before 2026-12), rf, nb, ble,
+                            energy, zwave, pattern,
                             droneid, remote_id, dji_ble, sig, fsk (target_extra
                             rule=<n>;bw_khz=<bw>)
   target_label=ZW 1A2B3C4D  the detection's name (local file: addresses and home

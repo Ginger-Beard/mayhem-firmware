@@ -18,6 +18,9 @@
  */
 
 #include "proc_signature_detect.hpp"
+#ifdef PRALINE
+#include "sigdet_keep.hpp"
+#endif
 #include "portapack_shared_memory.hpp"
 
 #include "event_m4.hpp"
@@ -145,12 +148,21 @@ static void clear_rx_stats() {}
 
 /* Working memory lent to the app: the RF detector's per point arrays and the
  * spec_an::Sweep (whose points this image's sweep engine writes anyway), about
- * 4.3 KB, then room for the app's map view (~10 KB, only while one is open):
- * M0 heap that the app, opened from a menu that stays underneath it, does not
- * have. The M4 itself never reads or writes it outside the sweep's Shared
- * block; its address goes out in every stats message. Layout:
- * SignatureDetectStatsMessage::kScratchRf / kScratchSize. */
+ * 4.3 KB, then room for the app's map view (~10 KB, only while one is open)
+ * and its signature class and survey tables: M0 heap that the app, opened
+ * from a menu that stays underneath it, does not have. The M4 itself never
+ * reads or writes it outside the sweep's Shared block; its address goes out
+ * in every stats message. Layout: SignatureDetectStatsMessage::kScratchRf /
+ * kScratchSize. HackRF Pro: the top of the M4 RAM, outside this image's link
+ * (sigdet_keep.hpp), so it outlives a switch to the fox hunt image (PSDM)
+ * and back. */
+#ifdef PRALINE
+static uint8_t* const m0_scratch = sigdet_keep::block();
+static constexpr size_t m0_scratch_size = sigdet_keep::kSize;
+#else
 static uint8_t m0_scratch[SignatureDetectStatsMessage::kScratchSize] __attribute__((aligned(8)));
+static constexpr size_t m0_scratch_size = sizeof(m0_scratch);
+#endif
 
 SignatureDetectProcessor::SignatureDetectProcessor() {
     CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
@@ -356,7 +368,7 @@ void SignatureDetectProcessor::send_stats(uint32_t elapsed) {
     stats_message.dup_suppressed = dup_suppressed_;
     stats_message.rate_capped = rate_capped_;
     stats_message.scratch = m0_scratch;
-    stats_message.scratch_size = sizeof(m0_scratch);
+    stats_message.scratch_size = m0_scratch_size;
     stats_message.drops_ble = drops_phase_[PHASE_BLE];
     stats_message.drops_sweep = drops_phase_[PHASE_SWEEP];
     /* PHASE_IDLE also takes MODE_FSK / MODE_METER buffers (execute()): their drops count here as
@@ -578,26 +590,22 @@ void SignatureDetectProcessor::apply_config() {
         mode_ = mode;
         return;
     }
-    /* Track meter: a fresh boxcar and pulse detector (a retune or a
-     * bandwidth change). Hum dwell: the ladder in the Wi-Fi slots, which
-     * are empty (checked above, and nothing has filled them since). */
+    /* Hum dwell (MODE_METER with FLAG_HUM): a fresh boxcar, the ladder in
+     * the Wi-Fi slots, which are empty (checked above, and nothing has
+     * filled them since). The meter alone (the fox hunt view's) is the fox
+     * hunt image's (PSDM): not here. */
     if (mode == SignatureDetectConfigMessage::MODE_METER) {
-        meter_.configure(channel);
-        if (flags & SignatureDetectConfigMessage::FLAG_HUM) {
-            if (!hum_waiting_) hum_wait_ = 0;
-            hum_waiting_ = false;
-            if (!hum_.begin(wifi_handoff, meter_)) {
-                /* Not reached (idle() was true on this thread just now):
-                 * the meter alone, no hum messages. */
-                hum_deferred_++;
-            }
+        if (!(flags & SignatureDetectConfigMessage::FLAG_HUM)) {
+            mode_ = SignatureDetectConfigMessage::MODE_IDLE;
+            return;
         }
-        /* Fold: a fresh one, its phase from this block on. */
-        fold_on_ = (flags & SignatureDetectConfigMessage::FLAG_FOLD) && req_fold_ns_;
-        if (fold_on_) {
-            fold_.configure(req_fold_ns_, sigdet::kHumWindowBlocks);
-            meter_.set_fold(&fold_);
-            fold_message.window = 0;
+        meter_.configure(channel);
+        if (!hum_waiting_) hum_wait_ = 0;
+        hum_waiting_ = false;
+        if (!hum_.begin(wifi_handoff, meter_)) {
+            /* Not reached (idle() was true on this thread just now): no
+             * hum messages. */
+            hum_deferred_++;
         }
         settle_left_ = hop_settle_buffers;
         since_hop_ = 0;
@@ -605,7 +613,7 @@ void SignatureDetectProcessor::apply_config() {
         return;
     }
 #else
-    /* The app is a stub off the HackRF Pro: no track meter or Z-Wave in
+    /* The app is a stub off the HackRF Pro: no hum dwell or Z-Wave in
      * this image (its 32 KB). */
     if (mode == SignatureDetectConfigMessage::MODE_FSK || mode == SignatureDetectConfigMessage::MODE_METER) {
         mode_ = SignatureDetectConfigMessage::MODE_IDLE;
@@ -655,50 +663,13 @@ bool SignatureDetectProcessor::hum_request() const {
     return req_mode_ == SignatureDetectConfigMessage::MODE_METER && (req_flags_ & SignatureDetectConfigMessage::FLAG_HUM);
 }
 
-/* Track meter (MODE_METER): every buffer through the boxcar; a report about
- * every 50 ms. Hum dwell: the ladder's windows instead (about 1 s each), and
- * with FLAG_FOLD the reports as well. Fold: its windows (about 1 s each). */
+/* Hum dwell (MODE_METER with FLAG_HUM): every buffer through the boxcar
+ * into the ladder; one message per ladder window (about 1 s each), no meter
+ * reports. */
 void SignatureDetectProcessor::execute_meter(const buffer_c8_t& buffer) {
     meter_.feed(reinterpret_cast<const int8_t*>(buffer.p), buffer.count);
-    if (fold_on_ && fold_.ready()) send_fold();
-    sigdet::MeterReport r;
-    if (wifi_handoff.lent()) {
-        if (fold_on_ && meter_.take(r)) {
-            hum_.add_clip(r.clip);
-            send_meter(r);
-        }
-        sigdet::HumLevels lv;
-        if (hum_.poll(wifi_handoff, meter_, lv)) send_hum(lv);
-        return;
-    }
-    if (meter_.take(r)) send_meter(r);
-}
-
-void SignatureDetectProcessor::send_meter(const sigdet::MeterReport& r) {
-    meter_message.t_ms = t_ms_;
-    meter_message.peak_cdb = sigdet::PowerMeter::to_cdb(r.peak);
-    meter_message.mean_cdb = sigdet::PowerMeter::to_cdb(r.mean);
-    meter_message.floor_cdb = sigdet::PowerMeter::to_cdb(r.floor);
-    meter_message.pulses = r.pulses;
-    meter_message.clip = r.clip;
-    meter_message.period_us = r.period_us;
-    meter_message.last_period_us = r.last_period_us;
-    meter_message.width_us = r.width_us;
-    meter_message.log2d = meter_.log2d();
-    push(meter_message);
-}
-
-/* One fold window to the M0, then the next window starts (the phase runs on). */
-void SignatureDetectProcessor::send_fold() {
-    auto& m = fold_message;
-    m.t_ms = t_ms_;
-    m.period_ns = req_fold_ns_;
-    for (size_t i = 0; i < rfi::kFoldBins; i++) m.bins_cdb[i] = sigdet::PowerMeter::to_cdb(fold_.mean(i));
-    m.blocks = static_cast<uint16_t>(fold_.blocks());
-    if (m.window < 0xFF) m.window++;
-    m.log2d = meter_.log2d();
-    fold_.restart();
-    push(m);
+    sigdet::HumLevels lv;
+    if (hum_.poll(wifi_handoff, meter_, lv)) send_hum(lv);
 }
 
 /* One ladder window to the M0 (by value, from the stack). */
@@ -744,7 +715,7 @@ void SignatureDetectProcessor::on_packet(const sigdet::BlePacket& packet) {
     /* AdvData only follows AdvA in these four. */
     const bool has_adv_data = type == sigdet::ADV_IND || type == sigdet::ADV_NONCONN_IND ||
                               type == sigdet::ADV_SCAN_IND || type == sigdet::SCAN_RSP;
-    /* Track view, one advertiser: every advert of it (any PDU type), no
+    /* Fox hunt view, one advertiser: every advert of it (any PDU type), no
      * deduplication, nothing else; 20 per 100 ms at most. */
     if (target_on_) {
         for (size_t i = 0; i < 6; i++)
@@ -1121,9 +1092,6 @@ void SignatureDetectProcessor::on_message(const Message* const message) {
             req_slice_ = m.slice_mhz;
             req_target_hi_ = m.sync_hi;
             req_target_lo_ = m.sync_lo;
-#ifdef PRALINE
-            req_fold_ns_ = m.fold_period_ns;
-#endif
             if (m.mode == SignatureDetectConfigMessage::MODE_GFSK_PATTERN) {
                 req_pattern_.sync = (static_cast<uint64_t>(m.sync_hi) << 32) | m.sync_lo;
                 req_pattern_.sync_bits = m.sync_bits;
