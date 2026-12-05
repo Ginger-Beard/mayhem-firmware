@@ -74,6 +74,7 @@
 #include "ui_freq_field.hpp"
 #include "spec_an_sweep.hpp"
 #include "file.hpp"
+#include "../signature_detect/sigdet_listen_app.hpp"
 
 #include "rfi_math.hpp"
 #include "rfi_tone.hpp"
@@ -376,6 +377,10 @@ class RfiHuntView : public View {
     bool log_dirty_{false};
     uint8_t addon_logged_{0xFF}; /* add-on state of the last START / ADDON row */
     char row_[256]{};
+    const char* stop_why_{"exit"}; /* STOP row why= at the exit (listen: the Audio hand-off) */
+    /* HF band plan labels (/FREQMAN/HF_SEGMENTS.TXT, shared with Signature
+     * Detect): the status line shows the target's segment below 30 MHz. */
+    sigdet::BandPlan band_plan_{};
 
     void on_stats(const SignatureDetectStatsMessage& m);
     void on_meter(const SignatureDetectMeterMessage& m);

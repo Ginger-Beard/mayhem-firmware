@@ -32,6 +32,7 @@
 #include "apps/analog_audio_app.hpp"
 #include "../signature_detect/sigdet_fmt.hpp"
 #include "../signature_detect/sigdet_log.hpp"
+#include "../signature_detect/sigdet_listen_app.hpp"
 
 #include <cstring>
 #include <new>
@@ -342,13 +343,17 @@ RfiHuntView::RfiHuntView(NavigationView& nav)
         level_.set_dirty();
     };
     button_listen_.on_select = [this](Button&) {
-        /* Hand-off to the stock Audio app in AM at the target (as Signature
-         * Detect and Looking Glass do): this app closes, its settings are
-         * saved, and the target is there again when it is opened. */
-        auto settings = receiver_model.settings();
-        settings.frequency_app_override = target();
-        settings.mode = ReceiverModel::Mode::AMAudio;
-        nav_.replace<AnalogAudioView>(settings);
+        /* Hand-off to the stock Audio app at the target in AM, DSB 9k (the
+         * filter is set too: it used to keep the Audio app's last one, CW
+         * included). Always AM, whatever the band plan says: interference is
+         * heard as its envelope (the buzz, the ticks), which SSB or FM would
+         * hide. This app closes (STOP why=listen; settings saved, the target
+         * with them); Back from the Audio app opens it again on the target,
+         * Home goes home. */
+        stop_why_ = "listen";
+        sigdet::listen_handoff(nav_, static_cast<uint32_t>(target()), sigdet::Listen::Am9,
+                               [](NavigationView& nav) { nav.push<RfiHuntView>(); });
+        /* this view is gone */
     };
 
     pitch_.configure(300, 900, 75);
@@ -384,7 +389,7 @@ RfiHuntView::~RfiHuntView() {
     } else {
         ref_fold_str_.clear();
     }
-    stop_log("exit");
+    stop_log(stop_why_);
     audio(false);
     receiver_model.disable();
     if (scr_) {
@@ -846,6 +851,15 @@ void RfiHuntView::refresh_lines() {
         } else if (log_err_[0]) {
             f.s("LOG! ").s(log_err_);
             l.color = Color::red();
+        } else if (const auto* seg = target() < sigdet::hfband::kMaxHz ? band_plan_.find(static_cast<uint32_t>(target())) : nullptr) {
+            /* Below 30 MHz: the HF band plan label first (a hint about the
+             * band segment, not about the source), the M4 load left out. */
+            f.s(seg->label).s(" g").d(gain_db(g)).s(" ref").d(comp_ref_db_);
+            if (now - meter_ms_ > 1500 && radio_ != Radio::Sweep)
+                f.s(" no meter");
+            else if (log_)
+                f.s(" LOG");
+            l.color = Color::cyan();
         } else {
             f.s("M4 ").d(stats_.cpu_pct).s("% g").d(gain_db(g)).s(" ref").d(comp_ref_db_);
             if (log_) f.s(" LOG");

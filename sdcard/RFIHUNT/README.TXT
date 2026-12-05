@@ -55,8 +55,20 @@ Sq           squelch: the tone is silent below this level.
 Det          detector: peak or mean.
 History      tap the graph to switch between 20 s and 4 min.
 Pk0          resets the peak hold.
-AM           hands over to the stock Audio app in AM at the target. RFI Hunt
-             closes; reopen it to continue.
+AM           hands over to the stock Audio app at the target in AM, DSB 9k
+             (always AM: interference is heard as its envelope, the buzz or
+             the ticks, which SSB or FM would hide). RFI Hunt closes (STOP
+             why=listen); Back from the Audio app opens it again on the
+             target, Home goes home. The Audio app keeps its own settings
+             (/SETTINGS/rx_audio.ini): the hand-off leaves its frequency,
+             step (1 kHz), modulation (AM) and AM filter (DSB 9k) there, as
+             the stock Looking Glass hand-off leaves the first three.
+Band plan    below 30 MHz the status line starts with what the HF band plan
+             has the target's segment for ("40m ham phone", "31m broadcast";
+             the M4 load is left out then): a hint about the band, not about
+             the source. The table is /FREQMAN/HF_SEGMENTS.TXT, shared with
+             Sig Detect (format, sources and limits: /SIGDET/README.TXT, HF
+             BAND PLAN); without it, no label.
 
 Cue beeps:
   double high beep   the gain stepped down
@@ -234,7 +246,8 @@ key=value pairs separated by ';'. Events:
             ESP32 module), gps (fix | nofix | none), compass (ok | nohdg: a
             compass that gives no heading | none)
   STOP      the log closed: rows (this file's rows, the STOP row included,
-            the header line not counted), lost, why (exit | log_off)
+            the header line not counted), lost, why (exit | log_off |
+            listen: the AM hand-off to the Audio app)
   ADDON     the ESP32 add-on changed: addon, gps, compass as in START
   LVL       once a second: the strongest level, gain, range, trend, M4 load
   GAIN      the gain ladder stepped (amp, lna, vga, range) or saturated
