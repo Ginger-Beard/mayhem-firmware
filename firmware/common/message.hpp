@@ -55,6 +55,26 @@ class Message {
 
     enum class ID : uint32_t {
         /* Assign consecutive IDs. IDs are used to index array. */
+
+        /* Fork-local IDs: a fixed block above upstream's, never renumbered when upstream adds
+         * IDs (theirs go before MAX, ours stay here). Ranges: Signature Detect 192..207,
+         * RFI Hunt 208..211, GPS 212..215, spare 216..223. MessageHandlerMap (event_m0.cpp)
+         * gives the block its own slots after upstream's, so the gap costs no RAM. */
+        SignatureDetectConfig = 192,
+        SignatureDetectRid = 193,
+        SignatureDetectStats = 194,
+        SignatureDetectPatternHit = 195,
+        SignatureDetectWifi = 196,
+        SignatureDetectDroneId = 197,
+        SignatureDetectMeter = 198,
+        SignatureDetectFsk = 199,
+        SignatureDetectHum = 200,
+        SignatureDetectMorse = 201,
+        SignatureDetectResume = 202,
+        SignatureDetectFold = 208,
+        GpsRxConfig = 212,
+        GpsRxStatus = 213,
+
         RSSIStatistics = 0,
         BasebandStatistics = 1,
         ChannelStatistics = 2,
@@ -189,6 +209,10 @@ class Message {
         WSPRRestart = 132,
         MAX
     };
+    /* The fork's block (see the top of ID). Upstream reaching it fails the build here. */
+    static constexpr uint32_t ID_FORK_BASE = 192;
+    static constexpr uint32_t ID_FORK_END = 224;
+    static_assert(static_cast<uint32_t>(ID::MAX) <= ID_FORK_BASE, "upstream message IDs reached the fork block: move ID_FORK_BASE up");
 
     constexpr Message(
         ID id)
