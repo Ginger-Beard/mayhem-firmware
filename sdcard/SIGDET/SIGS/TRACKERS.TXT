@@ -13,6 +13,12 @@
 # and earbuds included). Nearby is kind=beacon, not tracker: it says a Find
 # My device is close by, not that one is following you. Anything else with
 # TLV 0x12 falls through to the generic line.
+# Gains while this class is selected (GAIN, README): amp off, LNA 32, VGA 20.
+# 2026-12-06: a nearby Wi-Fi source clipped the meter at 2.44 GHz with the
+# amp on, or at VGA 30 with it off. With the amp on 4 trackers were found
+# against 2, but close devices read 0 dBFS (the RSSI saturates); for a BLE
+# Fox Hunt lower VGA to about 10.
+GAIN,amp=0,lna=32,vga=20
 BLE,label=FindMy separated,kind=tracker,cid=004C,mfr=1219,valid=real,open=blerx
 BLE,label=FindMy nearby,kind=beacon,cid=004C,mfr=1202,valid=real,open=blerx
 BLE,label=Apple Find My,kind=tracker,cid=004C,mfr=12,valid=real,open=blerx

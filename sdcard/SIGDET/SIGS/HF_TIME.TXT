@@ -16,6 +16,10 @@
 # of the 2026-12-05 evening log (gains high enough to clip) came in runs of
 # 27-81 ms (6-9 runs a dwell); none listed on 2026-12-06 at gains that do
 # not clip (amp off, LNA 0-16). Keep amp off and LNA at 16 or less on HF.
+# Gains while this class is selected (GAIN, README): amp off, LNA 16, VGA 20.
+# LNA 32 clips at 1 and 15 MHz here; LNA 16 / VGA 20 is clean (Fox Hunt
+# meter, 2026-12-06).
+GAIN,amp=0,lna=16,vga=20
 BAND,name=H5,lo=4,hi=6,points=320,dwell=300
 NB,label=WWV 5.000,kind=radio,f=5.000,bw=10,db=8,duty=80-100,min=200,valid=doc,listen=am
 BAND,name=H15,lo=14,hi=16,points=320,dwell=300

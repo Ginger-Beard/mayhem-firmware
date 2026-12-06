@@ -22,6 +22,10 @@
 # points, about right for it; point the patch at the satellite (from the US
 # Midwest: south-south-west, about 38 degrees up). Marginal: expect it only
 # with a good patch and amplifier.
+# Gains while this class is selected (GAIN, README): amp on, LNA 32, VGA 30.
+# At 1.5-1.9 GHz the amp lifts the floor only ~4 dB for its ~13 dB and the
+# meter showed no clip up to VGA 40 (2026-12-06, 1537-1924 MHz).
+GAIN,amp=1,lna=32,vga=30
 BAND,name=INM,lo=1537,hi=1538,points=320,dwell=500
 NB,label=Inmarsat-C 98W,kind=sat,f=1537.700,bw=10,db=6,duty=50-100,valid=doc
 # Inmarsat Aero from the same satellite (a second custom band: uncomment

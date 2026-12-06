@@ -5,6 +5,11 @@
 #
 # Govee smart lights: manufacturer data 0x8802 (H6008 bulbs, name
 # ihoment_H6008_...), 0x8803 (H6046 / H6056 light bars) and 0x8843.
+# Gains while this class is selected (GAIN, README): amp off, LNA 32, VGA 20.
+# 2026-12-06: a nearby Wi-Fi source clipped the meter at 2.44 GHz with the
+# amp on, or at VGA 30 with it off; the amp on found a few more adverts but
+# close devices then read 0 dBFS.
+GAIN,amp=0,lna=32,vga=20
 BLE,label=Govee bulb,kind=light,cid=8802,valid=real,open=blerx
 BLE,label=Govee light bar,kind=light,cid=8803,valid=real,open=blerx
 BLE,label=Govee 8843,kind=light,cid=8843,valid=real,open=blerx
@@ -51,6 +56,6 @@ NB,label=Zigbee ch25,kind=home,f=2475,bw=2000,db=8,duty=0-40,valid=real
 # been decoded in the last 10 min (any 908 MHz ISM traffic reads the same).
 ZW,label=Z-Wave,kind=home,rate=9k6,f=908.42,valid=real
 # Z-Wave US (e.g. a garage door controller): 908.42 MHz
-# (9.6 / 40 kb/s) and 916.00 MHz (100 kb/s), short frames.
+# (9.6 / 40 kb/s) and 916.00 MHz (100 kb/s), short frames. No energy rule
+# on 916.00 MHz: a meter hop there looks the same (2026-12-06).
 NB,label=Z-Wave 908.4,kind=home,f=908.42,bw=200,db=10,duty=0-50,valid=real
-NB,label=Z-Wave 916.0,kind=home,f=916.0,bw=300,db=10,duty=0-50,valid=doc

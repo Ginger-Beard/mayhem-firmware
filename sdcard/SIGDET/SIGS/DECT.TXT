@@ -12,6 +12,11 @@
 # continuous carrier or spur. No burst= / period=: one look is far longer
 # than a beacon. A base in ECO / no-emission mode is silent when idle.
 # NOT YET TESTED ON THE DEVICE (rules written 2026-11-14 from the sweep code).
+# Gains while this class is selected (GAIN, README): amp on, LNA 32, VGA 30.
+# 2026-12-06: 5 DECT 6.0 carriers listed with the amp on against 1-2 with
+# it off; at 1.5-1.9 GHz the amp lifts the floor ~4 dB for its ~13 dB and
+# the meter showed no clip up to VGA 40.
+GAIN,amp=1,lna=32,vga=30
 BAND,name=DCT,lo=1916,hi=1930,points=180,dwell=500
 NB,label=DECT6 1921.536,kind=home,f=1921.536,bw=800,db=8,duty=0-20,valid=real
 NB,label=DECT6 1923.264,kind=home,f=1923.264,bw=800,db=8,duty=0-20,valid=real

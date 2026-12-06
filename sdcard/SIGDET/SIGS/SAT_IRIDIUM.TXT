@@ -66,6 +66,12 @@
 # slot (at most 20.32 ms of each 90 ms frame [3]), so above ~30 % it is not
 # Iridium; a duplex channel carries at most 4 downlink and 4 uplink 8.28 ms
 # bursts a frame (~74 %).
+# Gains while this class is selected (GAIN, README): amp on, LNA 32, VGA 30.
+# At 1.5-1.9 GHz the amp lifts the floor only ~4 dB for its ~13 dB and the
+# meter showed no clip up to VGA 40 (2026-12-06, 1537-1924 MHz). A terminal
+# close by can still overload: lower them by hand (held until the class
+# changes).
+GAIN,amp=1,lna=32,vga=30
 BAND,name=IRI,lo=1616,hi=1627,points=320,dwell=500
 #
 # --- Simplex block 1626.0-1626.5 MHz: satellite downlink only [1].
