@@ -31,7 +31,9 @@
  * How each app is started (all receive only):
  *   built in   POCSAG, Weather, Radiosonde, SubGhzD, BLE Rx; on builds with
  *              FLASH_TIER >= 1 ADS-B, AIS, APRS: nav.replace<View>()
- *   .ppma      ACARS (acars_rx), TPMS (tpmsrx), ERT (ert): the caller's view
+ *   .ppma      ACARS (acars_rx), TPMS (tpmsrx), ERT (ert), Morse Radio
+ *              (morse_radio: the receiver; its transmitters morseradiotx /
+ *              morse_tx are never named here): the caller's view
  *              goes first (its baseband must be stopped: the .ppma's code and
  *              image load into the M4's RAM), then the loader; offered only
  *              when the file is on the card for this firmware build (the
@@ -43,7 +45,11 @@
  * handled by the new app on the next event loop (POCSAG, Weather, Radiosonde,
  * SubGhzD, ERT, APRS: APRS switches its region to MAN with that frequency,
  * saved in rx_aprs.ini). Apps with a fixed frequency or a channel list open
- * on their own (ADS-B, AIS, TPMS, BLE Rx; ACARS has no way in).
+ * on their own (ADS-B, AIS, TPMS, BLE Rx; ACARS has no way in). Morse Radio
+ * has neither a frequency message nor a way in at construction: it reads
+ * rx_frequency and its mode (cwmode) from /SETTINGS/rx_morse_radio.ini, so
+ * that file is written first (pivot_morse_settings), as Morse Radio itself
+ * writes it when it closes.
  *
  * The way back: set_way_back() on the app's view (NavigationView on_pop).
  * Back from it runs `back`; Home does not (NavigationView::home() pops without
@@ -53,8 +59,10 @@
 #include <functional>
 #include <new>
 
+#include "app_settings.hpp"
 #include "ch.h"
 #include "event_m0.hpp"
+#include "receiver_model.hpp"
 #include "external_app.hpp"
 #include "file.hpp"
 #include "file_path.hpp"
@@ -104,6 +112,8 @@ inline const char* pivot_ppma(OpenApp a) {
             return "tpmsrx";
         case OpenApp::Ert:
             return "ert";
+        case OpenApp::Morse:
+            return "morse_radio";
         default:
             return nullptr;
     }
@@ -143,6 +153,19 @@ inline uint32_t pivot_builtin_mask() {
     m |= pivot_own_available();
 #endif
     return m;
+}
+
+/* Morse Radio's own settings file, through its own binding set (the RX keys
+ * and cwmode, as MorseRadioView declares them: nothing in the file is lost):
+ * rx_frequency = dial_hz, cwmode = AM/USB. The manager loads the file (into
+ * the radio model, as the app does), the frequency is set, and the manager
+ * saves on leaving the scope. Only once the calling app has gone (its radio
+ * off). */
+inline void pivot_morse_settings(uint64_t dial_hz) {
+    uint8_t mode = kOpenMorseModeUsb;
+    app_settings::SettingsManager s{"rx_morse_radio"sv, app_settings::Mode::RX, {{"cwmode"sv, &mode}}};
+    mode = kOpenMorseModeUsb;
+    if (dial_hz) portapack::receiver_model.set_target_frequency(static_cast<rf::Frequency>(dial_hz));
 }
 
 /* a can be started now (a .ppma: its file checked). */
@@ -201,6 +224,7 @@ inline bool pivot_launch(ui::NavigationView& nav, OpenApp a, uint64_t f_hz, uint
                 break;
             }
             nav.pop(); /* the caller's baseband stops before the .ppma loads into the M4's RAM */
+            if (a == OpenApp::Morse) pivot_morse_settings(open_dial_hz(a, open_hz(a, f_hz, bw_khz)));
             started = ui::ExternalItemsMenuLoader::run_external_app(nav, std::string{name});
             break;
         }
@@ -210,7 +234,7 @@ inline bool pivot_launch(ui::NavigationView& nav, OpenApp a, uint64_t f_hz, uint
         return false;
     }
     const uint64_t f = open_hz(a, f_hz, bw_khz);
-    if (f && a != OpenApp::RfiHunt) {
+    if (f && a != OpenApp::RfiHunt && a != OpenApp::Morse) {
         FreqChangeCommandMessage m{static_cast<int64_t>(f)};
         EventDispatcher::send_message(m);
     }

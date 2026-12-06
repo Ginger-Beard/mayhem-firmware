@@ -59,6 +59,7 @@ enum class OpenApp : uint8_t {
     Ert,
     SubGhzD,
     BleRx,
+    Morse, /* the stock Morse receive app (morse_radio.ppma; never its transmitters) */
     Count
 };
 
@@ -102,6 +103,7 @@ inline constexpr OpenEntry kTable[static_cast<size_t>(OpenApp::Count)] = {
     {"ert", "", "ERT", OPEN_TUNE_CHANNEL},
     {"subghzd", "", "SubGhzD", OPEN_TUNE_CHANNEL},
     {"blerx", "", "BLE Rx", OPEN_TUNE_NONE},
+    {"morse", "morse_radio", "Morse", OPEN_TUNE_ALWAYS},
 };
 
 constexpr size_t len(const char* s) {
@@ -116,7 +118,8 @@ constexpr bool table_ok() {
         if (!t.key || !t.alias || !t.label || !t.key[0] || !t.label[0] || len(t.label) > 8) return false;
     }
     return len(kTable[static_cast<size_t>(OpenApp::Audio)].key) == 5 && kTable[static_cast<size_t>(OpenApp::Capture)].key[0] == 'c' &&
-           kTable[static_cast<size_t>(OpenApp::BleRx)].key[0] == 'b' && kTable[static_cast<size_t>(OpenApp::RfiHunt)].key[0] == 'r';
+           kTable[static_cast<size_t>(OpenApp::BleRx)].key[0] == 'b' && kTable[static_cast<size_t>(OpenApp::RfiHunt)].key[0] == 'r' &&
+           kTable[static_cast<size_t>(OpenApp::Morse)].key[0] == 'm';
 }
 static_assert(table_ok(), "sigdet_open.hpp: one complete row per OpenApp value, in order, labels of 8 characters at most");
 static_assert(static_cast<unsigned>(OpenApp::Count) <= 32, "sigdet_open.hpp: open_pick's mask is 32 bits");
@@ -174,6 +177,24 @@ inline OpenApp open_pick(OpenApp rule, bool has_listen, uint32_t available) {
     if (has_listen && (available & open_bit(OpenApp::Audio))) return OpenApp::Audio;
     if (available & open_bit(OpenApp::Capture)) return OpenApp::Capture;
     return OpenApp::None;
+}
+
+/* Morse Radio (morse_radio): a keyed carrier (what the Fox Hunt's CW test
+ * finds) is decoded in its AM/USB mode: USB through a 300-1800 Hz filter,
+ * the tone tracker starting at 700 Hz (proc_morse.cpp). The dial goes this
+ * far below the carrier, so the carrier is a 700 Hz tone (its "AM/CW" mode
+ * is an envelope detector, for tone-modulated CW, where a bare carrier has
+ * no tone). The same offset as Listen's CW (sigdet_listen.hpp), checked
+ * separately: Morse Radio runs its own baseband image, not the Audio app's
+ * CW filter. */
+constexpr uint32_t kOpenMorseDialOffsetHz = 700;
+/* Morse Radio's mode for it (its options: AM/CW 0, NFM 1, AM/DSB 2, AM/USB 3, AM/LSB 4). */
+constexpr uint8_t kOpenMorseModeUsb = 3;
+
+/* The dial for a carrier at f_hz in app a (0 stays 0). */
+inline uint64_t open_dial_hz(OpenApp a, uint64_t f_hz) {
+    if (a == OpenApp::Morse) return f_hz > kOpenMorseDialOffsetHz ? f_hz - kOpenMorseDialOffsetHz : 0;
+    return f_hz;
 }
 
 /* The frequency handed to the app, Hz; 0: the app opens on its own. */

@@ -521,6 +521,10 @@ open= values (any case; the stock "appstart" name works too, in brackets):
   subghzd          SubGhzD on the frequency
   blerx            BLE Rx: its own channel and list (it does not jump to
                    the detected device: find it there by its address)
+  morse (morse_radio) Morse Radio (.ppma) on the frequency, in AM/USB with
+                   the dial 700 Hz below it (see MORSE TEST AND MORSE VIEW:
+                   its settings file is written first). No shipped rule
+                   names it (no rule is CW only); the Morse view offers it
 Receive apps only; nothing here opens a transmitter (BLE Rx has a "Switch"
 button to BLE Tx, as from the menu: the user's choice). An app from the
 card (.ppma: ACARS, TPMS, ERT) is offered only when /APPS/<name>.ppma is
@@ -536,7 +540,8 @@ every app saves its own settings when it closes, as when started from the
 menu; a hand-off that tunes it leaves that frequency there (rx_frequency),
 as the stock Looking Glass and Recon hand-offs do for Audio and Capture.
 Beyond that: Audio its step, modulation and filter (see LISTEN); APRS
-region MAN and aprs_rx_freq; RFI Hunt its bw. Apps opened on their own
+region MAN and aprs_rx_freq; RFI Hunt its bw; Morse Radio rx_frequency and
+cwmode, written before it starts (it has no other way in). Apps opened on their own
 frequency change nothing.
 Back from the other app returns to this app on the screen it left (here:
 the same entry's Detection view), with the list as it was (see KEEPING THE
@@ -551,7 +556,8 @@ weather), WX_MARINE (AIS 162.025: ais), SONDES (RS41, DFM-17: sonde),
 METERS_900 and ISM_900 (the meter hop energy: ert), HAM_VHF_UHF (APRS
 144.390: aprs), INTERFERENCE (SCAN: rfihunt), SAT_IRIDIUM (every rule:
 capture). Left without: rules no app here decodes (FLEX, VDL2, Honda fobs,
-Meteor LRPT, SUN / SilverSpring meters, the 400-406 MHz carrier, the paging
+Meteor LRPT, SUN / SilverSpring meters, CW (no shipped rule is CW only:
+the Morse view's "Morse app" button opens Morse Radio from a Fox Hunt), the 400-406 MHz carrier, the paging
 band energy) and ACARS (its app takes no frequency: their listen=am opens the
 Audio app). GPS signals are under the noise floor, no energy rule sees
 them: GNSS_L1's rule lists strong energy there (a jammer), and opens the GPS
@@ -718,6 +724,20 @@ Decode (the button beside the line) opens the Morse view for the target:
            the verdict not Morse); red '*': a pattern not in the code table.
            Unsure text is a guess; read it as one.
   Clear    empties the text; Back returns to the Fox Hunt (its meter ran on).
+  Morse app  (build 23) opens the stock Morse receive app (Morse Radio,
+           morse_radio.ppma) on the target, when that file of this build is on
+           the card (else the button is not there: Clear and Back as before).
+           This app hands over (see KEEPING THE SESSION); Back from Morse
+           Radio returns to the Fox Hunt on the target. Morse Radio takes no
+           frequency from another app, it reads its own settings, so this
+           app writes them first in /SETTINGS/rx_morse_radio.ini (through
+           Morse Radio's own keys, the rest kept): rx_frequency = the target
+           minus 700 Hz, cwmode = AM/USB. Why USB: its "AM/CW" mode detects
+           the envelope (tone-modulated CW), where a bare keyed carrier, what
+           the CW test finds, has no tone; in AM/USB (a 300-1800 Hz filter,
+           the tone tracker starting at 700 Hz) the carrier is a 700 Hz tone.
+           Morse Radio saves both again when it closes. Never its
+           transmitters (morseradiotx, morse_tx).
 The speed follows the sender (from the last 24 marks; a new speed takes a
 word or two, decoded unsure meanwhile). Receive only: nothing is sent.
 Characters: A-Z, 0-9 and the punctuation of the stock Morse table; prosigns

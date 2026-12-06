@@ -4387,12 +4387,29 @@ void SignatureDetectView::open_in(sigdet::OpenApp app, Entity::Key key) {
     }
     TrackTarget t{};
     const bool freq = target_of(*e, t) && t.kind == TrackTarget::FREQ;
-    const uint64_t f_hz = freq ? static_cast<uint64_t>(t.f_khz) * 1000 : 0;
-    const uint16_t bw = open_bw_khz(*e);
+    if (!freq) t.f_khz = 0;
+    char name[24];
+    entity_name(*e, name, sizeof(name));
+    pivot_to(app, t, open_bw_khz(*e), name, RS_DETAIL, key, nullptr);
+    /* this view is gone */
+}
+
+/* From the Fox Hunt (its Morse view's "Morse app" button): that view went
+ * first; Back from the app returns to the Fox Hunt on t. */
+void SignatureDetectView::open_fox_in(sigdet::OpenApp app, const TrackTarget& t) {
+    if (t.kind != TrackTarget::FREQ || !t.f_khz) return;
+    pivot_to(app, t, kTrackBwKhz[t.bw < kTrackBws ? t.bw : 0], t.label, RS_FOX, Entity::invalid_key, &t);
+    /* this view is gone */
+}
+
+/* A PIVOT row (src M, id / freq_khz the frequency, label, kind = the app,
+ * bw_khz; detail app, tuned_khz: the dial handed over, 0 none), leave(),
+ * then the app in this view's place (sigdet::pivot_launch). */
+void SignatureDetectView::pivot_to(sigdet::OpenApp app, const TrackTarget& t, uint16_t bw, const char* name, uint8_t screen, Entity::Key key,
+                                   const TrackTarget* fox) {
+    const uint64_t f_hz = static_cast<uint64_t>(t.f_khz) * 1000;
     if (log_on()) {
-        char name[24];
-        entity_name(*e, name, sizeof(name));
-        const uint64_t handed = sigdet::open_hz(app, f_hz, bw);
+        const uint64_t handed = sigdet::open_dial_hz(app, sigdet::open_hz(app, f_hz, bw));
         char row[160];
         Fmt f{row, sizeof(row)};
         row_begin(f, "PIVOT", "M");
@@ -4401,7 +4418,7 @@ void SignatureDetectView::open_in(sigdet::OpenApp app, Entity::Key key) {
         log_line(row);
     }
     exit_why_ = "pivot";
-    auto back = leave(app, RS_DETAIL, key, nullptr);
+    auto back = leave(app, screen, key, fox);
     auto& nav = nav_;
     sigdet::pivot_launch(nav, app, f_hz, bw, back);
     /* this view is gone */
@@ -5352,10 +5369,32 @@ void CwTune::getAccessibilityText(std::string& result) {
 
 MorseView::MorseView(NavigationView& nav, TrackView& fox)
     : nav_{nav}, fox_{fox} {
-    add_children({&text_status_, &tune_, &text_, &button_clear_, &button_back_});
+    add_children({&text_status_, &tune_, &text_, &button_clear_, &button_app_, &button_back_});
     button_clear_.on_select = [this](Button&) {
         log_flush();
         text_.clear();
+    };
+    /* The stock Morse receive app (morse_radio.ppma) on the Fox Hunt target:
+     * offered when the file of this build is on the card; then Clear 33 %,
+     * Morse app 34 %, Back 33 %, else Clear and Back 50 % each. This view and
+     * the Fox Hunt go first (CW_TEXT, FOX_STOP rows); Back from Morse Radio
+     * returns to the Fox Hunt on the target. */
+    const bool app = sigdet::pivot_app_available(sigdet::OpenApp::Morse);
+    button_app_.hidden(!app);
+    if (app) {
+        const Coord y = UI_POS_Y_BOTTOM(3);
+        const Dim h = UI_POS_HEIGHT(2);
+        button_clear_.set_parent_rect({0, y, UI_POS_WIDTH_PERCENT(33), h});
+        button_app_.set_parent_rect({UI_POS_WIDTH_PERCENT(33), y, static_cast<Dim>(UI_POS_WIDTH_PERCENT(67) - UI_POS_WIDTH_PERCENT(33)), h});
+        button_back_.set_parent_rect({UI_POS_WIDTH_PERCENT(67), y, static_cast<Dim>(screen_width - UI_POS_WIDTH_PERCENT(67)), h});
+    }
+    button_app_.on_select = [this](Button&) {
+        auto& n = nav_;
+        auto& main = fox_.main_;
+        const TrackTarget t = fox_.target_;
+        n.pop(); /* this view */
+        n.pop(); /* the Fox Hunt */
+        main.open_fox_in(sigdet::OpenApp::Morse, t);
     };
     button_back_.on_select = [this](Button&) {
         nav_.pop();

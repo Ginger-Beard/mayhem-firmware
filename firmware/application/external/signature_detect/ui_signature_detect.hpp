@@ -692,6 +692,8 @@ class SignatureDetectView : public View {
      * (from the Detection view of key: that view has gone first). */
     sigdet::OpenApp open_for(const Entity& e);
     void open_in(sigdet::OpenApp app, Entity::Key key);
+    void open_fox_in(sigdet::OpenApp app, const TrackTarget& t);
+    void pivot_to(sigdet::OpenApp app, const TrackTarget& t, uint16_t bw, const char* name, uint8_t screen, Entity::Key key, const TrackTarget* fox);
     uint16_t open_bw_khz(const Entity& e) const;
     /* What every hand-off does before this app goes: the LISTEN / PIVOT row
      * is written by the caller; then RF tracks and scan findings become
@@ -1126,6 +1128,10 @@ class MorseView : public View {
     Button button_clear_{
         {UI_POS_X_TABLE(2, 0), UI_POS_Y_BOTTOM(3), UI_POS_WIDTH_PERCENT(50), UI_POS_HEIGHT(2)},
         "Clear"};
+    /* the stock Morse receive app on the target (build 23; hidden without its .ppma) */
+    Button button_app_{
+        {UI_POS_WIDTH_PERCENT(33), UI_POS_Y_BOTTOM(3), UI_POS_WIDTH_PERCENT(34), UI_POS_HEIGHT(2)},
+        "Morse app"};
     Button button_back_{
         {UI_POS_X_TABLE(2, 1), UI_POS_Y_BOTTOM(3), UI_POS_WIDTH_PERCENT(50), UI_POS_HEIGHT(2)},
         "Back"};
