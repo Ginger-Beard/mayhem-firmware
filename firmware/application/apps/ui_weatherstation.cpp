@@ -29,6 +29,8 @@
 #include "portapack_persistent_memory.hpp"
 #include "../baseband/fprotos/fprotogeneral.hpp"
 
+#include <algorithm>
+
 using namespace portapack;
 using namespace ui;
 
@@ -230,11 +232,24 @@ void WeatherView::on_tick_second() {
 
 void WeatherView::on_data(const WeatherDataMessage* data) {
     WeatherRecentEntry key = process_data(data);
+    // sensors that send one value per frame: one entry per sensor, with the last value of each kind
+    auto matching_recent = std::end(recent);
+    if (weather_decode::weather_is_partial(key.sensorType)) {
+        matching_recent = std::find_if(std::begin(recent), std::end(recent), [&key](const WeatherRecentEntry& e) {
+            return e.sensorType == key.sensorType && e.id == key.id;
+        });
+        if (matching_recent != std::end(recent)) {
+            WeatherRecentEntry merged = *matching_recent;
+            weather_decode::weather_merge(merged, key);
+            key = merged;
+        }
+    } else {
+        matching_recent = find(recent, key.key());
+    }
     if (logger && logging) {
         logger->log_data(key);
     }
     // WeatherRecentEntry key{data->sensorType, data->id, data->temp, data->humidity, data->channel, data->battery_low};
-    auto matching_recent = find(recent, key.key());
     if (matching_recent != std::end(recent)) {
         // Found within. Move to front of list, increment counter.
         *matching_recent = key;  // the key doesn't cover all the values (wind, rain...), take the new ones
@@ -360,6 +375,18 @@ const char* WeatherView::getWeatherSensorTypeName(FPROTO_WEATHER_SENSOR type) {
             return "FO-WH57";
         case FPW_FO_WH55:
             return "FO-WH55";
+        case FPW_LACROSSE_IT:
+            return "LC-IT+";
+        case FPW_LTV_TH:
+            return "LC-LTV-TH";
+        case FPW_LTV_R1:
+            return "LC-LTV-R1";
+        case FPW_LTV_W:
+            return "LC-LTV-W";
+        case FPW_LTV_OTHER:
+            return "LC-View";
+        case FPW_DAVIS_ISS:
+            return "Davis ISS";
         case FPW_Invalid:
         default:
             return "Unknown";

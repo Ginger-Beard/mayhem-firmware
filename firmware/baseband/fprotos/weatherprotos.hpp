@@ -33,6 +33,9 @@ So include here the .hpp, and add a new element to the protos vector in the cons
 #include "w-vauno_en8822.hpp"
 #include "w-fineoffset-ook.hpp"
 #include "w-fineoffset-fsk.hpp"
+#include "w-lacrosse-it.hpp"
+#include "w-lacrosse-view.hpp"
+#include "w-davis-iss.hpp"
 
 #include <vector>
 #include <memory>
@@ -78,12 +81,16 @@ class WeatherProtos : public FProtoListGeneral {
         protos[FPW_FO_WH2] = new FProtoWeatherFineOffsetOOK();
         // FPW_FO_WH5 .. FPW_FO_WH53 are done by FProtoWeatherFineOffsetOOK
         // FPW_FO_WH24 .. FPW_FO_WH55 are done by fineoffset_fsk, it gets data from the FSK detector, not from feed()
+        // FPW_LACROSSE_IT .. FPW_DAVIS_ISS too, by lacrosse_it, lacrosse_view and davis_iss
 
         // set callback for them
         for (uint8_t i = 0; i < FPW_COUNT; ++i) {
             if (protos[i] != NULL) protos[i]->setCallback(callbackTarget);
         }
         fineoffset_fsk.setCallback(callbackTarget);
+        lacrosse_it.setCallback(callbackTarget);
+        lacrosse_view.setCallback(callbackTarget);
+        davis_iss.setCallback(callbackTarget);
     }
 
     ~WeatherProtos() {  // not needed for current operation logic, but a bit more elegant :)
@@ -133,10 +140,20 @@ class WeatherProtos : public FProtoListGeneral {
 
     // pulses from the FSK detector
     static void feed_fsk(void* ctx, bool level, uint32_t duration) {
-        static_cast<WeatherProtos*>(ctx)->fineoffset_fsk.feed_fsk(level, duration);
+        WeatherProtos* self = static_cast<WeatherProtos*>(ctx);
+        self->fineoffset_fsk.feed_fsk(level, duration);
+        self->lacrosse_it.feed_fsk(level, duration);
+        self->lacrosse_view.feed_fsk(level, duration);
+    }
+    // pulses from the FSK detector for small deviations
+    static void feed_fsk_narrow(void* ctx, bool level, uint32_t duration) {
+        static_cast<WeatherProtos*>(ctx)->davis_iss.feed_fsk(level, duration);
     }
     void fsk_end() {
         fineoffset_fsk.fsk_end();
+        lacrosse_it.fsk_end();
+        lacrosse_view.fsk_end();
+        davis_iss.fsk_end();
     }
 
    protected:
@@ -146,6 +163,9 @@ class WeatherProtos : public FProtoListGeneral {
     bool run_level = false;
     uint32_t run_duration = 0;
     FProtoWeatherFineOffsetFSK fineoffset_fsk{};
+    FProtoWeatherLaCrosseIT lacrosse_it{};
+    FProtoWeatherLaCrosseView lacrosse_view{};
+    FProtoWeatherDavisISS davis_iss{};
 };
 
 #endif

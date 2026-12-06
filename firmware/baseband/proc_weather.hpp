@@ -83,10 +83,17 @@ class WeatherProcessor : public BasebandProcessor {
     static constexpr uint8_t FSK_MAX_DROPOUT = 10;  // samples
     static constexpr uint32_t FSK_MIN_SNR = 8;      // power above the noise floor, ~9dB
     WeatherFSKDetect fsk_detect{WeatherProtos::feed_fsk, protoList};
+    // a second pulse detector on the same FM samples, for small deviations (Davis: +-4.8kHz, 19.2kb/s = 13 samples / bit)
+    static constexpr int32_t FSK_NARROW_DELTA = 1600;    // ~6kHz
+    static constexpr uint32_t FSK_NARROW_MIN_PULSE = 6;  // samples
+    static constexpr uint8_t FSK_NARROW_SETTLE = 24;     // samples
+    static constexpr uint8_t FSK_NARROW_AVG = 8;         // samples averaged, ~0.6 bit: ~6 dB less noise
+    WeatherFSKDetect fsk_detect_narrow{WeatherProtos::feed_fsk_narrow, protoList, FSK_NARROW_DELTA, FSK_NARROW_MIN_PULSE, FSK_NARROW_SETTLE, FSK_NARROW_AVG};
     uint32_t fsk_noise_x64 = 100 << 6;  // noise floor, same unit as mag, * 64
     bool fsk_active = false;
     uint8_t fsk_dropout = 0;
 
+    void fsk_feed(int16_t re, int16_t im);
     void configure(const SubGhzFPRxConfigureMessage& message);
     void on_beep_message(const AudioBeepMessage& message);
 
