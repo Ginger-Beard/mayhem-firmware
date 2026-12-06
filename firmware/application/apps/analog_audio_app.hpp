@@ -295,6 +295,13 @@ class AnalogAudioView : public View {
     uint8_t get_previous_zoom_option();
     void set_previous_zoom_option(uint8_t zoom);
 
+    /* For a hand-off from another app, after construction: the receive
+     * filter of the current modulation, as its options row offers it
+     * (freqman_bandwidths values: AM DSB 9k 0, DSB 6k 1, USB+3k 2, LSB-3k 3,
+     * CW 4; NFM 8k5 0 .. 16k 3; WFM 200k 0, 180k 1, 80k 2). The options row
+     * shows it. Another modulation, or a value it does not offer: nothing. */
+    void set_mode_option(uint8_t option);
+
 #ifdef PRALINE
     Button button_pro{{UI_POS_X(12), UI_POS_Y(2), UI_POS_WIDTH(3), UI_POS_HEIGHT(1)}, "PRO"};
     void on_show_options_praline();

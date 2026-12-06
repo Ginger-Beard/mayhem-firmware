@@ -1,0 +1,43 @@
+# Signature Detect signature class: VHF satellite downlinks, 137-138 MHz.
+# Orbcomm (LEO data constellation) and Meteor-M weather satellites (LRPT).
+# Energy only (NB rules, low confidence '?'): "a carrier there while a
+# satellite is up", nothing about the protocol. Format: /SIGDET/README.TXT.
+# ALL RULES valid=doc: frequencies from public lists (checked 2026-11-27),
+# NOT YET TESTED ON THE DEVICE.
+#
+# Antenna: a VHF antenna with a view of the sky (V-dipole, turnstile, QFH).
+# A 300 MHz-6 GHz panel or a 2.4 GHz whip will not hear this band. Nothing is
+# listed between passes: an Orbcomm pass lasts a few minutes, a Meteor pass
+# 10-15 minutes, a few times a day.
+#
+# One custom band of 1 MHz: 3.1 kHz points, 2.5 Msps (the rate the HF
+# interference scan uses). The band is satellite-only, so anything steady
+# here that never goes away is local (a spur or intermodulation): check
+# 137.31 MHz in particular, where the receiver's own offset could land.
+# No burst= / period=: looks are not evenly spaced in a band this narrow.
+BAND,name=ORB,lo=137,hi=138,points=320,dwell=500
+#
+# Orbcomm: 4800 b/s SDPSK, ~15 kHz wide, continuous during a pass, two
+# carriers a satellite, Doppler +-3.4 kHz. Published channel lists disagree
+# by a few kHz (137.6625 / .6685, 137.7125 / .7175), so the rules are groups
+# of neighbouring channels, not single channels.
+#   137.200 .225 .250
+NB,label=Orbcomm 137.2,kind=sat,f=137.225,bw=70,db=8,duty=30-100,valid=doc
+#   137.2875 (logged by SatNOGS; not in every list)
+NB,label=Orbcomm 137.29,kind=sat,f=137.288,bw=16,db=8,duty=30-100,valid=doc
+#   137.440 .460
+NB,label=Orbcomm 137.45,kind=sat,f=137.450,bw=40,db=8,duty=30-100,valid=doc
+#   137.6625 .6875 .7125 .7375 (and the .6685 / .7175 variants)
+NB,label=Orbcomm 137.7,kind=sat,f=137.700,bw=100,db=8,duty=30-100,valid=doc
+#   137.800
+NB,label=Orbcomm 137.8,kind=sat,f=137.800,bw=16,db=8,duty=30-100,valid=doc
+#
+# Meteor-M N2-3 / N2-4 LRPT: QPSK 72 kBd, 120-150 kHz wide, continuous during
+# a pass, on 137.9 or 137.1 MHz (the operator switches without notice).
+# A signal this wide fills its eighth of the band, so the floor follows it up
+# to 8 dB over the rest of the band: it must be about 14 dB over the noise to
+# hold db=6. A good pass on a proper antenna is; N2-3 (antenna fault) may not.
+# The NOAA APT satellites that used 137.1 / 137.62 / 137.9125 were switched
+# off in 2025.
+NB,label=LRPT 137.9 Meteor,kind=sat,f=137.900,bw=130,db=6,duty=50-100,valid=doc
+NB,label=LRPT 137.1 Meteor,kind=sat,f=137.100,bw=130,db=6,duty=50-100,valid=doc

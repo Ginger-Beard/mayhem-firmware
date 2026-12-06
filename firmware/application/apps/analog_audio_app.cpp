@@ -450,6 +450,27 @@ void AnalogAudioView::set_previous_AM_mode_option(uint8_t mode) {
     previous_AM_mode_option = mode;
 }
 
+void AnalogAudioView::set_mode_option(uint8_t option) {
+    switch (receiver_model.modulation()) {
+        case ReceiverModel::Mode::AMAudio:
+            if (option > 4) return;  // DSB 9k .. CW (5 is the AMFM Wefax filter)
+            previous_AM_mode_option = option;
+            receiver_model.set_am_configuration(option + zoom_filter_offset(previous_zoom), zoom_spectrum_factor(previous_zoom));
+            break;
+        case ReceiverModel::Mode::NarrowbandFMAudio:
+            if (option > 3) return;
+            receiver_model.set_nbfm_configuration(option);
+            break;
+        case ReceiverModel::Mode::WidebandFMAudio:
+            if (option > 2) return;
+            receiver_model.set_wfm_configuration(option);
+            break;
+        default:
+            return;
+    }
+    on_show_options_modulation();  // the options row reads the new filter
+}
+
 uint8_t AnalogAudioView::get_previous_zoom_option() {
     return previous_zoom;
 }

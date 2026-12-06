@@ -1,0 +1,24 @@
+# Signature Detect signature class: 315 / 345 / 433 MHz remotes and sensors.
+# Format: /SIGDET/README.TXT. ALL RULES valid=doc, NOT YET TESTED ON THE
+# DEVICE.
+#
+# Nearly everything here is OOK (key fobs, garage remotes, Schrader / GM tyre
+# sensors, AcuRite and Oregon weather sensors, Honeywell 5800 / 2GIG and
+# Interlogix alarm sensors), which the frame receiver cannot read: the NB
+# rules say "a short burst on this frequency", not what sent it. Use the
+# Weather, TPMS and SubGhzD apps to decode one.
+#
+BAND,name=315,lo=305,hi=355,points=320,dwell=300
+NB,label=315 burst,kind=other,f=315.000,bw=600,db=10,duty=1-40,valid=doc
+# Interlogix / GE alarm sensors.
+NB,label=319.5 alarm sens,kind=home,f=319.500,bw=300,db=10,duty=1-40,valid=doc
+# Honeywell 5800 / 2GIG alarm sensors.
+NB,label=345 alarm sens,kind=home,f=345.000,bw=300,db=10,duty=1-40,valid=doc
+BAND,name=433,lo=427,hi=441,points=320,dwell=300
+NB,label=433.92 burst,kind=other,f=433.920,bw=800,db=10,duty=1-40,valid=doc
+#
+# SimpliSafe Gen3 alarm sensors and keypads, 433.9 MHz: FSK 4800 b/s, sync
+# 930B51DE, a length byte (21, 22 or 24), CRC-16 poly 8005 init FFFF over
+# the length byte and the payload (rtl_433 simplisafe_gen3, read 2026-11-27).
+# A full frame rule: high confidence when it lists.
+FSK,label=SimpliSafe Gen3,kind=home,valid=doc,f=433.900,bw=100,rate=4800,pre=AA,pre_min=2,sync=930B51DE,len=@0,lcount=after_field,ladj=2,lmin=24,lmax=27,check=crc16,poly=8005,seed=FFFF
