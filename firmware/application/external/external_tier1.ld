@@ -119,9 +119,11 @@ MEMORY
     ram_external_app_wmbus_rx              (rwx) : org = 0xAE0E0000, len = 32k
     ram_external_app_spec_an               (rwx) : org = 0xAE0F0000, len = 32k
     ram_external_app_lcd_gamma             (rwx) : org = 0xAE100000, len = 32k
-    ram_external_app_gps                   (rwx) : org = 0xAE110000, len = 32k
-    ram_external_app_subghz_chat           (rwx) : org = 0xAE120000, len = 32k
-    ram_external_app_vdl2_rx               (rwx) : org = 0xAE130000, len = 32k
+    ram_external_app_subghz_chat           (rwx) : org = 0xAE110000, len = 32k
+    ram_external_app_vdl2_rx               (rwx) : org = 0xAE120000, len = 32k
+    ram_external_app_horus_rx              (rwx) : org = 0xAE130000, len = 32k
+    ram_external_app_wspr_rx               (rwx) : org = 0xAE140000, len = 32k
+    ram_external_app_gps                   (rwx) : org = 0xAE150000, len = 32k
 }
 
 SECTIONS
@@ -702,12 +704,6 @@ SECTIONS
         */external/lcd_gamma/*(*ui*external_app*lcd_gamma*);
     } > ram_external_app_lcd_gamma
 
-    .external_app_gps : ALIGN(4) SUBALIGN(4)
-    {
-        KEEP(*(.external_app.app_gps.application_information));
-        */external/gps/*(*ui*external_app*gps*);
-    } > ram_external_app_gps
-
     .external_app_subghz_chat : ALIGN(4) SUBALIGN(4)
     {
         KEEP(*(.external_app.app_subghz_chat.application_information));
@@ -719,4 +715,22 @@ SECTIONS
         KEEP(*(.external_app.app_vdl2_rx.application_information));
         */external/vdl2_rx/*(*ui*external_app*vdl2_rx*);
     } > ram_external_app_vdl2_rx
+
+    .external_app_horus_rx : ALIGN(4) SUBALIGN(4)
+    {
+        KEEP(*(.external_app.app_horus_rx.application_information));
+        */external/horus_rx/*(*ui*external_app*horus_rx*);
+    } > ram_external_app_horus_rx
+
+    .external_app_wspr_rx : ALIGN(4) SUBALIGN(4)
+    {
+        KEEP(*(.external_app.app_wspr_rx.application_information));
+        */external/wspr_rx/*(*ui*external_app*wspr_rx*);
+    } > ram_external_app_wspr_rx
+
+    .external_app_gps : ALIGN(4) SUBALIGN(4)
+    {
+        KEEP(*(.external_app.app_gps.application_information));
+        */external/gps/*(*ui*external_app*gps*);
+    } > ram_external_app_gps
 }
