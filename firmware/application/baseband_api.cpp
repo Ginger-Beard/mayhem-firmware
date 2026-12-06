@@ -42,8 +42,6 @@ using namespace portapack;
 
 namespace baseband {
 
-void run_prepared_image(const uint32_t m4_code, bool enforce_core_sync = true, const portapack::spi_flash::image_tag_t prepared_image_tag = portapack::spi_flash::image_tag_none);
-
 static void send_message(const Message* const message) {
     // If message is only sent by this function via one thread, no need to check if
     // another message is present before setting new message.
@@ -518,6 +516,10 @@ void set_signature_detect_fsk(uint32_t sampling_rate, uint8_t tag, uint8_t flags
 void set_signature_detect_dsss(uint8_t wifi_channel, int8_t slice_mhz, uint8_t flags) {
     SignatureDetectConfigMessage message{4000000, SignatureDetectConfigMessage::MODE_DSSS, wifi_channel, flags};
     message.slice_mhz = slice_mhz;
+    send_message(&message);
+}
+
+void gps_rx_config(const GpsRxConfigMessage& message) {
     send_message(&message);
 }
 
