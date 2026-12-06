@@ -401,8 +401,9 @@ class Si5351 {
     // PLL A only (register 177 bit 5). Resetting a PLL restarts every multisynth and output
     // divider it drives in step, which is the only way the Si5351 offers to fix the phase
     // between two of its outputs.
-    void reset_pll_a() {
-        write_register(Register::PLLReset, 0x20);
+    // false: the reset could not be written (the outputs are then not restarted in step).
+    bool reset_pll_a() {
+        return write_register(Register::PLLReset, 0x20);
     }
 
 #ifdef PRALINE
@@ -431,13 +432,19 @@ class Si5351 {
     }
     regvalue_t read_register(const uint8_t reg);
 
+    /* One retry, which follows the I2C layer's bus recovery after the first
+     * failure. Writing the same register values again is safe to repeat; a
+     * repeated PLLReset (reg 177) only restarts the PLLs once more. Returns
+     * false when the register could not be written (the clock is then not
+     * what was asked). */
     template <size_t N>
-    void write(const std::array<uint8_t, N>& values) {
-        _bus.transmit(_address, values.data(), values.size());
+    bool write(const std::array<uint8_t, N>& values) {
+        return write(values.data(), values.size());
     }
+    bool write(const uint8_t* data, size_t count);
 
-    void write_register(const uint8_t reg, const regvalue_t value) {
-        write(std::array<uint8_t, 2>{
+    bool write_register(const uint8_t reg, const regvalue_t value) {
+        return write(std::array<uint8_t, 2>{
             reg, value});
     }
 
@@ -467,7 +474,8 @@ class Si5351 {
     }
 #endif
 
-    void set_ms_frequency(
+    /* false: a register write failed, the output is not at `frequency`. */
+    bool set_ms_frequency(
         const size_t ms_number,
         const uint32_t frequency,
         const uint32_t vco_frequency,
