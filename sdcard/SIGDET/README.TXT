@@ -339,6 +339,12 @@ WHAT EACH SHIPPED CLASS RUNS
                      cannot tell (uplink from downlink) are in its header
   SAT_SDARS          one custom sweep band, 2290-2390 MHz: SiriusXM satellite
                      and repeater segments by energy
+  GNSS_L1            one custom sweep band, 1565.42-1585.42 MHz: "L1 energy
+                     jam/RFI?", strong energy at the GPS L1 frequency
+                     (20 dB over the floor in half the looks, two dwells):
+                     a jammer or an interferer, NOT GPS (GPS is under the
+                     noise); opens in the GPS app (build 23). Why those
+                     thresholds, and what it cannot see, are in its header
   PAGERS             FSK sync rules for POCSAG 1200 / 2400 and FLEX (example
                      frequencies: set a local carrier), 929-932 MHz energy
   CAR_TPMS_FOB       FSK frame rules: Ford and Jeep / PSA tyre sensors, Honda
@@ -476,27 +482,30 @@ INTERFERENCE SCAN (SCAN lines)
 OPEN IN APP (PIVOT TO ANOTHER APP)
 ----------------------------------
 Signature Detect is a front end: it finds what is on the air; another app
-takes the closer look. The Detection view's third button opens the
-detection in that app and says which: "ADS-B", "POCSAG", "RFI Hunt",
-"Audio", "Capture" ... (build 23; it took the place of "Cap"). Its buttons:
-Map 20 %, Fox Hunt 30 %, the open button 30 %, Back 20 %. The Fox Hunt
-view keeps its Listen (Audio app) and Cap (capture view) buttons; the main
-list has no open button.
+takes the closer look. The Detection view's open button (build 23) opens
+the detection in that app and says which: "ADS-B", "POCSAG", "RFI Hunt",
+"Audio" ... Cap (the capture view) stays on the Detection view for every
+rule. The buttons, one row: Map, Fox Hunt, the open button, Cap, Back
+(15 / 28 / 28 / 14 / 15 % of the width: 36 / 67 / 67 / 34 / 36 px, every
+label fits); when there is no other app to open, the open button is left
+out and the row is as before build 23: Map 20 %, Fox Hunt 30 %, Cap 25 %,
+Back 25 %. The Fox Hunt view keeps its Listen (Audio app) and Cap buttons;
+the main list has no open button.
 
-What the button opens, in this order:
+What the open button opens, in this order:
   1. the rule's open= app, when this firmware has it (below);
   2. the Audio app, when the rule has listen= (listen= alone means
      open=audio, so every shipped listen= rule opens in the Audio app);
-  3. Capture: this app's capture view, tuned to the detection, its sample
-     rate from the detection's width (as Cap always did), the generic
-     fallback;
-  4. no button (nothing with a frequency to capture).
+  3. otherwise there is no open button: Capture, the generic fallback, is
+     the Cap button next to it (this app's capture view, tuned to the
+     detection, its sample rate from the detection's width).
 A rule naming an app this firmware does not have falls through to 2 or 3:
 the same class file works on every build.
 
 open= values (any case; the stock "appstart" name works too, in brackets):
   audio            the Audio app in the rule's listen= mode (see LISTEN)
-  capture          this app's capture view (IQ and the .SIG sidecar)
+  capture          this app's capture view: the Cap button alone (no open
+                   button; says that Capture is the right deep look)
   rfihunt          RFI Hunt on the frequency (rfi_hunt; firmware with RFI
                    Hunt built in only)
   gps              the GPS app (firmware with the GPS app built in only)
@@ -510,7 +519,8 @@ open= values (any case; the stock "appstart" name works too, in brackets):
   sonde (radiosonde) Radiosonde on the frequency
   ert              ERT (.ppma) on the frequency
   subghzd          SubGhzD on the frequency
-  blerx            BLE Rx: its own channel
+  blerx            BLE Rx: its own channel and list (it does not jump to
+                   the detected device: find it there by its address)
 Receive apps only; nothing here opens a transmitter (BLE Rx has a "Switch"
 button to BLE Tx, as from the menu: the user's choice). An app from the
 card (.ppma: ACARS, TPMS, ERT) is offered only when /APPS/<name>.ppma is
@@ -534,16 +544,19 @@ SESSION). Home from the other app goes home (the next start from the menu is
 a fresh session). Every listed app closes with its title bar's Back; where
 an app replaces itself with another (GPS Follow, BLE Rx Switch, RFI Hunt's
 own Listen), Back from that one returns here.
-Shipped classes with open=: AVIATION (ADS-B 1090: adsb), PAGERS (the POCSAG
-rules: pocsag), CAR_TPMS_FOB (the TPMS rules: tpms), WX_915 (every sensor:
+Shipped classes with open=: TRACKERS and HOME_IOT (every BLE rule: blerx),
+GNSS_L1 (gps), AVIATION (ADS-B 1090: adsb), PAGERS (the POCSAG rules:
+pocsag), CAR_TPMS_FOB (the TPMS rules: tpms), WX_915 (every sensor:
 weather), WX_MARINE (AIS 162.025: ais), SONDES (RS41, DFM-17: sonde),
 METERS_900 and ISM_900 (the meter hop energy: ert), HAM_VHF_UHF (APRS
 144.390: aprs), INTERFERENCE (SCAN: rfihunt), SAT_IRIDIUM (every rule:
 capture). Left without: rules no app here decodes (FLEX, VDL2, Honda fobs,
 Meteor LRPT, SUN / SilverSpring meters, the 400-406 MHz carrier, the paging
 band energy) and ACARS (its app takes no frequency: their listen=am opens the
-Audio app). No shipped rule names gps: GNSS signals are under the noise
-floor, no energy rule sees them.
+Audio app). GPS signals are under the noise floor, no energy rule sees
+them: GNSS_L1's rule lists strong energy there (a jammer), and opens the GPS
+app to see what it does to the fix. On a build without the GPS app it has
+Cap only.
 Log row PIVOT (any app but Audio and Capture): src M, id and freq_khz the
 detection's frequency, label, kind = the app (open= form), bw_khz, detail
 app, tuned_khz (the frequency handed over, 0: none).
@@ -1017,9 +1030,8 @@ so an 8 hour night is at most ~7 MB.
 
 CAPTURES (IQ for the PC tool)
 -----------------------------
-Start a capture from a detection's detail view (its open button reads
-"Capture" when the rule names no other app, see OPEN IN APP), from the Fox
-Hunt view (Cap) or from the main view's Target button (a typed frequency, or
+Start a capture from a detection's detail view (Cap, for every rule, also
+one that opens in another app, see OPEN IN APP), from the Fox Hunt view (Cap) or from the main view's Target button (a typed frequency, or
 one of the survey's last unknowns: NRG energy events and unmatched BLE
 advertisers, newest first; Survey must be on to collect them). Signature
 Detect hands over (see KEEPING THE SESSION) and its capture view opens with the

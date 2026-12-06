@@ -5,36 +5,36 @@
 #
 # Govee smart lights: manufacturer data 0x8802 (H6008 bulbs, name
 # ihoment_H6008_...), 0x8803 (H6046 / H6056 light bars) and 0x8843.
-BLE,label=Govee bulb,kind=light,cid=8802,valid=real
-BLE,label=Govee light bar,kind=light,cid=8803,valid=real
-BLE,label=Govee 8843,kind=light,cid=8843,valid=real
+BLE,label=Govee bulb,kind=light,cid=8802,valid=real,open=blerx
+BLE,label=Govee light bar,kind=light,cid=8803,valid=real,open=blerx
+BLE,label=Govee 8843,kind=light,cid=8843,valid=real,open=blerx
 # Windows PC: Microsoft CDP beacon, company 0x0006, scenario type 0x01.
-BLE,label=Windows CDP,kind=phone,cid=0006,mfr=01,valid=real
+BLE,label=Windows CDP,kind=phone,cid=0006,mfr=01,valid=real,open=blerx
 # Samsung TV / monitor / appliance beacon: company 0x0075, header 42 04.
-BLE,label=Samsung beacon,kind=home,cid=0075,mfr=4204,valid=real
+BLE,label=Samsung beacon,kind=home,cid=0075,mfr=4204,valid=real,open=blerx
 # Apple adverts by their first TLV (manufacturer data 004C): 0x02 length
 # 0x15 iBeacon; 0x07 length 0x19 proximity pairing (AirPods / Beats); 0x09
 # AirPlay target (Apple TV, HomePod, AirPlay speakers); 0x0C Handoff; 0x10
 # Nearby Info (iPhone / Mac nearby).
-BLE,label=iBeacon,kind=beacon,cid=004C,mfr=0215,valid=real
+BLE,label=iBeacon,kind=beacon,cid=004C,mfr=0215,valid=real,open=blerx
 # An AirTag that was never set up uses the AirPods prefix too: the tracker
 # rule (as in TRACKERS) comes first so that it is not listed as earbuds.
-BLE,label=AirTag not setup,kind=tracker,cid=004C,mfr=0719,minlen=27,not=????01/????????20,valid=real
-BLE,label=AirPods/Beats,kind=audio,cid=004C,mfr=0719,valid=real
-BLE,label=AirPlay target,kind=home,cid=004C,mfr=09,valid=real
-BLE,label=Apple Handoff,kind=phone,cid=004C,mfr=0C,valid=real
-BLE,label=Apple device,kind=phone,cid=004C,mfr=10,valid=real
+BLE,label=AirTag not setup,kind=tracker,cid=004C,mfr=0719,minlen=27,not=????01/????????20,valid=real,open=blerx
+BLE,label=AirPods/Beats,kind=audio,cid=004C,mfr=0719,valid=real,open=blerx
+BLE,label=AirPlay target,kind=home,cid=004C,mfr=09,valid=real,open=blerx
+BLE,label=Apple Handoff,kind=phone,cid=004C,mfr=0C,valid=real,open=blerx
+BLE,label=Apple device,kind=phone,cid=004C,mfr=10,valid=real,open=blerx
 # Google Fast Pair (headphones and speakers): service UUID 0xFE2C.
-BLE,label=Fast Pair,kind=audio,uuid=FE2C,valid=real
+BLE,label=Fast Pair,kind=audio,uuid=FE2C,valid=real,open=blerx
 # Google Nest (speakers, displays, thermostats): service UUID 0xFEAF.
-BLE,label=Google Nest,kind=home,uuid=FEAF,valid=real
+BLE,label=Google Nest,kind=home,uuid=FEAF,valid=real,open=blerx
 # HP printers and devices: service data 0xFDF7, service UUID 0xFE78.
-BLE,label=HP device,kind=home,sdata=FDF7,valid=real
-BLE,label=HP printer,kind=home,uuid=FE78,valid=real
+BLE,label=HP device,kind=home,sdata=FDF7,valid=real,open=blerx
+BLE,label=HP printer,kind=home,uuid=FE78,valid=real,open=blerx
 # Matter device waiting to be commissioned: service data 0xFFF6.
-BLE,label=Matter setup,kind=home,sdata=FFF6,valid=doc
+BLE,label=Matter setup,kind=home,sdata=FFF6,valid=doc,open=blerx
 # Amazon devices (Echo, Fire TV, Sidewalk): company 0x0171.
-BLE,label=Amazon device,kind=home,cid=0171,valid=doc
+BLE,label=Amazon device,kind=home,cid=0171,valid=doc,open=blerx
 #
 # Zigbee (802.15.4) channels 20 and 25, energy only: Zigbee PRO frames
 # were decoded on these channels (and 15) in test recordings. A Wi-Fi burst

@@ -3505,9 +3505,22 @@ void SignatureDetectView::refresh_map() {
 
 DetailView::DetailView(NavigationView& nav, SignatureDetectView& main, Entity::Key key)
     : main_{main}, key_{key} {
-    add_children({&text_, &button_map_, &button_track_, &button_open_, &button_back_});
+    add_children({&text_, &button_map_, &button_track_, &button_open_, &button_cap_, &button_back_});
+    /* Capture this detection's signal (every rule, also one that opens in
+     * another app): Signature Detect hands over, the capture view opens preset
+     * to it, and Back or its Detect button returns to this view. */
+    button_cap_.on_select = [this, &nav](Button&) {
+        auto& main = main_;
+        auto& n = nav;
+        const Entity::Key key = key_;
+        const Entity* e = main_.tracker_.find_key(key);
+        CaptureContext c{};
+        if (!e || !main_.capture_of(*e, c)) return;
+        n.pop();
+        main.open_in(sigdet::OpenApp::Capture, key);
+    };
     /* Open in app (sigdet_open.hpp): the app the rule names, else Audio
-     * (listen=), else Capture (the detection's signal, the capture view).
+     * (listen=); shown only when that is not Capture (Cap is its own button).
      * Signature Detect hands over (state file) and Back from the app returns
      * to this view on the same entry. */
     button_open_.on_select = [this, &nav](Button&) {
@@ -3517,7 +3530,7 @@ DetailView::DetailView(NavigationView& nav, SignatureDetectView& main, Entity::K
         const Entity* e = main_.tracker_.find_key(key);
         if (!e) return;
         const sigdet::OpenApp app = main_.open_for(*e);
-        if (app == sigdet::OpenApp::None) return;
+        if (app == sigdet::OpenApp::None || app == sigdet::OpenApp::Capture) return;
         n.pop();
         main.open_in(app, key);
     };
@@ -3555,14 +3568,34 @@ DetailView::~DetailView() {
     main_.detail_ = nullptr;
 }
 
-/* The open button says where it goes (hidden when nowhere). */
+/* The open button says where it goes; hidden when it would only open
+ * Capture (Cap is there) or nothing, and the row is then build 22's. */
 void DetailView::show_open() {
     const Entity* e = main_.tracker_.find_key(key_);
-    const sigdet::OpenApp app = e ? main_.open_for(*e) : sigdet::OpenApp::None;
-    if (app == open_ && (app != sigdet::OpenApp::None || button_open_.hidden())) return;
+    sigdet::OpenApp app = e ? main_.open_for(*e) : sigdet::OpenApp::None;
+    if (app == sigdet::OpenApp::Capture) app = sigdet::OpenApp::None;
     open_ = app;
-    button_open_.set_text(sigdet::open_label(app));
-    button_open_.hidden(app == sigdet::OpenApp::None);
+    const bool five = app != sigdet::OpenApp::None;
+    const Coord y = UI_POS_Y_BOTTOM(3);
+    const Dim h = UI_POS_HEIGHT(2);
+    auto place = [&](Button& b, int from_pct, int to_pct) {
+        const Coord x = UI_POS_WIDTH_PERCENT(from_pct);
+        b.set_parent_rect({x, y, static_cast<Dim>(UI_POS_WIDTH_PERCENT(to_pct) - x), h});
+    };
+    if (five) {
+        place(button_map_, 0, 15);
+        place(button_track_, 15, 43);
+        place(button_open_, 43, 71);
+        place(button_cap_, 71, 85);
+        place(button_back_, 85, 100);
+        button_open_.set_text(sigdet::open_label(app));
+    } else {
+        place(button_map_, 0, 20);
+        place(button_track_, 20, 50);
+        place(button_cap_, 50, 75);
+        place(button_back_, 75, 100);
+    }
+    button_open_.hidden(!five);
     set_dirty();
 }
 

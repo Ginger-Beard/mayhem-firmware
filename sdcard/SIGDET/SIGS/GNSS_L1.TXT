@@ -1,0 +1,36 @@
+# Signature Detect signature class: strong energy in the GPS L1 band
+# (1575.42 MHz): a GPS jammer or another interferer there, NOT GPS itself.
+# Energy only (NB rule, low confidence '?'). Format: /SIGDET/README.TXT.
+# valid=doc: thresholds reasoned from documents and the sweep's design,
+# NOT YET TESTED ON THE DEVICE.
+#
+# GPS / Galileo L1 signals arrive about 20 dB BELOW the thermal noise in
+# their 2 MHz (C/A ~ -130 dBm): no energy rule can see them, only a
+# correlator (the GPS app). What a sweep can see is energy that should not
+# be there: a jammer (a CW tone or a chirp swept over a few MHz around L1)
+# or an interferer (a harmonic, a faulty amplifier). The detection opens
+# in the GPS app (open=gps, builds with the GPS app built in; elsewhere it
+# offers Cap only) to see what it does to the satellites' C/N0 and the fix.
+#
+# Thresholds, and what they are meant NOT to fire on:
+# - 20 dB over the floor, in at least half the looks of a dwell (duty
+#   50-100), two dwells within 60 s: a jammer is continuous and strong; a
+#   single burst is not listed.
+# - The band is 20 MHz (1565.42-1585.42), inside a typical GPS antenna's SAW
+#   passband: an ACTIVE GPS antenna (or one nearby) lifts the noise of the
+#   whole band by its LNA gain, which the band's floor follows, so its
+#   amplified noise is not "energy over the floor". The sweep uses FFT bins
+#   off the centre of each tune, so the receiver's own DC spike is not in
+#   the points; a spur of the receiver near L1 would have to be 20 dB over
+#   the floor in most looks to list (not checked on the device at 1575 MHz:
+#   the first device run should look at this band with no antenna).
+# - Not seen: a barrage (noise) jammer wider than the band, which lifts the
+#   floor itself; the GPS app's C/N0 shows that one.
+# - Not added: GLONASS L1 (1598-1606 MHz), L2 (1227.60) and L5 (1176.45):
+#   each would take a band of its own (this class sweeps one, faster).
+#
+# Antenna: any L-band antenna; a GNSS patch with its own amplifier works
+# (the app never switches antenna power: if it is fed through the coax, turn
+# antenna power on yourself, and only into something meant to take it).
+BAND,name=L1,lo=1565.42,hi=1585.42,points=320,dwell=250
+NB,label=L1 energy jam/RFI,kind=noise,f=1575.420,bw=2000,db=20,duty=50-100,band=L1,open=gps,valid=doc

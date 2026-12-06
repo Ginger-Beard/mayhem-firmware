@@ -855,10 +855,12 @@ class DetailView : public View {
         {0, 0, UI_POS_MAXWIDTH, UI_POS_HEIGHT(kRows)},
         lines_,
         kRows};
-    /* Map 20 %, Fox Hunt 30 % (its 8 letters), the open button 30 % (the
-     * app it opens: "RFI Hunt", "Capture", "ADS-B" ..., up to 8 letters;
-     * sigdet_open.hpp) and Back 20 %. Build 23: the open button took the
-     * place of "Cap" (Capture is what it opens when the rule names no app). */
+    /* One row. With an open button (the rule's app or Audio, sigdet_open.hpp:
+     * "RFI Hunt", "ADS-B" ..., up to 8 letters): Map 15 %, Fox Hunt 28 %, the
+     * open button 28 %, Cap 14 %, Back 15 % (36 / 67 / 67 / 34 / 36 px: every
+     * label fits, 8 px a letter). Without one (it would only be Capture, or
+     * nothing): build 22's row, Map 20 %, Fox Hunt 30 %, Cap 25 %, Back 25 %
+     * (show_open places them). */
     Button button_map_{
         {0, UI_POS_Y_BOTTOM(3), UI_POS_WIDTH_PERCENT(20), UI_POS_HEIGHT(2)},
         "Map"};
@@ -866,10 +868,13 @@ class DetailView : public View {
         {UI_POS_WIDTH_PERCENT(20), UI_POS_Y_BOTTOM(3), UI_POS_WIDTH_PERCENT(30), UI_POS_HEIGHT(2)},
         "Fox Hunt"};
     Button button_open_{
-        {UI_POS_WIDTH_PERCENT(50), UI_POS_Y_BOTTOM(3), UI_POS_WIDTH_PERCENT(30), UI_POS_HEIGHT(2)},
+        {UI_POS_WIDTH_PERCENT(43), UI_POS_Y_BOTTOM(3), UI_POS_WIDTH_PERCENT(28), UI_POS_HEIGHT(2)},
         "Capture"};
+    Button button_cap_{
+        {UI_POS_X_TABLE(4, 2), UI_POS_Y_BOTTOM(3), UI_POS_WIDTH_PERCENT(25), UI_POS_HEIGHT(2)},
+        "Cap"};
     Button button_back_{
-        {UI_POS_WIDTH_PERCENT(80), UI_POS_Y_BOTTOM(3), UI_POS_WIDTH_PERCENT(20), UI_POS_HEIGHT(2)},
+        {UI_POS_X_TABLE(4, 3), UI_POS_Y_BOTTOM(3), UI_POS_WIDTH_PERCENT(25), UI_POS_HEIGHT(2)},
         "Back"};
     sigdet::OpenApp open_{sigdet::OpenApp::None};
     void show_open();

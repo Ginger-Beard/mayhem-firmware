@@ -12,7 +12,8 @@
 # 1575 MHz filter may not pass 1537 MHz at all.
 #
 # Not here, and why: GPS / Galileo / BeiDou / GLONASS are below the noise
-# floor (they need a correlator: the GPS app, not an energy rule).
+# floor (they need a correlator: the GPS app, not an energy rule); strong
+# energy in the GPS L1 band (a jammer) is the class GNSS_L1.
 # Globalstar's downlink (2483.5-2500 MHz) is spread below the noise next to
 # Wi-Fi. Cospas-Sarsat (1544.1 / 1544.5) and GOES (1694.1) need a dish.
 #
