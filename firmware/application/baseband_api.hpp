@@ -127,6 +127,9 @@ void set_p25tx_data(const uint8_t* dibits, uint16_t frame_length);
 void set_hunter_config(uint32_t threshold, uint32_t hangtime_ms, bool start);
 void set_wmbus_config(uint8_t mode = 0);
 void set_signature_detect(uint32_t sampling_rate, uint8_t mode, uint8_t channel, uint8_t flags);
+/* MODE_METER (4 Msps) with the boxcar 2^log2d and flags; with FLAG_FOLD the
+ * block powers are also folded modulo fold_period_ns (RFI Hunt). */
+void set_signature_detect_meter(uint8_t log2d, uint8_t flags, uint32_t fold_period_ns);
 /* Pattern mode of the Signature Detect baseband: sync word right aligned (8..64 bits), see
  * SignatureDetectConfigMessage. tag comes back in every SignatureDetectPatternHitMessage. */
 void set_signature_detect_pattern(uint32_t sampling_rate, uint8_t tag, uint8_t flags, uint64_t sync, uint8_t sync_bits, uint8_t max_errors, uint8_t payload_bits, uint8_t pat_flags);

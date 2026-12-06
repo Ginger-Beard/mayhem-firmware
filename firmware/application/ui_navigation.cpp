@@ -77,6 +77,7 @@
 #include "external/analogtv/analog_tv_app.hpp"
 #include "external/protoview/ui_protoview.hpp"
 #include "external/signature_detect/ui_signature_detect.hpp"
+#include "external/rfi_hunt/ui_rfi_hunt.hpp"
 #endif
 
 #include "core_control.hpp"
@@ -122,6 +123,7 @@ const NavigationView::AppList NavigationView::appList = {
     {"analogtv", "Analog TV", RX, Color::yellow(), &bitmap_icon_sstv, new ViewFactory<ui::external_app::analogtv::AnalogTvView>()},
     {"protoview", "ProtoView", RX, Color::yellow(), &bitmap_icon_remote, new ViewFactory<ui::external_app::protoview::ProtoView>()},
     {"signature_detect", "Sig Detect", RX, Color::orange(), &ui::external_app::signature_detect::bitmap_icon_signature_detect, new ViewFactory<ui::external_app::signature_detect::SignatureDetectView>()},
+    {"rfi_hunt", "RFI Hunt", RX, Color::orange(), &ui::external_app::rfi_hunt::bitmap_icon_rfi_hunt, new ViewFactory<ui::external_app::rfi_hunt::RfiHuntView>()},
 #endif
     {"blerx", "BLE Rx", RX, Color::green(), &bitmap_icon_btle, new ViewFactory<BLERxView>()},
     {"pocsag", "POCSAG", RX, Color::green(), &bitmap_icon_pocsag, new ViewFactory<POCSAGAppView>()},

@@ -33,19 +33,24 @@
 #include <cstdint>
 #include <cstddef>
 
-/* Fox hunt baseband of Signature Detect (PSDM, HackRF Pro): one frequency,
- * loaded by the app when a fox hunt view on a frequency opens, PSDT
- * (detection) again when it closes. The same messages as PSDT's meter:
+/* Fox hunt baseband of Signature Detect and RFI Hunt (PSDM, HackRF Pro): one
+ * frequency. Signature Detect loads it when a fox hunt view on a frequency
+ * opens, PSDT (detection) again when it closes; RFI Hunt runs on it except
+ * for sweeps (PRFI, proc_rfi_scan.hpp). The same messages as PSDT's meter:
  * - SignatureDetectConfig MODE_METER: 4 Msps, the target at +fs/4 (tuned by
  *   the M0), channel = log2 of the boxcar (sigdet_meter.hpp);
  *   SignatureDetectMeterMessage every ~50 ms. With FLAG_HUM the block powers
  *   also go into the mains ladder (sigdet_hum.hpp, its own memory here), one
  *   SignatureDetectHumMessage per ~1 s window, and no meter reports, as in
- *   PSDT's hum dwell. With FLAG_MORSE (and not FLAG_HUM) the meter's 4-sums
- *   also go into the Morse test (sigdet_morse.hpp: 31.25 kHz, 256 point
- *   FFT frames every 4 ms at the target +-4.9 kHz), one
- *   SignatureDetectMorseMessage every 262 ms (verdict, speed, tuning, the
- *   characters decoded since the last); the meter reports go on.
+ *   PSDT's hum dwell. With FLAG_FOLD (RFI Hunt's Characterise) the block
+ *   powers also go into a mains-synchronous fold over fold_period_ns
+ *   (rfi_fold.hpp), one SignatureDetectFoldMessage per ~1 s window, and the
+ *   meter reports go on (with FLAG_HUM too). With FLAG_MORSE (Sig Detect's
+ *   Fox Hunt below 30 MHz; not with FLAG_HUM) the meter's 4-sums also go
+ *   into the Morse test (sigdet_morse.hpp: 31.25 kHz, 256 point FFT frames
+ *   every 4 ms at the target +-4.9 kHz), one SignatureDetectMorseMessage
+ *   every 262 ms (verdict, speed, tuning, the characters decoded since the
+ *   last); the meter reports go on.
  * - Any other mode: idle.
  * - SignatureDetectStatsMessage every 500 ms: load, drops, mode, the queue
  *   counters, the hum counters, and the RAM lent to the app
@@ -79,12 +84,16 @@ class SigdetMeterProcessor : public BasebandProcessor {
 
     uint8_t mode_{SignatureDetectConfigMessage::MODE_IDLE};
     bool hum_on_{false};
+    bool fold_on_{false};
+    uint32_t req_fold_ns_{0};
+    uint32_t fold_ns_{0}; /* the period the fold runs with (applied, baseband thread) */
     bool morse_on_{false};
     uint8_t settle_left_{0};
 
     sigdet::PowerMeter meter_{};
     sigdet::HumLadder ladder_{};
     sigdet::HumWindows hum_{};
+    rfi::FoldAccumulator fold_{};
     sigdet::cw::MorseRx morse_{};
 
     /* Counters, baseband thread. */
@@ -105,6 +114,7 @@ class SigdetMeterProcessor : public BasebandProcessor {
 
     SignatureDetectMeterMessage meter_message{};
     SignatureDetectStatsMessage stats_message{};
+    SignatureDetectFoldMessage fold_message{};
     SignatureDetectMorseMessage morse_message{};
 
     void apply_config();
@@ -112,6 +122,7 @@ class SigdetMeterProcessor : public BasebandProcessor {
     void send_stats(uint32_t elapsed);
     void send_meter(const sigdet::MeterReport& r);
     void send_hum(const sigdet::HumLevels& levels);
+    void send_fold();
     void send_morse(const sigdet::cw::Report& r);
     template <typename T>
     bool push(const T& message);
