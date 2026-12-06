@@ -669,7 +669,13 @@ SignatureDetectView::~SignatureDetectView() {
     esp_.enable(false);
     audio::output::stop();
     /* A class's GAIN line is never saved as the user's gains (settings_
-     * saves the radio model after this). */
+     * saves the radio model after this); nor a BLE Fox Hunt's VGA (its view
+     * closes first and puts the gains back: this only if it did not). */
+    if (fox_gain_ && !gain_hint_) {
+        receiver_model.set_lna(fox_gain_prev_[0]);
+        receiver_model.set_vga(fox_gain_prev_[1]);
+        receiver_model.set_rf_amp(fox_gain_prev_[2] != 0);
+    }
     if (gain_hint_) {
         receiver_model.set_lna(user_gain_[0]);
         receiver_model.set_vga(user_gain_[1]);
@@ -4270,6 +4276,16 @@ void SignatureDetectView::open_track(const TrackTarget& t) {
      * (BLE, Z-Wave, FSK run on PSDT's receivers). */
     fox_back_ = false;
     switch_image(t.kind == TrackTarget::FREQ && fox_image_ok());
+    /* A BLE target: VGA 10 (the sweep of 2026-12-06: close devices read
+     * 0 dBFS from VGA 20 up), LNA and amp as they are; a change by hand in
+     * the Fox Hunt holds until it closes. */
+    if (t.kind == TrackTarget::BLE_ADDR || t.kind == TrackTarget::BLE_RULE) {
+        fox_gain_prev_[0] = static_cast<uint8_t>(receiver_model.lna());
+        fox_gain_prev_[1] = static_cast<uint8_t>(receiver_model.vga());
+        fox_gain_prev_[2] = receiver_model.rf_amp() ? 1 : 0;
+        fox_gain_ = true;
+        set_gain_fields(fox_gain_prev_[0], kBleFoxVga, fox_gain_prev_[2] != 0);
+    }
     track_ = nav_.push<TrackView>(*this, t);
     refresh_status();
 }
@@ -4338,6 +4354,10 @@ void SignatureDetectView::track_radio(const TrackTarget& t, uint8_t ble_channel)
  * from anywhere; when the app closes too, nothing is loaded). */
 void SignatureDetectView::track_end() {
     track_ = nullptr;
+    if (fox_gain_) { /* a BLE Fox Hunt: the gains in force before it (the class's, or the user's) */
+        fox_gain_ = false;
+        set_gain_fields(fox_gain_prev_[0], fox_gain_prev_[1], fox_gain_prev_[2] != 0);
+    }
     if (phase_band_ != kTrack) return;
     phase_t0_ = chTimeNow();
     if (fox_image_) {
