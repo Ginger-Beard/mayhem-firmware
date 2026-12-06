@@ -378,6 +378,17 @@ struct SigReport {
     char why[20];
 };
 
+/* GAIN,amp=0,lna=16,vga=20: the gains the class is used with (one line a
+ * class). The app sets them while the class is selected and puts the user's
+ * own back when a class without one is selected or the app closes; they are
+ * never saved as the user's (ui_signature_detect.cpp apply_class_gain). */
+struct SigGain {
+    uint8_t set; /* 0: no GAIN line */
+    uint8_t amp; /* 0 / 1 */
+    uint8_t lna; /* 0..40, steps of 8 (the LNA field's values) */
+    uint8_t vga; /* 0..62, steps of 2 */
+};
+
 /* One class as loaded (lives in the M4 RAM PSDT lends the app). */
 struct SigClass {
     char name[kSigNameLen];
@@ -396,6 +407,7 @@ struct SigClass {
     uint8_t nscan;
     uint8_t scan_open;           /* open= of the SCAN lines (the last one given): where an interference finding opens (sigdet::OpenApp), 0 = not set; in the padding */
     ScanRange scan[kSigMaxScan]; /* a class with SCAN lines sweeps these ranges, not its bands */
+    SigGain gain;                /* the GAIN line: the gains while the class is selected */
     SigReport report;
 };
 

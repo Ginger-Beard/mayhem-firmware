@@ -520,6 +520,10 @@ void TextLines::getAccessibilityText(std::string& result) {
 
 /* ---------------------------------------------------------------- main view */
 
+namespace {
+void pivot_settings_restore(); /* below, with the hand-off */
+}  // namespace
+
 SignatureDetectView::SignatureDetectView(NavigationView& nav)
     : nav_{nav},
       settings_{
@@ -532,6 +536,9 @@ SignatureDetectView::SignatureDetectView(NavigationView& nav)
            {"sig_class"sv, &sig_name_},
            {"fox_khz"sv, &fox_khz_},
            {"fox_opt"sv, &fox_opt_}}} {
+    /* The app a detection opened in gets its settings file back as it was
+     * before (also after Home from it, or a power cycle). */
+    pivot_settings_restore();
     /* First start after the rename (Drone Detect -> Signature Detect): the
      * old settings file, read into the same fields and the radio model. */
     bool settings_loaded = settings_.loaded();
@@ -660,6 +667,13 @@ SignatureDetectView::~SignatureDetectView() {
     rtc_time::signal_tick_second -= tick_token_;
     esp_.enable(false);
     audio::output::stop();
+    /* A class's GAIN line is never saved as the user's gains (settings_
+     * saves the radio model after this). */
+    if (gain_hint_) {
+        receiver_model.set_lna(user_gain_[0]);
+        receiver_model.set_vga(user_gain_[1]);
+        receiver_model.set_rf_amp(user_gain_[2] != 0);
+    }
     receiver_model.disable();
     baseband::shutdown();
     rf_memory(false); /* all three live in PSDT's RAM: not used after this */
@@ -692,6 +706,10 @@ void SignatureDetectView::focus() {
 
 uint32_t SignatureDetectView::now_s() const {
     return clock_s();
+}
+
+uint32_t SignatureDetectView::gain_key() {
+    return (static_cast<uint32_t>(receiver_model.lna()) & 0xFF) | ((static_cast<uint32_t>(receiver_model.vga()) & 0xFF) << 8) | (receiver_model.rf_amp() ? 0x10000u : 0u);
 }
 
 bool SignatureDetectView::gps_fix() const {
@@ -1482,7 +1500,9 @@ void SignatureDetectView::start_sweep(uint8_t band) {
     slices_ = 0;
     dwell_sweeps_ = 0;
     dwell_seq_++;
+    rf_.set_gains(gain_key()); /* changed since the last dwell (by hand, a class's GAIN line): floors learnt again */
     rf_.begin(band);
+    floor_known_ = rf_.floor_valid(band);
     nb_dwell_ = sig_ready() && sig_mem_->cls.nnb;
     if (nb_dwell_) nb_begin(sig_mem_->cls, sig_mem_->nb, nb_chan_memory(true), band, rf_);
     if (stall_run_ >= tune::kStallReset) {
@@ -1521,8 +1541,13 @@ void SignatureDetectView::end_sweep() {
         stalls_++;
         stall_run_++;
     }
-    /* A band switched off during its dwell leaves no new tracks. */
-    if (sweeps_on() && (band_mask() & (1u << b))) {
+    /* A band switched off during its dwell leaves no new tracks; a dwell
+     * during which the gains changed holds looks at both: dropped, and
+     * every band's floor is learnt again (RfEngine::set_gains). */
+    if (rf_.set_gains(gain_key())) {
+        gain_drops_++;
+        nb_dwell_ = false;
+    } else if (sweeps_on() && (band_mask() & (1u << b))) {
         rf_.finish();
         sig_dwell_end(ms);
     }
@@ -2790,6 +2815,7 @@ void SignatureDetectView::select_class(size_t index) {
         pat_table_.begin_file(true);
         pat_table_.finish();
         pat_scan_.reset();
+        apply_class_gain(); /* the built-in class has no GAIN line */
     } else {
         pat_table_.begin_file(false);
         pat_scan_.reset();
@@ -2847,6 +2873,38 @@ void SignatureDetectView::load_class() {
     fsk_cursor_ = 0;
     apply_options();
     configure(); /* FLAG_FWD_ADV for BLE rules */
+    apply_class_gain();
+}
+
+/* A class with a GAIN line: its gains, the user's own kept aside (the first
+ * such class after one without); a change by hand holds until the class
+ * changes. A class without one (or a file that did not load): the user's own
+ * gains back. The fields show the gains in force; the sweep's floors are
+ * learnt again on the change (RfEngine::set_gains). */
+void SignatureDetectView::apply_class_gain() {
+    const bool hint = sig_file_ && sig_loaded_ && !sig_load_failed_ && sig_mem_ && sig_mem_->cls.gain.set;
+    if (hint) {
+        if (!gain_hint_) {
+            user_gain_[0] = static_cast<uint8_t>(receiver_model.lna());
+            user_gain_[1] = static_cast<uint8_t>(receiver_model.vga());
+            user_gain_[2] = receiver_model.rf_amp() ? 1 : 0;
+            gain_hint_ = true;
+        }
+        const SigGain& g = sig_mem_->cls.gain;
+        set_gain_fields(g.lna, g.vga, g.amp != 0);
+    } else if (gain_hint_) {
+        gain_hint_ = false;
+        set_gain_fields(user_gain_[0], user_gain_[1], user_gain_[2] != 0);
+    }
+}
+
+void SignatureDetectView::set_gain_fields(uint8_t lna, uint8_t vga, bool amp) {
+    receiver_model.set_lna(lna);
+    receiver_model.set_vga(vga);
+    receiver_model.set_rf_amp(amp);
+    field_lna_.set_value(lna, false);
+    field_vga_.set_value(vga, false);
+    field_amp_.set_value(amp, false);
 }
 
 /* NB rules of the sweep dwell just finished, then the survey's energy events. */
@@ -2885,7 +2943,7 @@ void SignatureDetectView::sig_dwell_end(uint16_t ms) {
                 list_.set_dirty();
         }
     }
-    if (survey_on() && log_) {
+    if (survey_on() && log_ && floor_known_) {
         NrgEvent ev[kNrgPerDwell];
         const size_t n = nrg_extract(rf_, ev, kNrgPerDwell);
         const uint32_t now = uptime_ms();
@@ -3228,7 +3286,7 @@ void SignatureDetectView::heartbeat_row() {
         "drops", "drops_ble", "drops_sweep", "drops_switch", "drops_pat", "drops_wifi", "qf", "qf_rid", "fsk_syncs", "fsk_ok", "fsk_bad", "m0_stack_free_w", "rid_skip", "wifi_frames", "wifi_fcs_ok", "wifi_fcs_bad", "wifi_beacon", "wifi_probe", "wifi_action",
         "wifi_rid", "pat_hits", "pat_rx", "did_cands", "did_dets", "slices", "stalls", "partial", "i2c_faults", "i2c_recov",
         "clk_err", "entities", "heap_core", "heap_free", "rows", "lost", "log_err", "bytes", "srv_drop", "srv_ble", "srv_nrg", "usb_drop",
-        "lna", "vga", "amp", "fsk_nochk", "fsk_rx"};
+        "lna", "vga", "amp", "fsk_nochk", "fsk_rx", "gain_drops"};
     const I v[] = {I(now_s()), cycle_ms_, m.cpu_pct, I(m.aa_hits), I(m.ok), I(m.crc_bad), I(m.rid_ok), I(m.rid_fwd), I(m.other_fwd),
                    I(w_other_dup_.total), I(w_other_qf_.total), I(m.vendor_ok), I(w_drops_.total), I(w_drops_ble_.total), I(w_drops_sweep_.total),
                    I(w_drops_switch_.total), I(w_drops_pat_.total), I(w_drops_wifi_.total), I(w_qf_.total), I(w_qf_rid_.total), I(m.fsk_syncs), I(m.fsk_ok), I(m.fsk_bad + m.fsk_qf), I(get_free_stack_space()), I(rid_skip_), I(m.wifi_frames), I(m.wifi_fcs_ok),
@@ -3237,7 +3295,7 @@ void SignatureDetectView::heartbeat_row() {
                    I(portapack::clock_manager.sampling_frequency_errors()), I(tracker_.size()), I(chCoreStatus()), I(heap_free),
                    I(log_rows_ + 2), I(log_lost_), I(log_errs_), I(log_bytes_), sig_mem_ ? I(sig_mem_->budget.dropped()) : 0,
                    sig_mem_ ? I(sig_mem_->ble.used()) : 0, sig_mem_ ? I(sig_mem_->nrg.used()) : 0, I(usb_dropped_),
-                   I(receiver_model.lna()), I(receiver_model.vga()), I(receiver_model.rf_amp()), I(m.fsk_nochk), I(fsk_rx_)};
+                   I(receiver_model.lna()), I(receiver_model.vga()), I(receiver_model.rf_amp()), I(m.fsk_nochk), I(fsk_rx_), I(gain_drops_)};
     static_assert(sizeof(kKeys) / sizeof(kKeys[0]) == sizeof(v) / sizeof(v[0]), "heartbeat keys");
     /* Two rows (HB: system, BLE, drops; HB2: Wi-Fi, pattern, DroneID,
      * sweep, bus, memory, log), each well under 512 bytes. */
@@ -3569,12 +3627,17 @@ DetailView::~DetailView() {
 }
 
 /* The open button says where it goes; hidden when it would only open
- * Capture (Cap is there) or nothing, and the row is then build 22's. */
+ * Capture (Cap is there) or nothing, and the row is then build 22's. Fox
+ * Hunt and Cap are hidden when the detection has nothing to aim them at
+ * (target_of: Remote ID heard only by the ESP32 module, a drone maker's
+ * Wi-Fi network): Map, the open button if any, and Back share the row. */
 void DetailView::show_open() {
     const Entity* e = main_.tracker_.find_key(key_);
     sigdet::OpenApp app = e ? main_.open_for(*e) : sigdet::OpenApp::None;
     if (app == sigdet::OpenApp::Capture) app = sigdet::OpenApp::None;
     open_ = app;
+    TrackTarget t{};
+    target_ = e && main_.target_of(*e, t);
     const bool five = app != sigdet::OpenApp::None;
     const Coord y = UI_POS_Y_BOTTOM(3);
     const Dim h = UI_POS_HEIGHT(2);
@@ -3582,13 +3645,24 @@ void DetailView::show_open() {
         const Coord x = UI_POS_WIDTH_PERCENT(from_pct);
         b.set_parent_rect({x, y, static_cast<Dim>(UI_POS_WIDTH_PERCENT(to_pct) - x), h});
     };
-    if (five) {
+    button_track_.hidden(!target_);
+    button_cap_.hidden(!target_);
+    if (five) button_open_.set_text(sigdet::open_label(app));
+    if (!target_) {
+        if (five) {
+            place(button_map_, 0, 30);
+            place(button_open_, 30, 70);
+            place(button_back_, 70, 100);
+        } else {
+            place(button_map_, 0, 50);
+            place(button_back_, 50, 100);
+        }
+    } else if (five) {
         place(button_map_, 0, 15);
         place(button_track_, 15, 43);
         place(button_open_, 43, 71);
         place(button_cap_, 71, 85);
         place(button_back_, 85, 100);
-        button_open_.set_text(sigdet::open_label(app));
     } else {
         place(button_map_, 0, 20);
         place(button_track_, 20, 50);
@@ -3606,6 +3680,11 @@ void DetailView::focus() {
 void DetailView::refresh() {
     const Entity* e = main_.tracker_.find_key(key_);
     if (e) key_ = e->id; /* renamed (folded into its older entity): follow it */
+    if (e && !target_) {
+        /* heard by the HackRF since (a Remote ID drone now also over BLE): Fox Hunt and Cap come */
+        TrackTarget t{};
+        if (main_.target_of(*e, t)) show_open();
+    }
     if (!e) {
         /* Expired: keep the last values on screen. */
         Line& l = lines_[10];
@@ -4481,6 +4560,113 @@ struct ResumeFileSource {
 
 uint32_t pivot_seq = 0; /* pivots since boot: part of each token */
 
+/* The settings file of the app a detection opened in, as it was before the
+ * hand-off (sigdet::open_settings_stem): its first line is the stem, "-stem"
+ * when the app had no settings file then; the file's bytes follow. Put back
+ * when Signature Detect starts again: from the way back, after Home from the
+ * app, after a power cycle. */
+constexpr char kPivotKeepPath[] = "/SIGDET/PIVOT.INI";
+constexpr size_t kStemMax = 24;
+
+/* Two Files and a buffer from the heap (~1.2 KB, freed at once): the UI
+ * thread's stack has no room for them. Pieces of 128 bytes never take
+ * FatFs's direct sector path (log_chunk). */
+struct KeepWork {
+    File from{};
+    File to{};
+    alignas(4) char buf[128]{};
+};
+
+std::filesystem::path keep_path() {
+    return std::filesystem::path{kPivotKeepPath, kPivotKeepPath + sizeof(kPivotKeepPath) - 1};
+}
+
+std::filesystem::path settings_file(const char* stem) {
+    char p[48];
+    Fmt{p, sizeof(p)}.s("/SETTINGS/").s(stem).s(".ini");
+    return std::filesystem::path{p, p + strlen(p)};
+}
+
+bool copy_rest(File& from, File& to, char* buf, size_t n) {
+    for (;;) {
+        const auto r = from.read(buf, n);
+        if (!r) return false;
+        if (r.value() == 0) return true;
+        const auto w = to.write(buf, r.value());
+        if (w.is_error() || w.value() != r.value()) return false;
+    }
+}
+
+bool stem_ok(const char* s, size_t n) {
+    if (n == 0 || n > kStemMax) return false;
+    for (size_t i = 0; i < n; i++) {
+        const char c = s[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) return false;
+    }
+    return true;
+}
+
+/* The kept file back into /SETTINGS, then the copy goes. A copy that cannot
+ * be put back now stays for the next start; one that does not hold together
+ * goes. */
+void pivot_settings_restore() {
+    const std::filesystem::path keep = keep_path();
+    if (!file_exists(keep)) return;
+    void* const mem = chHeapAlloc(nullptr, sizeof(KeepWork));
+    if (!mem) return;
+    KeepWork* w = new (mem) KeepWork{};
+    bool done = true;
+    if (!w->from.open(keep).is_valid()) {
+        const auto r = w->from.read(w->buf, kStemMax + 2);
+        size_t n = 0;
+        const size_t got = r ? static_cast<size_t>(r.value()) : 0;
+        while (n < got && w->buf[n] != '\n') n++;
+        const bool absent = n && w->buf[0] == '-';
+        const char* stem = w->buf + (absent ? 1 : 0);
+        const size_t len = n - (absent ? 1 : 0);
+        if (n < got && stem_ok(stem, len)) {
+            char name[kStemMax + 1];
+            memcpy(name, stem, len);
+            name[len] = 0;
+            const std::filesystem::path dst = settings_file(name);
+            if (absent) {
+                if (file_exists(dst)) done = !delete_file(dst).code();
+            } else {
+                done = !w->from.seek(n + 1).is_error() && !w->to.create(dst).is_valid() && copy_rest(w->from, w->to, w->buf, sizeof(w->buf)) && !w->to.sync().is_valid();
+            }
+        }
+    }
+    w->~KeepWork(); /* both closed */
+    chHeapFree(mem);
+    if (done) delete_file(keep);
+}
+
+/* Before a hand-off to app: its settings file as it is now. */
+void pivot_settings_keep(sigdet::OpenApp app) {
+    const char* stem = sigdet::open_settings_stem(app);
+    if (!stem) return;
+    pivot_settings_restore(); /* one left from before goes back first */
+    const std::filesystem::path keep = keep_path();
+    if (file_exists(keep)) return; /* that one could not be put back: it is the older state, keep it */
+    void* const mem = chHeapAlloc(nullptr, sizeof(KeepWork));
+    if (!mem) return;
+    KeepWork* w = new (mem) KeepWork{};
+    ensure_directory(std::filesystem::path{"/SIGDET"});
+    const bool absent = w->from.open(settings_file(stem)).is_valid();
+    bool ok = !w->to.create(keep).is_valid();
+    if (ok) {
+        Fmt{w->buf, sizeof(w->buf)}.s(absent ? "-" : "").s(stem).c('\n');
+        const size_t n = strlen(w->buf);
+        const auto r = w->to.write(w->buf, n);
+        ok = !r.is_error() && r.value() == n;
+    }
+    if (ok && !absent) ok = copy_rest(w->from, w->to, w->buf, sizeof(w->buf));
+    if (ok) ok = !w->to.sync().is_valid();
+    w->~KeepWork();
+    chHeapFree(mem);
+    if (!ok) delete_file(keep);
+}
+
 }  // namespace
 
 /* Writes /SIGDET/RESUME.BIN (sigdet_resume.hpp). The File and the header
@@ -4506,6 +4692,12 @@ bool SignatureDetectView::save_resume(sigdet::OpenApp app, uint8_t screen, Entit
     h.screen = screen;
     h.app = static_cast<uint8_t>(app);
     if (fox) h.fox = *fox;
+    if (gain_hint_) {
+        h.flags |= RF_GAIN;
+        h.gain[0] = static_cast<uint8_t>(receiver_model.lna());
+        h.gain[1] = static_cast<uint8_t>(receiver_model.vga());
+        h.gain[2] = receiver_model.rf_amp() ? 1 : 0;
+    }
     Fmt{h.cls, sizeof(h.cls)}.s(sig_name_.c_str());
     if (log_) {
         h.flags |= RF_LOG;
@@ -4534,6 +4726,7 @@ bool SignatureDetectView::save_resume(sigdet::OpenApp app, uint8_t screen, Entit
 /* Before any hand-off (the caller has written its LISTEN / PIVOT row). */
 std::function<void(NavigationView&)> SignatureDetectView::leave(sigdet::OpenApp app, uint8_t screen, Entity::Key view_key, const TrackTarget* fox) {
     tracker_.prepare_pivot(); /* SCN_DROP rows (why=pivot) for scan findings */
+    pivot_settings_keep(app); /* the app's settings go back when this app starts again */
     const uint32_t token = (uptime_ms() * 2654435761u) ^ (++pivot_seq << 24) ^ 0x5D;
     pivot_saved_ = token && save_resume(app, screen, view_key, fox, token);
     const bool has_fox = fox != nullptr;
@@ -4628,6 +4821,8 @@ void SignatureDetectView::apply_resume() {
     };
     void* const mem = st == RES_OK ? chHeapAlloc(nullptr, sizeof(Work)) : nullptr;
     if (st == RES_OK && !mem) st = RES_IO;
+    uint8_t gain[3]{};
+    bool gain_saved = false;
     if (mem) {
         Work* w = new (mem) Work{};
         uint32_t survey_bytes = 0;
@@ -4645,6 +4840,10 @@ void SignatureDetectView::apply_resume() {
                 const uint32_t now = now_s();
                 const uint32_t gap = now - resume_saved_s_;
                 st = resume_apply(src, w->h, tracker_, now, gap, survey, survey_bytes, w->scratch, a);
+                if (st == RES_OK && (w->h.flags & RF_GAIN)) {
+                    memcpy(gain, w->h.gain, sizeof(gain));
+                    gain_saved = true;
+                }
                 if (a.survey) {
                     if (st == RES_OK) {
                         sig_mem_->ble.relocated();
@@ -4670,6 +4869,9 @@ void SignatureDetectView::apply_resume() {
         chHeapFree(mem);
     }
     delete_file(path);
+    /* the gains in force when the app went (a change by hand within a class
+     * with a GAIN line holds until the class changes) */
+    if (gain_saved && gain_hint_) set_gain_fields(gain[0], gain[1], gain[2] != 0);
     restore_row(st, st == RES_OK ? &a : nullptr);
     list_.set_dirty();
     if (st != RES_OK) {

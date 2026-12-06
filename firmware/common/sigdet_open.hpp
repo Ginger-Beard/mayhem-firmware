@@ -162,6 +162,48 @@ inline bool parse_open(const char* b, const char* e, OpenApp& out) {
     return false;
 }
 
+/* The settings file (/SETTINGS/<stem>.ini) of the app a detection opens in:
+ * Signature Detect keeps a copy before the hand-off and puts it back when it
+ * comes back (or at its next start), so a visit from a detection never
+ * changes how the app opens next time from its menu. nullptr: none (Capture
+ * is Signature Detect's own view). */
+inline const char* open_settings_stem(OpenApp a) {
+    switch (a) {
+        case OpenApp::Audio:
+            return "rx_audio";
+        case OpenApp::RfiHunt:
+            return "rx_rfi_hunt";
+        case OpenApp::Gps:
+            return "rx_gps";
+        case OpenApp::Adsb:
+            return "rx_adsb";
+        case OpenApp::Ais:
+            return "rx_ais";
+        case OpenApp::Aprs:
+            return "rx_aprs";
+        case OpenApp::Acars:
+            return "rx_acars";
+        case OpenApp::Pocsag:
+            return "rx_pocsag";
+        case OpenApp::Tpms:
+            return "rx_tpms";
+        case OpenApp::Weather:
+            return "rx_weather";
+        case OpenApp::Sonde:
+            return "rx_sonde";
+        case OpenApp::Ert:
+            return "rx_ert";
+        case OpenApp::SubGhzD:
+            return "rx_subghzd";
+        case OpenApp::BleRx:
+            return "rx_ble";
+        case OpenApp::Morse:
+            return "rx_morse_radio";
+        default:
+            return nullptr;
+    }
+}
+
 constexpr uint32_t open_bit(OpenApp a) {
     return 1u << static_cast<unsigned>(a);
 }

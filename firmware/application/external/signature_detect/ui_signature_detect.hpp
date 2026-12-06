@@ -337,6 +337,8 @@ class SignatureDetectView : public View {
     bool sig_loaded_{false};      /* ... and loaded into sig_mem_ */
     bool sig_scan_pending_{true}; /* list /SIGDET/SIGS on the first frame */
     bool sig_load_failed_{false}; /* the file could not be opened */
+    bool gain_hint_{false};       /* a class's GAIN line is in force (user_gain_ holds the user's own gains) */
+    uint8_t user_gain_[3]{};      /* lna, vga, amp as the user set them, while gain_hint_ */
     uint8_t sig_unlisted_{0};     /* class files past kSigMaxClasses: not on the wheel (status line, CLASS row) */
     bool sd_legacy_{false};       /* /SIGDET/SIGS missing, /DRONEDET/SIGS read instead (one release) */
     /* The wheel's pick: applied once it has rested kClassSettleMs (each
@@ -349,6 +351,7 @@ class SignatureDetectView : public View {
     const char* sd_root() const;
     void update_columns();
     bool nb_dwell_{false};     /* NB rules measure this sweep dwell */
+    bool floor_known_{false};  /* the band's floor was known when this sweep dwell began (else no survey events from it) */
     bool async_tx_was_{false}; /* portapack::async_tx_enabled before the app */
 
     /* Own position from GPSPosData (ESP32 module or shell "gotgps"): only a
@@ -444,6 +447,7 @@ class SignatureDetectView : public View {
     uint8_t scan_range_{0xFF};                  /* range of the window before (a range change switches the sample rate) */
     uint32_t scan_t0_{0};                       /* uptime s when the engine started */
     uint8_t scan_gain_[3]{};                    /* lna, vga, amp the floor baseline belongs to */
+    uint32_t gain_drops_{0};                    /* sweep dwells dropped because the gains changed during them */
     const ScanEvent* scan_ev_{nullptr};         /* the event being turned into an entity (its NEW row) */
     uint32_t scan_windows_{0}, scan_passes_{0}; /* this session, for the heartbeat */
     systime_t pass_t0_{0};                      /* when the current scan pass started (its first window), 0: not yet */
@@ -569,6 +573,7 @@ class SignatureDetectView : public View {
         "Debug"};
 
     uint32_t now_s() const;
+    static uint32_t gain_key(); /* LNA, VGA and amp in one number (RfEngine::set_gains) */
     bool own_position(int32_t& lat, int32_t& lon) const;
     bool gps_fix() const;   /* a fix from the last kGpsMaxAge seconds */
     bool gps_nofix() const; /* a GPS is talking but has no fix (and no fix since) */
@@ -660,6 +665,10 @@ class SignatureDetectView : public View {
     void scan_classes();
     void select_class(size_t index);
     void load_class();
+    /* The class's GAIN line (SigGain): its gains while it is selected; the
+     * user's own back with a class without one, and on leaving the app. */
+    void apply_class_gain();
+    void set_gain_fields(uint8_t lna, uint8_t vga, bool amp);
     bool sig_ready() const { return sig_file_ && sig_loaded_ && sig_mem_; }
     /* A built-in drone detector (RX_RID / RX_DJI / RX_RFCLS) is on: always in
      * the Drones class, in a file class only when it asks for it. */
@@ -879,6 +888,7 @@ class DetailView : public View {
         {UI_POS_X_TABLE(4, 3), UI_POS_Y_BOTTOM(3), UI_POS_WIDTH_PERCENT(25), UI_POS_HEIGHT(2)},
         "Back"};
     sigdet::OpenApp open_{sigdet::OpenApp::None};
+    bool target_{true}; /* Fox Hunt and Cap shown (the detection has a target) */
     void show_open();
 };
 

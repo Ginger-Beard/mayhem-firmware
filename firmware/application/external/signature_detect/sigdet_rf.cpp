@@ -265,10 +265,15 @@ void RfEngine::interpolate_floor() {
 }
 
 /* New floor pieces from v (levels; relative to the current floor when
- * relative is set): lower quartile of each piece, smoothed. */
+ * relative is set): lower quartile of each piece, smoothed. A floor taken
+ * from one look (the band's first dwell, or the first after a gain change)
+ * moves the whole way at the end of that dwell: the quartile of one look
+ * lies below the quartile of a dwell's means. */
 void RfEngine::update_floor(const int16_t* v, int16_t relative) {
     int16_t* f = floors_[band_];
     const size_t w = points_ / kFloorSegs;
+    const uint16_t bit = static_cast<uint16_t>(1u << band_);
+    const bool whole = relative && (floor_new_ & bit);
     for (size_t s = 0; s < kFloorSegs; s++) {
         const size_t a = s * w;
         if (!relative) {
@@ -279,8 +284,12 @@ void RfEngine::update_floor(const int16_t* v, int16_t relative) {
             continue;
         }
         const int16_t p = pctl(v, a, a + w, kRelRef, kFloorPctl);
-        f[s] += (p < -kFloorFastDownCdb) ? p : p / (1 << kFloorShift);
+        f[s] += (whole || p < -kFloorFastDownCdb) ? p : p / (1 << kFloorShift);
     }
+    if (relative)
+        floor_new_ &= static_cast<uint16_t>(~bit);
+    else
+        floor_new_ |= bit;
     /* A piece filled by one signal: keep it near the median of the others. */
     int16_t sorted[kFloorSegs];
     memcpy(sorted, f, sizeof(sorted));

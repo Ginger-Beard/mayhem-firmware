@@ -62,7 +62,7 @@
 
 namespace ui::external_app::signature_detect {
 
-constexpr uint16_t kResumeVersion = 1;
+constexpr uint16_t kResumeVersion = 2;
 constexpr uint32_t kResumeMaxBytes = 16384;
 /* A pivot older than this is history, not the picture of a moment ago: not
  * restored (a fresh session). */
@@ -80,6 +80,7 @@ enum ResumeScreen : uint8_t {
 enum : uint8_t {
     RF_LOG = 0x01,    /* the log was open: the same file goes on */
     RF_SURVEY = 0x02, /* the lent RAM tables follow the entities */
+    RF_GAIN = 0x04,   /* a class's GAIN line was in force: gain[] are the gains then (its values, or a change by hand within the class) */
 };
 
 struct ResumeHeader {
@@ -104,6 +105,8 @@ struct ResumeHeader {
     uint8_t app{};    /* sigdet::OpenApp it went to (the RESUME row) */
     uint8_t flags{};
     uint8_t log_part{};
+    uint8_t gain[3]{}; /* lna, vga, amp with RF_GAIN */
+    uint8_t gain_pad{};
     char cls[16]{};      /* the class name (kSigNameLen) */
     char log_name[36]{}; /* LOGS/SIGDET_....CSV */
     TrackTarget fox{};   /* the Fox Hunt target (RS_FOX) */

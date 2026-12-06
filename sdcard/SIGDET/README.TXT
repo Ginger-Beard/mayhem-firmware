@@ -11,6 +11,9 @@ bar fits 14 characters at most.)
 
 /SIGDET/PATTERNS.TXT   extra pattern scan entries for the built-in Drones class
 /SIGDET/SIGS/*.TXT     signature classes, one file per class (the "Sig" wheel)
+/SIGDET/PIVOT.INI      while an app a detection opened in is away: that app's
+                         settings file as it was before (see OPEN IN APP);
+                         put back and deleted at the next start
 /LOGS/SIGDET_<date><time>.CSV   the log, a new file each time the app starts
                          with Log ticked (and a new part, _1, _2 ..., past 16 MB
                          or after a write error)
@@ -91,10 +94,10 @@ NB   narrowband energy rule (up to 10 per class), from the energy sweep.
               catches the rest). Must be under the band's dwell, else the
               line is rejected ("min: over the dwell"). For signals that are
               long by nature (voice channels, APRS packets): the shipped
-              voice / APRS / ACARS / DSC rules use min=50, which one-look
-              blips never meet; WWV and FT8 min=200 (a carrier fills the
-              dwell). Leave it off for short bursts (AIS ~27 ms, VDL2,
-              meters, sensors)
+              voice / APRS / ACARS / DSC / satellite FM rules use min=50,
+              which one-look blips never meet; WWV, FT8 and the sonde
+              carrier min=200 (a carrier fills the dwell). Leave it off for
+              short bursts (AIS ~27 ms, VDL2, meters, sensors, CW beacons)
      band=    band to measure in (default: the class's bands, then the first
               built-in band that holds f)
      dwells=  dwells with a hit (each within 60 s of the last) before it is
@@ -190,6 +193,26 @@ ZW   Z-Wave frame receiver (one per class): ZW,label=Z-Wave,kind=home,rate=9k6,f
 
 FSK  narrowband FSK / GFSK frame rule: see FSK RULES below.
 
+GAIN the gains the class is used with (one line a class, build 26):
+       GAIN,amp=0,lna=16,vga=20
+     amp 0 or 1, lna 0..40 in steps of 8, vga 0..62 even: all three, as the
+     main view's AMP / LNA / VGA fields take them. While the class is
+     selected the app uses them and the fields show them; nothing else on
+     the screen changes. A change by hand while the class is selected holds
+     until the class changes (also across a hand-off to another app and
+     back). Selecting a class without a GAIN line (or Drones) puts back the
+     gains the user had before the first class with one; leaving the app
+     saves the user's own gains, never a class's. Firmware before build 26
+     rejects the line ("unknown rule type", the status line's SIG ln<N>?)
+     and runs the rest of the class.
+     Shipped (from the 2026-12-06 measurements here, indoors with a whip;
+     each file's header says why): BCAST_AM amp 0 / LNA 0 / VGA 30, HF_TIME
+     0 / 16 / 20, DECT, SAT_LBAND, SAT_IRIDIUM and GNSS_L1 1 / 32 / 30,
+     HOME_IOT and TRACKERS 0 / 32 / 20. The others have none: they run at the
+     user's gains (a fresh install: amp 0, LNA 32, VGA 20).
+     On the HackRF Pro the LNA has three real settings (0 and 8: 0 dB, 16
+     and 24: ~17 dB, 32 and 40: ~33 dB); use 0, 16 or 32 there.
+
 RX   receivers and built-in drone detectors a class asks for:
        RX,ble,wifi,droneid,rid,dji,rfcls
      ble     BLE dwells without BLE rules
@@ -205,6 +228,18 @@ RX   receivers and built-in drone detectors a class asks for:
      the old class from the list: each gets its *_DROP row (SIG_DROP, RID_DROP,
      DJI_DROP, PAT_DROP, DID_DROP, SCN_DROP), Z-Wave and FSK entries a ZW_SUM /
      FSK_SUM row, and RF tracks (the sweep's drone classifiers) no row.
+
+GAIN CHANGES
+  The energy rules measure against each band's noise floor, which the app
+  learns as it sweeps. It follows a rise of the noise slowly (a quarter of
+  the rise a dwell, so a burst cannot lift it). Before build 26 a step up of
+  LNA, VGA or AMP (by hand, or a class's GAIN line) therefore left the whole
+  band over the floor for several dwells and listed false rows in bursts.
+  Since build 26 a change of the gains makes every band's floor unknown:
+  each band learns it again from its next sweep, as at the start, and its
+  energy rules sit out that one dwell; a dwell during which the gains
+  changed is dropped (HB2 gain_drops counts them). Turning the gain while
+  hunting no longer lists anything by itself.
 
 FSK RULES
   One line per rule, up to 4 FSK + ZW rules per class (all lines up to 200
@@ -491,7 +526,11 @@ rule. The buttons, one row: Map, Fox Hunt, the open button, Cap, Back
 (15 / 28 / 28 / 14 / 15 % of the width: 36 / 67 / 67 / 34 / 36 px, every
 label fits); when there is no other app to open, the open button is left
 out and the row is as before build 23: Map 20 %, Fox Hunt 30 %, Cap 25 %,
-Back 25 %. The Fox Hunt view keeps its Listen (Audio app) and Cap buttons;
+Back 25 %. A detection with nothing to aim Fox Hunt or Cap at (Remote ID
+heard only by the ESP32 module, a drone maker's Wi-Fi network: no BLE
+address or frequency of its own) has neither button (build 26): Map 50 %,
+Back 50 %, or with an open button Map 30 %, the open button 40 %, Back
+30 %. The Fox Hunt view keeps its Listen (Audio app) and Cap buttons;
 the main list has no open button.
 
 What the open button opens, in this order:
@@ -537,14 +576,19 @@ station, and opens the app on its own frequency. Apps without a way to
 take a frequency at start get it as the shell's setfreq does (the app's
 frequency field follows); RFI Hunt takes the frequency and the detection's
 width.
-What a hand-off leaves in the other app's settings (/SETTINGS/rx_*.ini):
-every app saves its own settings when it closes, as when started from the
-menu; a hand-off that tunes it leaves that frequency there (rx_frequency),
-as the stock Looking Glass and Recon hand-offs do for Audio and Capture.
-Beyond that: Audio its step, modulation and filter (see LISTEN); APRS
-region MAN and aprs_rx_freq; RFI Hunt its bw; Morse Radio rx_frequency and
-cwmode, written before it starts (it has no other way in). Apps opened on their own
-frequency change nothing.
+A hand-off leaves the other app's settings as they were (build 26). Every
+app saves its own settings file (/SETTINGS/rx_*.ini) when it closes, so a
+visit that tuned it (rx_frequency; Audio its step, modulation and filter,
+see LISTEN; APRS region MAN and aprs_rx_freq; RFI Hunt its bw; Morse Radio
+rx_frequency and cwmode, written before it starts) would stay there. So
+before the hand-off this app keeps a copy of that file in
+/SIGDET/PIVOT.INI (its first line the file's name, "-name" when the app
+had none yet), and puts it back when it starts again: Back from the app,
+or the next start after Home from it or a power cycle. The app then opens
+from its menu as the user last left it there; what was changed in it
+during the visit (also by hand) is not kept. Opened from its menu before
+this app starts again, it still shows the visit's settings. Capture is
+this app's own view: no file. Before build 26 the visit's settings stayed.
 Back from the other app returns to this app on the screen it left (here:
 the same entry's Detection view), with the list as it was (see KEEPING THE
 SESSION). Home from the other app goes home (the next start from the menu is
@@ -558,8 +602,9 @@ weather), WX_MARINE (AIS 162.025: ais), SONDES (RS41, DFM-17: sonde),
 METERS_900 and ISM_900 (the meter hop energy: ert), HAM_VHF_UHF (APRS
 144.390: aprs), INTERFERENCE (SCAN: rfihunt), SAT_IRIDIUM (every rule:
 capture). Left without: rules no app here decodes (FLEX, VDL2, Honda fobs,
-Meteor LRPT, SUN / SilverSpring meters, CW (no shipped rule is CW only:
-the Morse view's "Morse app" button opens Morse Radio from a Fox Hunt), the 400-406 MHz carrier, the paging
+Meteor LRPT, SUN / SilverSpring meters, CW (HAM_VHF_UHF's "Sat CW
+435-438" is 2.8 MHz wide: it cannot say where the beacon is; the Morse
+view's "Morse app" button opens Morse Radio from a Fox Hunt on it), the 400-406 MHz carrier, the paging
 band energy) and ACARS (its app takes no frequency: their listen=am opens the
 Audio app). GPS signals are under the noise floor, no energy rule sees
 them: GNSS_L1's rule lists strong energy there (a jammer), and opens the GPS
@@ -738,8 +783,10 @@ Decode (the button beside the line) opens the Morse view for the target:
            the envelope (tone-modulated CW), where a bare keyed carrier, what
            the CW test finds, has no tone; in AM/USB (a 300-1800 Hz filter,
            the tone tracker starting at 700 Hz) the carrier is a 700 Hz tone.
-           Morse Radio saves both again when it closes. Never its
-           transmitters (morseradiotx, morse_tx).
+           Morse Radio saves both again when it closes; since build 26 this
+           app puts the file back as it was before when it starts again
+           (see OPEN IN APP). Never its transmitters (morseradiotx,
+           morse_tx).
 The speed follows the sender (from the last 24 marks; a new speed takes a
 word or two, decoded unsure meanwhile). Receive only: nothing is sent.
 Characters: A-Z, 0-9 and the punctuation of the stock Morse table; prosigns
@@ -896,7 +943,9 @@ Events
            lost / log_err / bytes (this log; rows as in STOP, HB and HB2 included), srv_drop (survey rows over the
            rate limit), srv_ble / srv_nrg (survey table entries), usb_drop,
            lna, vga, amp, fsk_nochk (frames of FSK rules without a check),
-           fsk_rx (FSK frames the app got).
+           fsk_rx (FSK frames the app got), gain_drops (sweep dwells
+           dropped because LNA, VGA or AMP changed during them; see GAIN
+           CHANGES).
            rid_fwd counts every frame the BLE receiver queued as SOURCE_BLE:
            Remote ID, and also the Fox Hunt view's BLE target / rule frames
            (rid_ok counts Remote ID only). Counters run from the app start.

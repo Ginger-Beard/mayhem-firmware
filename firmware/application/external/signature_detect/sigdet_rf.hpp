@@ -278,6 +278,20 @@ class RfEngine {
         drop_tracks(band, 0);
         floor_ok_ &= static_cast<uint16_t>(~(1u << band));
     }
+    /* The gains the floors belong to (LNA, VGA and amp, packed by the
+     * caller). A change makes every band's floor unknown: each is learnt
+     * again from the band's next look, as at the start (its NB rules sit
+     * out that dwell, nb_begin). Without this a gain step up left every
+     * point over a floor that rises a quarter of the step a dwell
+     * (kFloorShift), and NB rules listed in bursts (2026-12-06 detection
+     * QA: 1-8 rules after each step up). True when the gains changed: a
+     * dwell in progress holds looks at both gains and must be dropped. */
+    bool set_gains(uint32_t key) {
+        if (key == gain_key_) return false;
+        gain_key_ = key;
+        floor_ok_ = 0;
+        return true;
+    }
     /* The sweep's tune slices for the dwell being begun (spec_an::Sweep::plan):
      * slice j covers [f0 + j x step, f0 + (j + 1) x step). step 0: unknown
      * (the replay tools), no slice check. */
@@ -347,6 +361,8 @@ class RfEngine {
     uint32_t lo_khz_{0};
     uint32_t q8_{0}; /* point spacing, kHz << 8 */
     uint16_t floor_ok_{0};
+    uint16_t floor_new_{0}; /* bit b: band b's floor was taken from one look this dwell (finish() moves it the whole way) */
+    uint32_t gain_key_{0xFFFFFFFFu};
     uint8_t nsegs_{0};
     uint8_t next_uid_{1};
     bool hop24_{true};

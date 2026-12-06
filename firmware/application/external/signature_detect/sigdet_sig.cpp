@@ -961,6 +961,35 @@ const char* SigParser::parse_line(const char* line, size_t len) {
         return nullptr;
     }
 
+    if (equals(tb, te, "GAIN")) {
+        /* GAIN,amp=0,lna=16,vga=20: all three, on the gain fields' steps */
+        if (c.gain.set) return "one GAIN a class";
+        SigGain g{1, 0, 0, 0};
+        uint8_t have = 0;
+        uint32_t v = 0;
+        while (f.next()) {
+            if (!f.has_eq) return "no '=' in a field";
+            if (f.key("amp")) {
+                if (!parse_uint(f.vb, f.ve, 1, v)) return "amp: 0 or 1";
+                g.amp = static_cast<uint8_t>(v);
+                have |= 1;
+            } else if (f.key("lna")) {
+                if (!parse_uint(f.vb, f.ve, 40, v) || v % 8) return "lna: 0..40 by 8";
+                g.lna = static_cast<uint8_t>(v);
+                have |= 2;
+            } else if (f.key("vga")) {
+                if (!parse_uint(f.vb, f.ve, 62, v) || v % 2) return "vga: 0..62 even";
+                g.vga = static_cast<uint8_t>(v);
+                have |= 4;
+            } else {
+                return "unknown key";
+            }
+        }
+        if (have != 7) return "GAIN: amp, lna, vga";
+        c.gain = g;
+        return nullptr;
+    }
+
     if (equals(tb, te, "RX")) {
         while (f.next()) {
             if (f.has_eq) return "RX: words only";
