@@ -1031,8 +1031,7 @@ void RfiHuntView::write_line(const char* line) {
     log_dirty_ = true;
 }
 
-void RfiHuntView::log_row(const char* event, const char* src, const char* id, const char* label, const char* kind, int32_t level_cdb, const char* unit, const char* detail,
-                          uint32_t freq_khz, uint32_t bw) {
+void RfiHuntView::log_row(const char* event, const char* src, const char* id, const char* label, const char* kind, int32_t level_cdb, const char* unit, const char* detail, uint32_t freq_khz, uint32_t bw) {
     if (!log_) return;
     const uint32_t now = now_ms();
     Fmt f{row_, sizeof(row_)};
