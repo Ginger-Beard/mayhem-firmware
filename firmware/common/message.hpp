@@ -2796,4 +2796,105 @@ struct WMBusPacketMessage : public Message {
     uint16_t length = 0;
     uint8_t data[500] = {0};
 };
+
+/* GPS receiver (the GPS app's baseband images on the SD card, HackRF Pro).
+ * M0 -> M4: start a snapshot capture and a search, start or stop tracking. */
+struct GpsRxConfigMessage : public Message {
+    constexpr GpsRxConfigMessage()
+        : Message{ID::GpsRxConfig} {}
+    enum Cmd : uint8_t { CMD_STOP = 0, /* stops a search and the tracking */
+                         CMD_SEARCH = 1,
+                         CMD_TRACK = 2, /* track the PRNs in prn_mask from the last search's results */
+                         CMD_ADD = 3,   /* while tracking: aided search for one newly risen satellite (add_*) */
+                         CMD_GAL = 4 }; /* while tracking: aided Galileo E1 search (add_*; codes in gal_codes of the status);
+                                         * add_prn 0: Galileo off (search stopped, Galileo channels released) */
+    uint8_t cmd{CMD_STOP};
+    uint8_t k_ms{20};      /* snapshot length, 1..20 ms */
+    uint8_t half_bins{12}; /* Doppler bins of 500 Hz either side of each centre */
+    uint8_t refine{1};     /* refine detected PRNs: 1 Doppler + code (snapshot fix), 2 Doppler only (fast, tracking hand-over) */
+    uint32_t prn_mask{0};  /* bit p-1: search PRN p */
+    int16_t center[32]{};  /* Doppler window centre per PRN, Hz */
+    uint8_t confirm{1};    /* report a PRN only if a second snapshot confirms it */
+    uint8_t track{0};      /* CMD_SEARCH: hand the confirmed PRNs to the tracking loops when done ("Autonomous") */
+    uint8_t max_ch{8};     /* tracking channels at most (M4 time) */
+    /* CMD_TRACK (tracking image): age of the search results, ms on the app's
+     * clock (the acquisition image took the result snapshot before the image
+     * switch; the code phases are propagated over this time) */
+    uint32_t age_ms{0};
+    /* CMD_ADD: PRN, predicted code phase (chips) of the signal arriving at
+     * sample add_at (the image's sample count, as in the measurement sets),
+     * predicted Doppler incl. the receiver clock (Hz), windows of 15 half chips
+     * either side to search */
+    uint8_t add_prn{0};
+    uint8_t add_windows{0};
+    float add_code{0};
+    float add_doppler{0};
+    uint64_t add_at{0};
+    /* CMD_GAL: Galileo channels the detection may go to (gal_acq::kMaxTrk at
+     * most; the M4 time decides too: GPS first); 0 = search only (Heard) */
+    uint8_t gal_max{0};
+    /* CMD_SEARCH / CMD_TRACK: negate Q of every sample (the search saw the
+     * spectrum mirrored: Doppler and code drift of opposite sign) */
+    uint8_t conj{0};
+    /* CMD_TRACK: the kept results' Dopplers negated first (conj changed after the
+     * search that measured them). Cumulative on purpose: the kept results in
+     * gps_keep are negated in place, so each CMD_TRACK with neg_dop flips them
+     * again; the app sets it only when conj changed since the search (or the
+     * last flip) */
+    uint8_t neg_dop{0};
+};
+
+/* M4 -> M0: progress, noise statistics, and where the results and the lent
+ * RAM are (in the M4 RAM block kept across the GPS images, gps_keep.hpp). */
+struct GpsRxStatusMessage : public Message {
+    constexpr GpsRxStatusMessage()
+        : Message{ID::GpsRxStatus} {}
+    enum State : uint8_t { IDLE = 0,
+                           CAPTURING,
+                           SEARCHING,
+                           REFINING,
+                           DONE,
+                           TRACKING }; /* tracking loops running (results of the search that started them stay valid) */
+    enum Level : uint8_t { LEVEL_OK = 0,
+                           LEVEL_LOW, /* snapshot AC rms below the floor: no search done */
+                           LEVEL_HIGH /* clipping: results still reported */ };
+    /* The M4 RAM the GPS images lend the app: orbit tables and solver work
+     * space (never touched by the M4). */
+    static constexpr uint16_t kScratchSize = 25344; /* orbit tables, Autonomous (AutoState, PVT work), the log ring, the other systems' sky */
+    uint8_t state{IDLE};
+    uint8_t level{LEVEL_OK};
+    uint8_t confirming{0}; /* second (confirmation) snapshot under way */
+    uint8_t done_prn{0};   /* PRNs searched */
+    uint8_t total_prn{0};  /* PRNs requested */
+    uint8_t k_ms{0};
+    uint16_t rms_x10{0};          /* noise rms of the snapshot, LSB x 10 */
+    uint16_t clip_permille{0};    /* samples at full scale, per mille */
+    uint32_t seq{0};              /* search number (results belong to it) */
+    uint32_t unit_cycles{0};      /* average M4 cycles of one work unit (one 1 ms block of one Doppler bin) */
+    uint32_t units{0};            /* work units done in this search */
+    const void* results{nullptr}; /* gps_rx::Result[32], by PRN - 1 */
+    uint8_t* scratch{nullptr};
+    uint16_t scratch_size{0};
+    const void* track{nullptr}; /* gps_trk::Shared (channels, subframes, measurements), written by the tracking image */
+    int32_t dt_ms{0};           /* the confirmation interval: snapshot B - snapshot A, ms (diagnostics) */
+    /* the image's sample clock (2.048 Msps, restarts with each image): the next sample
+     * when this status was sent, and the first sample of the snapshot the
+     * results refer to (their age; the app maps samples to its own clock) */
+    uint64_t sample_now{0};
+    uint64_t results_sample{0};
+    uint8_t image{0}; /* the GPS image sending this (gps_image::Id: 1 L1 acquisition, 2 L1 tracking) */
+    /* tracking image: the aided Galileo E1 search (gal_acq.hpp). The app puts a
+     * satellite's codes in gal_codes (gal_acq::Codes, 1 KB) before CMD_GAL;
+     * gal_result (gal_acq::Result) belongs to search number gal_seq. Both live in
+     * the tracking image's RAM: valid while it runs. */
+    void* gal_codes{nullptr};
+    const void* gal_result{nullptr};
+    uint16_t gal_seq{0};
+    uint8_t gal_busy{0};
+    /* tracking image: the Galileo E1 channels (gal_acq::TrkShared, its RAM) and
+     * RAM it lends the app for Galileo (gal_acq::kNavWorkBytes: I/NAV, ephemerides, solutions) */
+    const void* gal_track{nullptr};
+    void* gal_nav{nullptr};
+};
+
 #endif /*__MESSAGE_H__*/
