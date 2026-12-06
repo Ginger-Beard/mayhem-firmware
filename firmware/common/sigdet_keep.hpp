@@ -56,7 +56,7 @@
 namespace sigdet_keep {
 
 constexpr uint32_t kSize = SignatureDetectStatsMessage::kScratchSize; /* also SIGDET_KEEP_SIZE in baseband/CMakeLists.txt */
-constexpr uint32_t kM4RamSize = 128 * 1024;                          /* the M4's RAM on the LPC4330 (local SRAM bank 1) */
+constexpr uint32_t kM4RamSize = 128 * 1024;                           /* the M4's RAM on the LPC4330 (local SRAM bank 1) */
 constexpr uintptr_t kBase = 0x10000000u + kM4RamSize - kSize;
 static_assert((kBase & 7u) == 0, "the lent RAM must stay 8-byte aligned");
 #if defined(PORTAPACK_M4_RAM_SIZE)

@@ -145,9 +145,9 @@ constexpr size_t kSigLabelLen = 20;
 constexpr size_t kSigPatBytes = 8;
 constexpr size_t kSigLineMax = 200;
 constexpr size_t kSigMaxLines = 300;
-constexpr size_t kSigNameLen = 16; /* class name (file stem) incl. the terminator */
-constexpr size_t kSigMaxFsk = 4;   /* FSK + ZW rules, and so dwells, a class */
-constexpr size_t kSigMaxScan = 2;  /* SCAN ranges (interference scan) */
+constexpr size_t kSigNameLen = 16;              /* class name (file stem) incl. the terminator */
+constexpr size_t kSigMaxFsk = 4;                /* FSK + ZW rules, and so dwells, a class */
+constexpr size_t kSigMaxScan = 2;               /* SCAN ranges (interference scan) */
 constexpr uint32_t kSigFullRateSpanKhz = 14000; /* a custom band this wide sweeps at 20 Msps (spec_an::Sweep) */
 /* Class files listed on the wheel after the built-in Drones entry. Each one is
  * an OptionsField entry on the M0 heap (std::pair<std::string, int32_t>: 28
@@ -241,7 +241,7 @@ struct BleRule {
     uint8_t valid;
     uint8_t nnot : 2; /* not= patterns, 0..2 */
     uint8_t open : 6; /* open=: the app the detection opens in (sigdet::OpenApp), 0 = not set */
-    SigBytes data; /* mfr data after the company ID, service data after the UUID, or the name prefix */
+    SigBytes data;    /* mfr data after the company ID, service data after the UUID, or the name prefix */
     SigBytes nots[2];
     char label[kSigLabelLen];
 };
@@ -260,7 +260,7 @@ struct NbRule {
     uint16_t listen : 4;           /* listen=: the Audio app mode for Listen (sigdet::Listen), 0 = not set */
     uint8_t kind;
     uint8_t valid;
-    uint8_t dwells; /* dwells with a hit (within kNbPairSeconds) before it is listed, default kNbDwellsDefault */
+    uint8_t dwells;    /* dwells with a hit (within kNbPairSeconds) before it is listed, default kNbDwellsDefault */
     uint8_t min_ms;    /* shortest run of looks with energy, ms (min=), 0 = off */
     uint8_t peak_db;   /* peak=: dB over the points at f +- bw in each look, 0 = off */
     uint8_t open;      /* open=: the app the detection opens in (sigdet::OpenApp), 0 = not set (was the padding byte) */
@@ -273,9 +273,9 @@ struct NbRule {
  * holds the total). */
 static_assert(sizeof(NbRule) == 32 + kSigLabelLen, "NbRule: 32 bytes and the label");
 constexpr uint8_t kNbPeakMax = 40;
-constexpr uint16_t kNbStepMax = 10000;  /* kHz */
-constexpr uint16_t kNbMaxChan = 256;    /* raster channels a rule and a class (NbChan table; a channel index fits a byte) */
-constexpr size_t kNbChanListMax = 10;   /* a raster channel not yet listed joins only while fewer live entries are listed */
+constexpr uint16_t kNbStepMax = 10000; /* kHz */
+constexpr uint16_t kNbMaxChan = 256;   /* raster channels a rule and a class (NbChan table; a channel index fits a byte) */
+constexpr size_t kNbChanListMax = 10;  /* a raster channel not yet listed joins only while fewer live entries are listed */
 inline uint32_t nb_chan_khz(const NbRule& r, uint16_t ch) {
     return r.f_khz + static_cast<uint32_t>(ch) * r.step_khz;
 }
@@ -394,7 +394,7 @@ struct SigClass {
     FskRuleDef fsk[kSigMaxFsk];
     FskGroup fskg[kSigMaxFsk];
     uint8_t nscan;
-    uint8_t scan_open; /* open= of the SCAN lines (the last one given): where an interference finding opens (sigdet::OpenApp), 0 = not set; in the padding */
+    uint8_t scan_open;           /* open= of the SCAN lines (the last one given): where an interference finding opens (sigdet::OpenApp), 0 = not set; in the padding */
     ScanRange scan[kSigMaxScan]; /* a class with SCAN lines sweeps these ranges, not its bands */
     SigReport report;
 };

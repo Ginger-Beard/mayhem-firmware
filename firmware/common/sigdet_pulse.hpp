@@ -84,7 +84,7 @@ class PulseGate {
         VALID,     /* a trustworthy period */
     };
     static constexpr uint8_t kAgree = 4;
-    static constexpr uint8_t kAgreeIrr = 9;         /* within kIrrMemoryMs of a disagreeing sample */
+    static constexpr uint8_t kAgreeIrr = 9; /* within kIrrMemoryMs of a disagreeing sample */
     static constexpr uint32_t kIrrMemoryMs = 2000;
     static constexpr uint32_t kTolDiv = 5; /* 20 % */
     static constexpr uint32_t kTolMinUs = 256;
@@ -169,8 +169,8 @@ class PulseGate {
     uint32_t ref_us_{0};    /* the median of the run (expiry) */
     uint32_t period_us_{0}; /* the reading */
     uint32_t width_us_{0};
-    uint32_t irr_ms_{0};    /* the latest disagreeing sample (irr_seen_) */
-    uint8_t streak_{0};     /* agreeing samples in a row */
+    uint32_t irr_ms_{0}; /* the latest disagreeing sample (irr_seen_) */
+    uint8_t streak_{0};  /* agreeing samples in a row */
     uint8_t miss_{0};
     uint8_t log2d_{0};
     State state_{NONE};

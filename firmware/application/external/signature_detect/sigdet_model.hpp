@@ -118,7 +118,7 @@ struct Entity {
     bool stale{false};
     bool confirmed{false};
     bool requeued{false}; /* evicted (its DROP logged) and back within kExpireSeconds: listed again without a NEW, first_s kept; its final DROP says requeued=1 */
-    uint8_t rf_cls{0};  // Kind::Rf: RfClass, RfConf, duty %, flatness 0.1 dB
+    uint8_t rf_cls{0};    // Kind::Rf: RfClass, RfConf, duty %, flatness 0.1 dB
     uint8_t rf_conf{0};
     uint8_t rf_duty{0};
     uint8_t rf_flat{0};

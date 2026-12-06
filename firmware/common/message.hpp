@@ -2429,19 +2429,19 @@ struct SignatureDetectMorseMessage : public Message {
         : Message{ID::SignatureDetectMorse} {}
 
     uint32_t t_ms{0};
-    uint8_t verdict{0};         // sigdet::cw::Verdict
-    uint8_t why{0};             // sigdet::cw::Why: the first Morse criterion that failed
-    uint8_t flags{0};           // sigdet::cw::FLAG_KEY, FLAG_LOCKED
-    uint8_t nchars{0};          // characters decoded since the last message
-    uint16_t wpm10{0};          // speed, 0.1 wpm (0: not known)
-    uint16_t marks{0};          // marks in the last 20 s
-    int16_t snr_cdb{0};         // mark level over the noise in the tracked 122 Hz bin, centi-dB
-    int16_t nf_cdb{-12000};     // noise per bin, centi-dB re full scale
-    int16_t off_hz{0};          // tracked bin - target, Hz (122 Hz steps)
-    uint16_t key_bits{0};       // key down per 16.4 ms over the message's 262 ms, the newest in bit 0
-    int8_t spec[kSpec]{};       // peak held level of the bins -10..+10 (122 Hz each) over the noise, dB 0..60
-    char chars[kChars]{};       // decoded characters ('*': not in the table; ' ': word space)
-    uint8_t cflags[kChars]{};   // sigdet::cw::CharFlag per character
+    uint8_t verdict{0};        // sigdet::cw::Verdict
+    uint8_t why{0};            // sigdet::cw::Why: the first Morse criterion that failed
+    uint8_t flags{0};          // sigdet::cw::FLAG_KEY, FLAG_LOCKED
+    uint8_t nchars{0};         // characters decoded since the last message
+    uint16_t wpm10{0};         // speed, 0.1 wpm (0: not known)
+    uint16_t marks{0};         // marks in the last 20 s
+    int16_t snr_cdb{0};        // mark level over the noise in the tracked 122 Hz bin, centi-dB
+    int16_t nf_cdb{-12000};    // noise per bin, centi-dB re full scale
+    int16_t off_hz{0};         // tracked bin - target, Hz (122 Hz steps)
+    uint16_t key_bits{0};      // key down per 16.4 ms over the message's 262 ms, the newest in bit 0
+    int8_t spec[kSpec]{};      // peak held level of the bins -10..+10 (122 Hz each) over the noise, dB 0..60
+    char chars[kChars]{};      // decoded characters ('*': not in the table; ' ': word space)
+    uint8_t cflags[kChars]{};  // sigdet::cw::CharFlag per character
 };
 
 // Mains hum check (MODE_METER with FLAG_HUM): one ~1 s ladder window, every ~1 s. M4 -> M0.

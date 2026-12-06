@@ -201,9 +201,9 @@ struct FskSeen {
 struct SigMemory {
     SigClass cls{}; /* (its SigParser lives in the map's part while a class loads: load_class) */
     NbState nb[kSigMaxNb]{};
-    NbResult nb_last[kSigMaxNb]{}; /* each NB rule's last hit */
-    uint8_t nb_hits[kSigMaxNb]{};  /* dwells with a hit, the last within kNbPairSeconds (NbRule::dwells) */
-    uint16_t nb_chans_on[kSigMaxNb]{}; /* raster rules: channels with a hit in the rule's last dwell */
+    NbResult nb_last[kSigMaxNb]{};        /* each NB rule's last hit */
+    uint8_t nb_hits[kSigMaxNb]{};         /* dwells with a hit, the last within kNbPairSeconds (NbRule::dwells) */
+    uint16_t nb_chans_on[kSigMaxNb]{};    /* raster rules: channels with a hit in the rule's last dwell */
     uint16_t nb_chans_row_s[kSigMaxNb]{}; /* ... and the now_s() of its last NB_CHANS survey row (low 16 bits) */
     uint32_t nb_hit_s[kSigMaxNb]{};
     BleSurvey ble{};
@@ -342,10 +342,10 @@ class SignatureDetectView : public View {
     /* The wheel's pick: applied once it has rested kClassSettleMs (each
      * change drops every entry and writes a CLASS row). */
     static constexpr systime_t kClassSettleMs = 1000;
-    uint8_t sig_index_{0};          /* the class in force (field_sig_ index) */
-    uint8_t sig_pick_{0};           /* the wheel's latest pick */
-    bool sig_pick_pending_{false};  /* ... not applied yet */
-    systime_t sig_pick_ms_{0};      /* ... when it was made */
+    uint8_t sig_index_{0};         /* the class in force (field_sig_ index) */
+    uint8_t sig_pick_{0};          /* the wheel's latest pick */
+    bool sig_pick_pending_{false}; /* ... not applied yet */
+    systime_t sig_pick_ms_{0};     /* ... when it was made */
     const char* sd_root() const;
     void update_columns();
     bool nb_dwell_{false};     /* NB rules measure this sweep dwell */
@@ -504,7 +504,7 @@ class SignatureDetectView : public View {
      * frequency is open, PSDT (detection) otherwise. Switched from UI event
      * context only (switch_image). */
     bool fox_image_{false};
-    bool fox_back_{false};       /* the view closed: PSDT again on the next frame, then the cycle resumes */
+    bool fox_back_{false};        /* the view closed: PSDT again on the next frame, then the cycle resumes */
     bool scratch_cleared_{false}; /* the lent RAM zeroed once, when it was first reported */
     DebugView* debug_{nullptr};
     GeoMapView* map_{nullptr}; /* a SigdetMapView: in PSDT's lent RAM (ui_signature_detect.cpp) */
@@ -716,14 +716,14 @@ class SignatureDetectView : public View {
     TrackTarget resume_target_{};
     /* Keeping the session across a pivot (sigdet_resume.hpp, /SIGDET/RESUME.BIN). */
     enum : uint8_t {
-        RESUME_NONE,    /* a fresh start, or done */
-        RESUME_WAIT,    /* the file passed its checks: the list is put back once the class is loaded */
+        RESUME_NONE, /* a fresh start, or done */
+        RESUME_WAIT, /* the file passed its checks: the list is put back once the class is loaded */
     };
     uint8_t resume_state_{RESUME_NONE};
-    bool resume_asked_{false};   /* resume_session() ran: not a fresh start */
-    bool fresh_checked_{false};  /* the first frame has looked */
-    bool pivot_saved_{false};    /* leaving with a state file: the log goes on in the next instance (no STOP row) */
-    bool resume_log_{false};     /* the log file of the session goes on: its first row is RESUME */
+    bool resume_asked_{false};  /* resume_session() ran: not a fresh start */
+    bool fresh_checked_{false}; /* the first frame has looked */
+    bool pivot_saved_{false};   /* leaving with a state file: the log goes on in the next instance (no STOP row) */
+    bool resume_log_{false};    /* the log file of the session goes on: its first row is RESUME */
     uint8_t resume_screen_{RS_LIST};
     uint8_t resume_app_{0};
     uint8_t resume_fail_{RES_OK}; /* the file was not used: why (the RESTORE row) */
@@ -1060,9 +1060,9 @@ class CwText : public Widget {
    private:
     char ch_[kLines][kCols]{};
     uint8_t fl_[kLines][kCols]{};
-    uint8_t top_{0};    /* ring index of the oldest line */
-    uint8_t n_{1};      /* lines in use */
-    uint8_t col_{0};    /* in the newest line */
+    uint8_t top_{0}; /* ring index of the oldest line */
+    uint8_t n_{1};   /* lines in use */
+    uint8_t col_{0}; /* in the newest line */
     uint16_t sure_{0}, unsure_{0}, unknown_{0};
     uint8_t row(size_t i) const { return static_cast<uint8_t>((top_ + i) % kLines); }
 };
@@ -1408,7 +1408,9 @@ class DronesSetupView : public View {
         {{UI_POS_X(0), UI_POS_Y(12)}, "Class files choose their own.", Theme::getInstance()->fg_light->foreground},
         {{UI_POS_X(0), UI_POS_Y(13)}, "Also used there: ESP32 feed", Theme::getInstance()->fg_light->foreground},
 #if SIGDET_FULL
-        {{UI_POS_X(0), UI_POS_Y(14)}, "(RX,rid), 2.4G hop (RX,rfcls)", Theme::getInstance()->fg_light->foreground}};
+        { {UI_POS_X(0), UI_POS_Y(14)},
+          "(RX,rid), 2.4G hop (RX,rfcls)",
+          Theme::getInstance()->fg_light->foreground }};
 #else
         {{UI_POS_X(0), UI_POS_Y(14)}, "(with RX,rid)", Theme::getInstance()->fg_light->foreground}};
 #endif
@@ -1521,7 +1523,10 @@ class DebugView : public View {
         {{UI_POS_X(0), UI_POS_Y(4)}, "Dump", Theme::getInstance()->fg_light->foreground}};
 #if SIGDET_FULL
     Console console_{
-        {UI_POS_X(0), UI_POS_Y(18), UI_POS_MAXWIDTH, UI_POS_HEIGHT_REMAINING(19)}};
+        { UI_POS_X(0),
+          UI_POS_Y(18),
+          UI_POS_MAXWIDTH,
+          UI_POS_HEIGHT_REMAINING(19) }};
 #endif
 };
 

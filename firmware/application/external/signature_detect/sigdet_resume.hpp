@@ -93,26 +93,26 @@ struct ResumeHeader {
     uint32_t saved_s{};   /* s since boot (the Tracker's time base) */
     uint32_t class_crc{}; /* CRC-32 of the class file as loaded, 0: the built-in Drones class */
     uint32_t survey_bytes{};
-    uint32_t next_key{};  /* the Tracker's next key: new entries never take a restored one's */
-    uint32_t list_key{};  /* the list's cursor */
-    uint32_t view_key{};  /* the Detection view's entry (RS_DETAIL) */
+    uint32_t next_key{}; /* the Tracker's next key: new entries never take a restored one's */
+    uint32_t list_key{}; /* the list's cursor */
+    uint32_t view_key{}; /* the Detection view's entry (RS_DETAIL) */
     uint32_t evictions{}, requeues{};
     uint32_t log_rows{}, log_lost{}, log_errs{};
-    uint16_t rec{};       /* bit i: entity i is followed by its RidRecord */
+    uint16_t rec{}; /* bit i: entity i is followed by its RidRecord */
     uint8_t n_live{}, n_ghost{};
-    uint8_t screen{};     /* ResumeScreen */
-    uint8_t app{};        /* sigdet::OpenApp it went to (the RESUME row) */
+    uint8_t screen{}; /* ResumeScreen */
+    uint8_t app{};    /* sigdet::OpenApp it went to (the RESUME row) */
     uint8_t flags{};
     uint8_t log_part{};
-    char cls[16]{};       /* the class name (kSigNameLen) */
-    char log_name[36]{};  /* LOGS/SIGDET_....CSV */
-    TrackTarget fox{};    /* the Fox Hunt target (RS_FOX) */
+    char cls[16]{};      /* the class name (kSigNameLen) */
+    char log_name[36]{}; /* LOGS/SIGDET_....CSV */
+    TrackTarget fox{};   /* the Fox Hunt target (RS_FOX) */
 };
 
 enum ResumeStatus : uint8_t {
     RES_OK,
     RES_NO_FILE,
-    RES_SIZE,     /* too small, too large, or not the size the header gives */
+    RES_SIZE, /* too small, too large, or not the size the header gives */
     RES_MAGIC,
     RES_VERSION,
     RES_LAYOUT,   /* struct sizes of another build */
@@ -122,8 +122,8 @@ enum ResumeStatus : uint8_t {
     RES_CLASS,    /* another class, or the class file changed */
     RES_COUNTS,
     RES_CRC,
-    RES_ENTRY,    /* an entity or record that does not hold together */
-    RES_IO,       /* a read failed */
+    RES_ENTRY, /* an entity or record that does not hold together */
+    RES_IO,    /* a read failed */
 };
 
 inline const char* resume_status_name(uint8_t s) {
@@ -305,8 +305,7 @@ struct ResumeScratch {
  * is cleared (the caller resets the tables when out.survey is set) and the
  * failure returned. gap_s: seconds the app was away. */
 template <class Source>
-ResumeStatus resume_apply(Source& src, const ResumeHeader& h, Tracker& t, uint32_t now, uint32_t gap_s, void* survey, uint32_t survey_cap,
-                          ResumeScratch& w, ResumeApplied& out) {
+ResumeStatus resume_apply(Source& src, const ResumeHeader& h, Tracker& t, uint32_t now, uint32_t gap_s, void* survey, uint32_t survey_cap, ResumeScratch& w, ResumeApplied& out) {
     out = ResumeApplied{};
     ResumeHeader skip;
     if (!src.read(&skip, sizeof(skip))) return RES_IO;

@@ -71,7 +71,7 @@ enum CharFlag : uint8_t {
 constexpr uint8_t FLAG_KEY = 0x01;    /* key down at the report */
 constexpr uint8_t FLAG_LOCKED = 0x02; /* the speed is known (two mark lengths seen) */
 
-constexpr uint32_t kMaxKhz = 30000;  /* the app asks for the test below 30 MHz only */
+constexpr uint32_t kMaxKhz = 30000; /* the app asks for the test below 30 MHz only */
 constexpr char kUnknownChar = '*';
 
 /* For the log (no spaces, no commas). */

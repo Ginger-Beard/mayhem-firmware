@@ -74,30 +74,30 @@ constexpr uint8_t kFloorCapCdb = 8; /* an eighth's floor at most 4 dB over the s
 constexpr uint8_t kLineProm = 12;   /* line: 6 dB over the lower of its two flanks (+-1..2 points) */
 constexpr uint8_t kLineMaxW = 3;    /* a line: at most 3 points within 6 dB of its peak (a CW is 2-3 in the wide scan: BH lobe, bins ~ points) */
 constexpr uint8_t kCombMinTeeth = 6;
-constexpr int32_t kCombTol = 6;             /* a tooth within 6/16 point of the fitted grid */
-constexpr uint8_t kCombAlwaysPct = 75;      /* teeth on in >= 75 % of looks: continuous, else pulsed */
-constexpr uint8_t kCombFillPct = 70;        /* matched teeth / grid places between first and last */
-constexpr uint8_t kCombStepDb = 12;         /* median level step between neighbour teeth <= 6 dB */
-constexpr uint16_t kCombMinSp16 = 48;       /* spacing >= 3 points (1/16 point units) */
-constexpr uint8_t kCombSpanDiv = 5;         /* spacing <= window / 5 */
-constexpr uint16_t kCombSameTol = 150;      /* the same comb: spacing within 1.5 % (1/10000) */
-constexpr uint32_t kRoundGridHz = 100000;   /* round spacing (own clock or a channel raster): a multiple of 100 kHz ... */
-constexpr uint16_t kRoundTolPpm = 6000;     /* ... within 0.6 % */
-constexpr uint32_t kBlockMinHz = 1000000;   /* block / wide: runs of 1 MHz or more */
-constexpr uint8_t kBlockRipple = 8;         /* block: plateau p10..p90 within 4 dB */
-constexpr uint8_t kBlockFillPct = 80;       /* block: >= 80 % of the run within 3 dB of the plateau */
-constexpr uint32_t kEmitMaxHz = 1000000;    /* emitters: runs up to 1 MHz */
-constexpr uint8_t kSteadyPct = 75;          /* steady: seen in >= 75 % of the passes since first seen */
-constexpr uint8_t kSteadyMin = 3;           /* ... and in 3 passes at least */
-constexpr uint8_t kBurstPct = 50;           /* intermittent: < 50 % ... */
-constexpr uint8_t kBurstMinPasses = 6;      /* ... over 6 passes at least */
-constexpr uint8_t kDriftMin = 6;            /* drift: seen in 6 passes at least, */
-constexpr uint8_t kDriftPts = 2;            /* centre range >= 2 points and >= the emission's width, */
-constexpr uint8_t kDriftNetPts16 = 24;      /* first to last >= 1.5 points and >= 3/4 of the range, */
-constexpr uint8_t kDriftStepPts16 = 24;     /* no step between sightings over 1.5 points */
-constexpr uint8_t kEmitDropMiss = 6;        /* an emitter goes after 6 passes unseen (~75 s at the measured 12.5 s a pass) */
-constexpr int16_t kHumMinCdb = 10 * 100;    /* hum check candidates: steady, >= 10 dB over the floor */
-constexpr uint16_t kHumRecheckPasses = 48;  /* a checked emitter again after 48 passes (~10 min at 12.5 s a pass; was 100 for ~6 s) */
+constexpr int32_t kCombTol = 6;            /* a tooth within 6/16 point of the fitted grid */
+constexpr uint8_t kCombAlwaysPct = 75;     /* teeth on in >= 75 % of looks: continuous, else pulsed */
+constexpr uint8_t kCombFillPct = 70;       /* matched teeth / grid places between first and last */
+constexpr uint8_t kCombStepDb = 12;        /* median level step between neighbour teeth <= 6 dB */
+constexpr uint16_t kCombMinSp16 = 48;      /* spacing >= 3 points (1/16 point units) */
+constexpr uint8_t kCombSpanDiv = 5;        /* spacing <= window / 5 */
+constexpr uint16_t kCombSameTol = 150;     /* the same comb: spacing within 1.5 % (1/10000) */
+constexpr uint32_t kRoundGridHz = 100000;  /* round spacing (own clock or a channel raster): a multiple of 100 kHz ... */
+constexpr uint16_t kRoundTolPpm = 6000;    /* ... within 0.6 % */
+constexpr uint32_t kBlockMinHz = 1000000;  /* block / wide: runs of 1 MHz or more */
+constexpr uint8_t kBlockRipple = 8;        /* block: plateau p10..p90 within 4 dB */
+constexpr uint8_t kBlockFillPct = 80;      /* block: >= 80 % of the run within 3 dB of the plateau */
+constexpr uint32_t kEmitMaxHz = 1000000;   /* emitters: runs up to 1 MHz */
+constexpr uint8_t kSteadyPct = 75;         /* steady: seen in >= 75 % of the passes since first seen */
+constexpr uint8_t kSteadyMin = 3;          /* ... and in 3 passes at least */
+constexpr uint8_t kBurstPct = 50;          /* intermittent: < 50 % ... */
+constexpr uint8_t kBurstMinPasses = 6;     /* ... over 6 passes at least */
+constexpr uint8_t kDriftMin = 6;           /* drift: seen in 6 passes at least, */
+constexpr uint8_t kDriftPts = 2;           /* centre range >= 2 points and >= the emission's width, */
+constexpr uint8_t kDriftNetPts16 = 24;     /* first to last >= 1.5 points and >= 3/4 of the range, */
+constexpr uint8_t kDriftStepPts16 = 24;    /* no step between sightings over 1.5 points */
+constexpr uint8_t kEmitDropMiss = 6;       /* an emitter goes after 6 passes unseen (~75 s at the measured 12.5 s a pass) */
+constexpr int16_t kHumMinCdb = 10 * 100;   /* hum check candidates: steady, >= 10 dB over the floor */
+constexpr uint16_t kHumRecheckPasses = 48; /* a checked emitter again after 48 passes (~10 min at 12.5 s a pass; was 100 for ~6 s) */
 /* Emitter table: per frequency group (HF, 30-300 MHz, 300-1000 MHz, above
  * 1 GHz; only the groups the ranges reach count) a reserve of
  * kMaxEmitters / (2 x groups) slots that the other groups cannot take; the
@@ -107,12 +107,12 @@ constexpr uint16_t kHumRecheckPasses = 48;  /* a checked emitter again after 48 
  * in this pass could not be evicted, so nothing above ~185 MHz or in HF got
  * a slot in a busy place.) */
 constexpr int16_t kEmitReplaceCdb = 300;
-constexpr uint32_t kFmLoKhz = 87500;       /* FM broadcast: never an emitter (licensed carriers on a 100 / 200 kHz raster; */
-constexpr uint32_t kFmHiKhz = 108000;      /* they starved the table and every hum check) */
-constexpr uint32_t kOwnClockHz = 10000000; /* the receiver's own clock lines: lines on multiples of 10 MHz (30 / 40 / 80 / 120 MHz seen) */
-constexpr uint8_t kOwnClockMaxW = 5;       /* ... a line: a run at most 5 points wide (a strong CW's skirt), centre within one point of the multiple */
-constexpr uint8_t kCombContPct = 50;       /* a comb is continuous (Comb) only when seen in >= 50 % of its passes when listed */
-constexpr uint16_t kRasterTolMinHz = 1000; /* teeth on a 100 kHz grid: within max(0.3 point, 1 kHz), at most 25 kHz, */
+constexpr uint32_t kFmLoKhz = 87500;        /* FM broadcast: never an emitter (licensed carriers on a 100 / 200 kHz raster; */
+constexpr uint32_t kFmHiKhz = 108000;       /* they starved the table and every hum check) */
+constexpr uint32_t kOwnClockHz = 10000000;  /* the receiver's own clock lines: lines on multiples of 10 MHz (30 / 40 / 80 / 120 MHz seen) */
+constexpr uint8_t kOwnClockMaxW = 5;        /* ... a line: a run at most 5 points wide (a strong CW's skirt), centre within one point of the multiple */
+constexpr uint8_t kCombContPct = 50;        /* a comb is continuous (Comb) only when seen in >= 50 % of its passes when listed */
+constexpr uint16_t kRasterTolMinHz = 1000;  /* teeth on a 100 kHz grid: within max(0.3 point, 1 kHz), at most 25 kHz, */
 constexpr uint16_t kRasterTolMaxHz = 25000; /* 5 of 6 of them (and 5 at least) */
 constexpr uint8_t kRiseCdbX2 = 8;           /* floor rise: >= 4 dB (0.5 dB units) ... */
 constexpr uint8_t kRisePasses = 2;          /* ... in 2 passes running (adjacent windows) */
@@ -182,12 +182,12 @@ struct ScanEvent {
     uint8_t range;  /* ScanRange index */
     uint32_t f_khz; /* centre */
     uint32_t lo_khz, hi_khz;
-    uint32_t param;    /* comb: spacing Hz; floor: rise cdB; drift: centre range Hz; hum: family Hz */
-    int32_t rate;      /* drift: Hz per minute (first to last), 0 otherwise */
-    uint16_t count;    /* comb: teeth; floor: windows; hum: harmonics over the bar; drift/steady/burst: passes seen */
-    uint16_t passes;   /* passes since first seen */
-    int16_t level_cdb; /* over the floor (comb: mean tooth; floor: rise) */
-    uint8_t duty;      /* emitters: % of looks in the last window; combs: % of passes seen since first seen (presence) */
+    uint32_t param;      /* comb: spacing Hz; floor: rise cdB; drift: centre range Hz; hum: family Hz */
+    int32_t rate;        /* drift: Hz per minute (first to last), 0 otherwise */
+    uint16_t count;      /* comb: teeth; floor: windows; hum: harmonics over the bar; drift/steady/burst: passes seen */
+    uint16_t passes;     /* passes since first seen */
+    int16_t level_cdb;   /* over the floor (comb: mean tooth; floor: rise) */
+    uint8_t duty;        /* emitters: % of looks in the last window; combs: % of passes seen since first seen (presence) */
     uint8_t width_pts;   /* emitters: widest run, points */
     uint32_t res_hz;     /* the range's point spacing */
     uint32_t anchor_khz; /* comb: a tooth (lo..hi is the extent; Track tunes to the tooth nearest the centre) */
@@ -322,9 +322,9 @@ class ScanEngine {
         uint8_t level;
         uint8_t uid; /* 0 = free */
         uint8_t range;
-        uint8_t places;  /* grid places of the widest one-window fit (spacing precision) */
+        uint8_t places; /* grid places of the widest one-window fit (spacing precision) */
         bool pulsed, reported, clock, upd;
-        bool grid100;    /* a window's teeth sat on a 100 kHz grid (a raster's channels, or round clock lines) */
+        bool grid100; /* a window's teeth sat on a 100 kHz grid (a raster's channels, or round clock lines) */
     };
     struct Floor {
         uint16_t w_lo, w_hi;

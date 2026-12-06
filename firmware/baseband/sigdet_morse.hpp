@@ -103,19 +103,19 @@
 namespace sigdet {
 namespace cw {
 
-constexpr uint32_t kCicR = 32;      /* CIC decimation of the 1 Msps 4-sums */
-constexpr uint32_t kRate = 31250;   /* complex samples a second after it */
-constexpr size_t kN = 256;          /* FFT length: 8.192 ms, bins 122.07 Hz */
-constexpr size_t kHop = 128;        /* frame step: 4.096 ms */
-constexpr float kFrameMs = 4.096f;  /* ms per frame */
+constexpr uint32_t kCicR = 32;     /* CIC decimation of the 1 Msps 4-sums */
+constexpr uint32_t kRate = 31250;  /* complex samples a second after it */
+constexpr size_t kN = 256;         /* FFT length: 8.192 ms, bins 122.07 Hz */
+constexpr size_t kHop = 128;       /* frame step: 4.096 ms */
+constexpr float kFrameMs = 4.096f; /* ms per frame */
 constexpr float kBinHz = 122.0703125f;
-constexpr int kSearch = 10;           /* tracked bin within +-10 (+-1.2 kHz) */
+constexpr int kSearch = 10; /* tracked bin within +-10 (+-1.2 kHz) */
 constexpr size_t kSpec = 2 * kSearch + 1;
-constexpr int kKeyed = 24;            /* keyed / unkeyed means over +-24 bins */
-constexpr int kNarrow = 12;           /* narrow: keyed power within +-12 bins of the tracked one */
-constexpr int kNoise = 40;            /* noise floor over +-40 bins */
-constexpr size_t kEvalFrames = 64;    /* one report per 64 frames (262 ms) */
-constexpr size_t kMaxChars = 12;      /* characters per report */
+constexpr int kKeyed = 24;               /* keyed / unkeyed means over +-24 bins */
+constexpr int kNarrow = 12;              /* narrow: keyed power within +-12 bins of the tracked one */
+constexpr int kNoise = 40;               /* noise floor over +-40 bins */
+constexpr size_t kEvalFrames = 64;       /* one report per 64 frames (262 ms) */
+constexpr size_t kMaxChars = 12;         /* characters per report */
 constexpr uint32_t kWindowFrames = 4883; /* 20 s */
 
 struct Report {
@@ -123,13 +123,13 @@ struct Report {
     uint8_t why{WHY_WEAK};
     uint8_t flags{0};
     uint8_t nchars{0};
-    uint16_t wpm10{0};          /* speed, 0.1 wpm (0: not known) */
-    uint16_t marks{0};          /* marks in the last 20 s */
-    int16_t snr_cdb{0};         /* mark level over the noise in the tracked bin, centi-dB */
-    int16_t nf_cdb{-12000};     /* noise per bin re full scale (a tone of |x| = 128: 0 dB) */
-    int16_t off_hz{0};          /* tracked bin - target */
-    uint16_t key_bits{0};       /* key down per 4 frames (16.4 ms), the newest in bit 0 */
-    int8_t spec[kSpec]{};       /* peak held level of the search bins over the noise, dB 0..60 */
+    uint16_t wpm10{0};      /* speed, 0.1 wpm (0: not known) */
+    uint16_t marks{0};      /* marks in the last 20 s */
+    int16_t snr_cdb{0};     /* mark level over the noise in the tracked bin, centi-dB */
+    int16_t nf_cdb{-12000}; /* noise per bin re full scale (a tone of |x| = 128: 0 dB) */
+    int16_t off_hz{0};      /* tracked bin - target */
+    uint16_t key_bits{0};   /* key down per 4 frames (16.4 ms), the newest in bit 0 */
+    int8_t spec[kSpec]{};   /* peak held level of the search bins over the noise, dB 0..60 */
     char chars[kMaxChars]{};
     uint8_t cflags[kMaxChars]{};
 };
@@ -428,15 +428,15 @@ class MorseRx {
 
    private:
     static constexpr size_t kRing = 512;
-    static constexpr size_t kHist = 1024;  /* 4.2 s of levels */
+    static constexpr size_t kHist = 1024; /* 4.2 s of levels */
     static constexpr size_t kMarks = 32;
     static constexpr size_t kSpeedMarks = 24;
     static constexpr size_t kQueue = 32;
     static constexpr size_t kWRing = 64;   /* 64 x 8 frames: 2.1 s */
     static constexpr size_t kKonRing = 12; /* 12 reports: 3.1 s */
     static constexpr size_t kValid = 16;
-    static constexpr float kQ = 1.5f;      /* histogram steps a dB */
-    static constexpr float kQ0 = 150.0f;   /* histogram from -150 dB */
+    static constexpr float kQ = 1.5f;    /* histogram steps a dB */
+    static constexpr float kQ0 = 150.0f; /* histogram from -150 dB */
 
     /* CIC */
     uint32_t ia1_{0}, ia2_{0}, ia3_{0}, ib1_{0}, ib2_{0}, ib3_{0};
@@ -498,10 +498,10 @@ class MorseRx {
     uint32_t flat_n_{0};
     float wx_{0.0f};
     float mark_pk_{-200.0f};
-    float mark_min_{0.0f};      /* lowest level inside the mark, its edges left out */
-    float mark_v_[16]{};        /* the mark's last levels (the edge delay) */
+    float mark_min_{0.0f}; /* lowest level inside the mark, its edges left out */
+    float mark_v_[16]{};   /* the mark's last levels (the edge delay) */
     uint32_t mark_frames_{0};
-    uint32_t gap_hot_{0};       /* frames of the gap near the threshold (a mark lost in a fade?) */
+    uint32_t gap_hot_{0}; /* frames of the gap near the threshold (a mark lost in a fade?) */
     bool mark_weak_{false}, prev_weak_{false};
     bool has_held_{false};
     char held_c_{0};
@@ -715,7 +715,7 @@ class MorseRx {
         const bool dah = df > bound;
         const float corr = df - (have_speed_ ? b_ : 0.0f);
         const float unit = have_speed_ ? u_ : c1_guess();
-        if (corr > 5.0f * unit) cover_ = true;                                 /* not an element: a long carrier */
+        if (corr > 5.0f * unit) cover_ = true; /* not an element: a long carrier */
         const float r = df / bound;
         if (!have_speed_ || (r > 0.84f && r < 1.19f) || corr < 0.3f * unit) cunsure_ = true;
         /* in a fade (weak, or the level moving within the mark): a mark next

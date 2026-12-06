@@ -79,10 +79,10 @@ struct ListenPlan {
 namespace listen_detail {
 
 struct Entry {
-    const char* key;    /* class-file form */
-    const char* shown;  /* short form for the screen (3 characters at most) */
-    const char* m;      /* FREQMAN m= */
-    const char* bw;     /* FREQMAN bw= */
+    const char* key;   /* class-file form */
+    const char* shown; /* short form for the screen (3 characters at most) */
+    const char* m;     /* FREQMAN m= */
+    const char* bw;    /* FREQMAN bw= */
     ListenPlan plan;
 };
 

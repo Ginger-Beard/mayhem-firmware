@@ -1899,7 +1899,7 @@ void SignatureDetectView::scan_event(const ScanEvent& e) {
     }
     const uint8_t mac[6] = {0, 0, 'S', 'C', e.uid, 0};
     if (e.ev == SE_DROP) {
-        scan_ev_ = &e; /* the row keeps the finding's numbers (spacing, teeth, passes ...) */
+        scan_ev_ = &e;              /* the row keeps the finding's numbers (spacing, teeth, passes ...) */
         tracker_.drop_pattern(mac); /* by address: EV_DROPPED, the SCN_DROP row */
         scan_ev_ = nullptr;
         list_.set_dirty();
@@ -4405,8 +4405,7 @@ void SignatureDetectView::open_fox_in(sigdet::OpenApp app, const TrackTarget& t)
 /* A PIVOT row (src M, id / freq_khz the frequency, label, kind = the app,
  * bw_khz; detail app, tuned_khz: the dial handed over, 0 none), leave(),
  * then the app in this view's place (sigdet::pivot_launch). */
-void SignatureDetectView::pivot_to(sigdet::OpenApp app, const TrackTarget& t, uint16_t bw, const char* name, uint8_t screen, Entity::Key key,
-                                   const TrackTarget* fox) {
+void SignatureDetectView::pivot_to(sigdet::OpenApp app, const TrackTarget& t, uint16_t bw, const char* name, uint8_t screen, Entity::Key key, const TrackTarget* fox) {
     const uint64_t f_hz = static_cast<uint64_t>(t.f_khz) * 1000;
     if (log_on()) {
         const uint64_t handed = sigdet::open_dial_hz(app, sigdet::open_hz(app, f_hz, bw));
@@ -4976,7 +4975,7 @@ void TrackView::focus() {
 
 void TrackView::retune() {
     static constexpr uint8_t kChannels[3] = {37, 39, 38};
-    pulse_.reset(); /* a new frequency or bandwidth: no pulse history */
+    pulse_.reset();                  /* a new frequency or bandwidth: no pulse history */
     cw_verdict_ = sigdet::cw::V_OFF; /* the Morse test starts again too */
     cw_rx_ = 0;
     main_.track_radio(target_, kChannels[ble_idx_ % 3]);
