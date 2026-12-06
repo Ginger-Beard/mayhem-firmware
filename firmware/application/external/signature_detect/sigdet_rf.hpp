@@ -361,7 +361,6 @@ class RfEngine {
     uint32_t lo_khz_{0};
     uint32_t q8_{0}; /* point spacing, kHz << 8 */
     uint16_t floor_ok_{0};
-    uint16_t floor_new_{0}; /* bit b: band b's floor was taken from one look this dwell (finish() moves it the whole way) */
     uint32_t gain_key_{0xFFFFFFFFu};
     uint8_t nsegs_{0};
     uint8_t next_uid_{1};
