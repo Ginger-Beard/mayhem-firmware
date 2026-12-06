@@ -48,6 +48,9 @@ skipped; the status line shows "SIG ln<N>?" (yellow) and the Debug view why.
 Every rule may carry valid=real|standin|doc: how it was validated (real: seen
 in our own recordings; standin: tested with a bench stand-in; doc: from
 documents only). It is shown in the detail view and logged.
+NB, BLE, FSK, ZW and SCAN lines may carry open=<app>: the app a detection of
+the rule opens in from its Detection view (see OPEN IN APP). Firmware before
+build 23 rejects a line with open= ("unknown key").
 
 BLE  Bluetooth LE advert rule (up to 20 per class). The first matching rule wins.
      label=   name shown and logged, up to 19 characters (the list shows 16)
@@ -64,6 +67,7 @@ BLE  Bluetooth LE advert rule (up to 20 per class). The first matching rule wins
      minlen=  that field has at least this many bytes
      addr=    public | random
      beep=    1 = beep when found (with "Beep on detection" in Setup)
+     open=    the app the detection opens in (see OPEN IN APP)
      Pattern: up to 8 bytes as hex, '?' = any nibble, optional &MASK
      (sd=40&FE matches 40 and 41). At least one of cid / uuid / sdata / name.
      Example: BLE,label=Samsung SmartTag,kind=tracker,sdata=FD5A,valid=real
@@ -101,6 +105,8 @@ NB   narrowband energy rule (up to 10 per class), from the energy sweep.
               and ACARS (am), NOAA weather and marine VHF (nfm), the 2 m /
               70 cm calling and APRS spots and the ISS (nfm), FRS/GMRS
               (nfm/12k5), WWV (am) and the FT8 spots (usb)
+     open=    the app the detection opens in (see OPEN IN APP); with
+              listen= and no open= the detection opens in the Audio app
      peak=    dB, 3..40 (default off): in each look the strongest point of
               the width must also be this much over both points at f - bw
               and f + bw (where the points are too coarse, the nearest
@@ -161,11 +167,14 @@ SCAN general interference scan range (up to 2 per class); see INTERFERENCE
      res=      point spacing, kHz (default 81.5); a window is 320 points
      looks=    looks per window, 1..8 (default 4)
      fft=      0 (auto) or 256 / 512 / 1024 / 2048 (finer bins than points)
+     open=     the app an interference finding opens in (see OPEN IN APP;
+               one for the class: the last SCAN line that gives it)
      Example: SCAN,lo=30,hi=6000,res=81.5,looks=4
 
 PAT  pattern scan entry, the PATTERNS.TXT format after "PAT," (up to 16).
 
 ZW   Z-Wave frame receiver (one per class): ZW,label=Z-Wave,kind=home,rate=9k6,f=908.42,valid=real
+     (open= as on other rules)
      Listens on f (default 908.42 MHz, US) for checksum-valid R1 frames (9.6 kb/s
      FSK, Manchester). A network is listed as "ZW <home ID>" after 2 valid frames
      of it (a single corrupted frame can pass the 8 bit checksum). Alone in a
@@ -266,6 +275,7 @@ FSK RULES
            1 random frame in 256)                           none: 3
   post=    zwave: Z-Wave header checks + network table    -          (none)
            (what the ZW line uses; one per class)
+  open=    the app the detection opens in (OPEN IN APP)   -          (none)
   8 bit checks take 2 hex digits at most; crc16 4. The check is over
   bytes cfrom..cto and compared with the bytes at cpos.
   Errors (shown on the Debug page as "SIG ln<n> <why>"): no label, no f, no
@@ -463,14 +473,89 @@ INTERFERENCE SCAN (SCAN lines)
   slots taken), emit_full (new emitters with no slot they could take). The
   HB cyc_ms of a scan class is the last pass time.
 
+OPEN IN APP (PIVOT TO ANOTHER APP)
+----------------------------------
+Signature Detect is a front end: it finds what is on the air; another app
+takes the closer look. The Detection view's third button opens the
+detection in that app and says which: "ADS-B", "POCSAG", "RFI Hunt",
+"Audio", "Capture" ... (build 23; it took the place of "Cap"). Its buttons:
+Map 20 %, Fox Hunt 30 %, the open button 30 %, Back 20 %. The Fox Hunt
+view keeps its Listen (Audio app) and Cap (capture view) buttons; the main
+list has no open button.
+
+What the button opens, in this order:
+  1. the rule's open= app, when this firmware has it (below);
+  2. the Audio app, when the rule has listen= (listen= alone means
+     open=audio, so every shipped listen= rule opens in the Audio app);
+  3. Capture: this app's capture view, tuned to the detection, its sample
+     rate from the detection's width (as Cap always did), the generic
+     fallback;
+  4. no button (nothing with a frequency to capture).
+A rule naming an app this firmware does not have falls through to 2 or 3:
+the same class file works on every build.
+
+open= values (any case; the stock "appstart" name works too, in brackets):
+  audio            the Audio app in the rule's listen= mode (see LISTEN)
+  capture          this app's capture view (IQ and the .SIG sidecar)
+  rfihunt          RFI Hunt on the frequency (rfi_hunt; firmware with RFI
+                   Hunt built in only)
+  gps              the GPS app (firmware with the GPS app built in only)
+  adsb   (adsbrx)  ADS-B: 1090 MHz, its own
+  ais    (aisrx)   AIS: its own channel (87B / 88B)
+  aprs   (aprsrx)  APRS on the frequency (the app's region becomes MAN)
+  acars  (acars_rx) ACARS (.ppma): its own frequency (no way to hand one)
+  pocsag           POCSAG on the frequency
+  tpms   (tpmsrx)  TPMS (.ppma): its own band (314.9 / 315 / 433.92)
+  weather          Weather on the frequency
+  sonde (radiosonde) Radiosonde on the frequency
+  ert              ERT (.ppma) on the frequency
+  subghzd          SubGhzD on the frequency
+  blerx            BLE Rx: its own channel
+Receive apps only; nothing here opens a transmitter (BLE Rx has a "Switch"
+button to BLE Tx, as from the menu: the user's choice). An app from the
+card (.ppma: ACARS, TPMS, ERT) is offered only when /APPS/<name>.ppma is
+there and was built with this firmware (the menu's own check).
+"On the frequency" means the detection's channel: a detection wider than
+500 kHz (an energy rule over a band, "Meter hop 910-920") is a band, not a
+station, and opens the app on its own frequency. Apps without a way to
+take a frequency at start get it as the shell's setfreq does (the app's
+frequency field follows); RFI Hunt takes the frequency and the detection's
+width.
+What a hand-off leaves in the other app's settings (/SETTINGS/rx_*.ini):
+every app saves its own settings when it closes, as when started from the
+menu; a hand-off that tunes it leaves that frequency there (rx_frequency),
+as the stock Looking Glass and Recon hand-offs do for Audio and Capture.
+Beyond that: Audio its step, modulation and filter (see LISTEN); APRS
+region MAN and aprs_rx_freq; RFI Hunt its bw. Apps opened on their own
+frequency change nothing.
+Back from the other app returns to this app on the screen it left (here:
+the same entry's Detection view), with the list as it was (see KEEPING THE
+SESSION). Home from the other app goes home (the next start from the menu is
+a fresh session). Every listed app closes with its title bar's Back; where
+an app replaces itself with another (GPS Follow, BLE Rx Switch, RFI Hunt's
+own Listen), Back from that one returns here.
+Shipped classes with open=: AVIATION (ADS-B 1090: adsb), PAGERS (the POCSAG
+rules: pocsag), CAR_TPMS_FOB (the TPMS rules: tpms), WX_915 (every sensor:
+weather), WX_MARINE (AIS 162.025: ais), SONDES (RS41, DFM-17: sonde),
+METERS_900 and ISM_900 (the meter hop energy: ert), HAM_VHF_UHF (APRS
+144.390: aprs), INTERFERENCE (SCAN: rfihunt), SAT_IRIDIUM (every rule:
+capture). Left without: rules no app here decodes (FLEX, VDL2, Honda fobs,
+Meteor LRPT, SUN / SilverSpring meters, the 400-406 MHz carrier, the paging
+band energy) and ACARS (its app takes no frequency: their listen=am opens the
+Audio app). No shipped rule names gps: GNSS signals are under the noise
+floor, no energy rule sees them.
+Log row PIVOT (any app but Audio and Capture): src M, id and freq_khz the
+detection's frequency, label, kind = the app (open= form), bw_khz, detail
+app, tuned_khz (the frequency handed over, 0: none).
+
 LISTEN (AUDIO APP HAND-OFF)
 ---------------------------
 The Fox Hunt view's Listen button (frequency targets: a detection's Fox Hunt,
-or Target > Manual frequency) opens the stock Audio app on the target. This
-app closes as at an exit (LISTEN row, then STOP why=listen); Back from the
-Audio app opens it again on the same Fox Hunt target (a new session: the
-detection list, the survey and the log file start again; the class and the
-settings are as before). Home from the Audio app goes home.
+or Target > Manual frequency), and the Detection view's "Audio" button (a
+rule with listen= or open=audio), open the stock Audio app on the target.
+This app hands over (a LISTEN row; see KEEPING THE SESSION); Back from the
+Audio app returns to the screen it left, the list as it was. Home from the
+Audio app goes home.
 The mode, in this order:
   1. the detection's rule: its listen= key (an interference scan finding: AM),
      while the target is within 100 kHz of the rule's frequency (a raster
@@ -496,6 +581,55 @@ mode (the listen= form), dial_hz, from (rule | band_plan | default).
 Tested on the device (build 20) for AM, CW, NFM and WFM: the Audio app opens
 on the right dial, modulation, filter and step, and Back returns to the same
 Fox Hunt target with the meter running.
+
+KEEPING THE SESSION ACROSS A HAND-OFF (/SIGDET/RESUME.BIN)
+---------------------------------------------------------
+This app cannot stay open under another one (memory; both use the same
+display and GPS messages) and the RAM its tables live in is overwritten by
+the other app's baseband. So on every hand-off (open in app, Listen,
+Capture) it writes /SIGDET/RESUME.BIN, and the instance that Back from the
+other app opens reads it:
+  - the detection list: live entries and grey (dropped) ones, their names,
+    frequencies, levels, counts, first / last heard, Remote ID records;
+  - the screen it left: the Detection view of the same entry, the Fox Hunt
+    on the same target, or the list with its cursor;
+  - the log: the same file goes on (no STOP when it leaves; a RESUME row
+    when it is back, then a RESTORE row);
+  - the survey tables (BLE and energy survey: no second BLE_SEEN / NRG_NEW
+    for what was already reported; the Target view's unknowns), the NB
+    rules' hit counts, Z-Wave networks and FSK rules seen.
+Ages are real: an entry heard 15 s before the hand-off and away 5 minutes
+shows 5m15s and is grey (stale) at once. The time away does not count
+towards expiry: such an entry has the listening time it had left (here
+45 s) to be heard again; heard, it is live again in the same row, no new
+NEW row; not heard, it is dropped as any other (its DROP, then a grey row).
+RF tracks (the Drones class's sweep classifiers) and interference scan
+findings belong to their engine's session: on the hand-off they become
+grey rows (scan findings with an SCN_DROP, drop=pivot) and come back grey;
+the next scan finds them again as new entries. Not kept: the Tracker's
+memory of recently evicted addresses, the raster channels' counts (as after
+a map), the interference scan's tables (the scan starts again).
+Fresh start or return: only the way back from the other app (Back, which
+opens a short "Back to Sig Detect..." screen first) carries the number the
+file was written with; any other start (the menu, autostart, the shell)
+deletes the file on its first frame and starts clean. The file is also
+deleted once read, used or not. It is not used, and the session starts
+afresh (a new log file), when it is: from another firmware build; not the
+file of this hand-off (its number); older than 2 hours, or from before a
+reboot; for another class, or the class file changed meanwhile (then the
+log still goes on, with an empty list); truncated, too large (16 KB at
+most), not the size its header gives, or its CRC-32 does not match; or an
+entry in it does not hold together. The RESTORE row says which (status=).
+Without a card (or a write error) the hand-off works as before build 23:
+Back opens a fresh session (on the Fox Hunt target it left from, if any).
+Size: header ~0.2 KB, ~0.1 KB an entry (13 at most), 128 bytes a Remote ID
+record (8 at most), the tables (~4 KB): under 8 KB.
+Log rows: RESUME (as START, plus gap_ms: ms away, from: the app, open=
+form); RESTORE: label = class, detail status (ok | no_file | size | magic |
+version | layout | firmware | token | stale | class | counts | crc | entry |
+io), and when ok live, ghosts, rid (records), skipped (entries heard again
+in the second before the list came back: the new entry is kept), survey
+(0/1), screen (list | detail | fox), gap_s.
 
 HF BAND PLAN (/FREQMAN/HF_SEGMENTS.TXT)
 ---------------------------------------
@@ -681,14 +815,21 @@ detail     key=value pairs separated by ';' (keys below; empty ones left out)
 
 Events
   REOPEN   the log reopened after an error (same detail as START)
+  RESUME   back from another app, the same file goes on (same detail as
+           START, plus gap_ms and from; see KEEPING THE SESSION)
+  RESTORE  what came back from the state file (status, live, ghosts, rid,
+           survey, screen, gap_s; see KEEPING THE SESSION)
+  PIVOT    the app handed over to another one (see OPEN IN APP)
   START    the log opened: detail format, fw (version), build (date), log
            (detections|survey), class, part, lna, vga, amp; unlisted (class
            files past the 32 the wheel lists, only when there are some)
   CLASS    the signature class changed (same detail as START)
   STOP     the log closed (app exit or Log unticked): label = class; rows
            (this file's rows, the STOP row included, the header line not
-           counted), lost, why (exit | log_off | listen: the Audio app
-           hand-off, see LISTEN), evictions, requeues. Before
+           counted), lost, why (exit | log_off; listen / pivot / capture: a
+           hand-off whose state file could not be written, see KEEPING THE
+           SESSION), evictions, requeues. A hand-off with its state file
+           writes no STOP: the next instance goes on in the file. Before
            it: a
            SIG_DROP (why=stop) for each signature entry and an SCN_DROP
            (drop=stop) for each scan finding still listed, and the survey's
@@ -785,7 +926,7 @@ Events
            deviation), off_khz (carrier offset), rate (bit rate the clock
            settled to), viol (Manchester violations), hex (the first <= 8
            bytes: device identifiers, local only), frames.
-  LISTEN   the Audio app hand-off (see LISTEN), before the STOP row
+  LISTEN   the Audio app hand-off (see LISTEN)
   CW_TEXT  text from the Morse view (see MORSE TEST AND MORSE VIEW), with
            the log on, a row per ~50 characters (at a word's end), at least
            every 20 s while text comes, on Clear and when the view closes:
@@ -876,14 +1017,18 @@ so an 8 hour night is at most ~7 MB.
 
 CAPTURES (IQ for the PC tool)
 -----------------------------
-Start a capture from a detection's detail view (Cap), from the Fox Hunt view (Cap)
-or from the main view's Target button (a typed frequency, or one of the survey's
-last unknowns: NRG energy events and unmatched BLE advertisers, newest first;
-Survey must be on to collect them). Signature Detect closes and its capture view
-opens with the stock capture baseband: the frequency field, gains, the stock
-bandwidth (= sample rate) options, the stock RecordView (record button, file
-name, time left on the card) and the stock waterfall. "Detect" returns to Sig
-Detect (a new log part is not started: a new session file).
+Start a capture from a detection's detail view (its open button reads
+"Capture" when the rule names no other app, see OPEN IN APP), from the Fox
+Hunt view (Cap) or from the main view's Target button (a typed frequency, or
+one of the survey's last unknowns: NRG energy events and unmatched BLE
+advertisers, newest first; Survey must be on to collect them). Signature
+Detect hands over (see KEEPING THE SESSION) and its capture view opens with the
+stock capture baseband: the frequency field, gains, the stock bandwidth (=
+sample rate) options, the stock RecordView (record button, file name, time
+left on the card) and the stock waterfall. "Detect", or the title bar's Back
+(build 23; it went to the menu before), returns to Sig Detect on the screen
+it left (the Detection view, the Fox Hunt; from Target: the list), the list
+and the log file as they were.
 
   Rate:   preset from the target (2.5 x its width, at least 500k; BLE 2000k;
           Z-Wave 500k), any stock option can be chosen. C16 below 1500k, C8

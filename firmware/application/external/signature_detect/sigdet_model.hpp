@@ -127,6 +127,11 @@ struct Entity {
     uint8_t did_nsym{0};
     char cls[5]{};     // Kind::Pattern: the entry's class tag (TOY, ...); Kind::Sig: the kind tag (TRKR, ...)
     char label[24]{};  // name for entities without a RidRecord (SSID, band, pattern, BLE local name)
+    /* Seconds since last_s that the app was not listening (a pivot to another
+     * app, sigdet_resume.hpp): they do not count towards expiry (kExpireSeconds),
+     * so an entry gets the listening time it had left to be heard again; its
+     * age (list, stale) is the real one. 0 once it is heard. In the padding. */
+    uint16_t away_s{0};
 
     /* '^' rising, 'v' falling, '=' steady, ' ' unknown. */
     char trend() const;
@@ -180,6 +185,7 @@ class Tracker {
         DROP_CLASS,    // a signature class change (drop_kind)
         DROP_GONE,     // its source said so (pattern scan, interference scan)
         DROP_STOP,     // the log stopped while it was listed (not removed; the app's own rows)
+        DROP_PIVOT,    // the app handed over to another one and its source cannot carry on after (interference scan finding)
     };
     static const char* drop_why_name(uint8_t why);
     DropWhy drop_why() const { return drop_why_; }
@@ -277,6 +283,37 @@ class Tracker {
     /* RID emitters heard within kStaleSeconds. */
     size_t active_rid() const;
     void clear();
+
+    /* Keeping the list across a pivot (sigdet_resume.hpp). */
+    Entity::Key next_key() const { return next_key_; }
+    /* Keys from k on for new entries (the way back from a pivot, before the
+     * first detection: none of them may take a key the state file holds). */
+    void reserve_keys(Entity::Key k) {
+        if (k > next_key_) next_key_ = k;
+    }
+    void restore_counts(uint32_t evictions, uint32_t requeues) {
+        evictions_ = evictions;
+        requeues_ = requeues;
+    }
+    /* The record of a listed entity (e.rid), its slot 0..kMaxRid-1. */
+    size_t rid_slot(const Entity& e) const { return e.rid ? static_cast<size_t>(e.rid - rids_) : kMaxRid; }
+    /* Before the app goes: entries whose source cannot carry on in the next
+     * instance (their keys are that session's: RF tracks, interference scan
+     * findings) become ghosts (scan findings with EV_DROPPED, DROP_PIVOT;
+     * RF tracks without an event, as drop_rf), and every ghost of those kinds
+     * gets mac[0] = kPivotMark so that the next session's own track or
+     * finding with the same number never takes its row. */
+    static constexpr uint8_t kPivotMark = 0xFF;
+    void prepare_pivot();
+    /* After the app is back: one entity as saved, appended in the saved order
+     * (the live ones first, then the ghosts). rec: its Remote ID record (live
+     * Remote ID entities have one, nothing else does). A live entity's away_s
+     * grows by gap_s (the time the app was away) and its RSSI history moves
+     * on by it; stale is set from now. False (nothing changed): no room, the
+     * order broken, a key or a live address already listed, a record where
+     * none belongs or none where one does. next_key() moves past every key
+     * restored. */
+    bool restore(const Entity& e, const RidRecord* rec, bool ghost, uint32_t now, uint32_t gap_s);
 
    private:
     /* An evicted confirmed entity: heard again within kExpireSeconds it is

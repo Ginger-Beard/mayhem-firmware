@@ -137,6 +137,9 @@ class BleSurvey {
         e.emit_ms = now_ms;
         e.count_emit = e.count;
     }
+    /* The table was copied in as bytes (a pivot's state file): the one
+     * pointer into itself made right. */
+    void relocated() { last_ = slots_; }
 
    private:
     BleSeen slots_[kSurveyBleSlots]{};

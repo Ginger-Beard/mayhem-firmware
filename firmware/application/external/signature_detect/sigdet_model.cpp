@@ -152,7 +152,7 @@ void Tracker::clear() {
 }
 
 const char* Tracker::drop_why_name(uint8_t why) {
-    static constexpr const char* kNames[] = {"expired", "evicted", "class", "gone", "stop"};
+    static constexpr const char* kNames[] = {"expired", "evicted", "class", "gone", "stop", "pivot"};
     return why < sizeof(kNames) / sizeof(kNames[0]) ? kNames[why] : "expired";
 }
 
@@ -332,6 +332,7 @@ Entity* Tracker::create(Kind kind, const uint8_t* mac, uint32_t now) {
 
 void Tracker::touch(Entity& e, uint8_t source, int8_t rssi, bool rssi_dbm, uint32_t now) {
     e.last_s = now;
+    e.away_s = 0;
     e.stale = false;
     e.sources |= source;
     if (e.frames < 0xFFFF) e.frames++;
@@ -362,7 +363,10 @@ Entity* Tracker::merge(Entity* a, Entity* b, uint8_t fresh) {
     keep->sources |= gone->sources;
     keep->confirmed = keep->confirmed || gone->confirmed;
     if (gone->first_s < keep->first_s) keep->first_s = gone->first_s;
-    if (gone->last_s > keep->last_s) keep->last_s = gone->last_s;
+    if (gone->last_s > keep->last_s) {
+        keep->last_s = gone->last_s;
+        keep->away_s = gone->away_s;
+    }
     if (gone->loc_report_s > keep->loc_report_s) keep->loc_report_s = gone->loc_report_s;
     keep->frames = (keep->frames + gone->frames > 0xFFFF) ? 0xFFFF : keep->frames + gone->frames;
     if (gone->rssi_dbm == keep->rssi_dbm) {
@@ -571,7 +575,9 @@ void Tracker::tick(uint32_t now, bool own_valid, int32_t own_lat, int32_t own_lo
     for (size_t i = count_; i-- > 0;) {
         Entity& e = items_[i];
         const uint32_t age = now - e.last_s;
-        if (age >= kExpireSeconds) {
+        /* expiry counts listening time only (away_s: a pivot); stale is by the real age */
+        const uint32_t heard_age = age > e.away_s ? age - e.away_s : 0;
+        if (heard_age >= kExpireSeconds) {
             remove(i, true, DROP_EXPIRED, true);
             continue;
         }
@@ -598,6 +604,57 @@ void Tracker::drop_kind(Kind kind, DropWhy why) {
         for (auto& r : recent_)
             if (r.used && r.kind == kind) r = Recent{};
     }
+}
+
+void Tracker::prepare_pivot() {
+    for (size_t i = count_; i-- > 0;) {
+        if (items_[i].kind == Kind::Rf)
+            remove(i, false, DROP_EXPIRED, true);
+        else if (items_[i].kind == Kind::Scan)
+            remove(i, true, DROP_PIVOT, true);
+    }
+    for (size_t i = count_; i < count_ + ghosts_; i++)
+        if (items_[i].kind == Kind::Rf || items_[i].kind == Kind::Scan) items_[i].mac[0] = kPivotMark;
+}
+
+bool Tracker::restore(const Entity& in, const RidRecord* rec, bool ghost, uint32_t now, uint32_t gap_s) {
+    if (in.id == Entity::invalid_key || count_ + ghosts_ >= kSlots) return false;
+    if (!ghost && (ghosts_ || count_ >= kMaxEntities)) return false;
+    for (size_t i = 0; i < count_ + ghosts_; i++)
+        if (items_[i].id == in.id) return false;
+    if (!ghost && find_mac(in.mac)) return false;
+    const bool needs_rec = !ghost && in.kind == Kind::RemoteId;
+    if ((rec != nullptr) != needs_rec) return false;
+    size_t slot = kMaxRid;
+    if (rec) {
+        for (size_t i = 0; i < kMaxRid && slot == kMaxRid; i++)
+            if (!(rid_used_ & (1u << i))) slot = i;
+        if (slot == kMaxRid) return false;
+    }
+    Entity& e = items_[count_ + ghosts_];
+    e = in;
+    e.rid = nullptr;
+    if (rec) {
+        rids_[slot] = *rec;
+        rid_used_ |= static_cast<uint8_t>(1u << slot);
+        e.rid = &rids_[slot];
+    }
+    if (ghost) {
+        e.stale = true;
+        ghosts_++;
+    } else {
+        const uint32_t away = static_cast<uint32_t>(e.away_s) + gap_s;
+        e.away_s = static_cast<uint16_t>(away > 0xFFFF ? 0xFFFF : away);
+        /* the history's seconds went by while away: shift by the gap */
+        for (size_t k = kRssiHistory; k-- > 0;) e.hist[k] = k >= gap_s ? e.hist[k - gap_s] : kNoRssi;
+        e.stale = now - e.last_s >= kStaleSeconds;
+        count_++;
+    }
+    if (e.id >= next_key_) {
+        next_key_ = e.id + 1;
+        if (next_key_ == Entity::invalid_key) next_key_ = 1;
+    }
+    return true;
 }
 
 void entity_name(const Entity& e, char* out, size_t cap) {

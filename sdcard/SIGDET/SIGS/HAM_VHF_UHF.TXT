@@ -11,7 +11,7 @@
 # 2 m band, 144-148 MHz (44 kHz points).
 BAND,name=2M,lo=139,hi=153,points=320,dwell=300
 # APRS packets: 1200 b/s AFSK bursts of 0.3-1 s.
-NB,label=APRS 144.390,kind=radio,f=144.390,bw=20,db=8,min=50,duty=1-60,valid=doc,listen=nfm
+NB,label=APRS 144.390,kind=radio,f=144.390,bw=20,db=8,min=50,duty=1-60,valid=doc,listen=nfm,open=aprs
 # National FM simplex calling frequency.
 NB,label=2m call 146.520,kind=radio,f=146.520,bw=20,db=8,min=50,valid=doc,listen=nfm
 # Space station: 145.800 voice / SSTV, 145.825 packet (during passes).

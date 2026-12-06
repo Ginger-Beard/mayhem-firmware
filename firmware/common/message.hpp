@@ -195,6 +195,7 @@ class Message {
         SignatureDetectFsk = 133,
         SignatureDetectHum = 134,
         SignatureDetectMorse = 135,
+        SignatureDetectResume = 136,
         MAX
     };
 
@@ -1758,6 +1759,14 @@ class ProtoViewDataMessage : public Message {
     int32_t times[100] = {0};  // positive: high, negative: low
     uint16_t timeptr = 0;
     const uint16_t maxptr = 99;
+};
+
+/* M0 only (Signature Detect's way back from another app, SigdetReturnView):
+ * sent to itself once the view is shown, handled outside any navigation. */
+class SignatureDetectResumeMessage : public Message {
+   public:
+    constexpr SignatureDetectResumeMessage()
+        : Message{ID::SignatureDetectResume} {}
 };
 
 class FreqChangeCommandMessage : public Message {

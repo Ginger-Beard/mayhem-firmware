@@ -6,7 +6,7 @@
 #
 # ADS-B / Mode S replies on 1090 MHz: 64 and 120 us bursts, ~2 MHz wide.
 BAND,name=ADS,lo=1083,hi=1097,points=320,dwell=250
-NB,label=ADS-B 1090,kind=radio,f=1090.000,bw=2000,db=8,duty=1-60,valid=doc
+NB,label=ADS-B 1090,kind=radio,f=1090.000,bw=2000,db=8,duty=1-60,valid=doc,open=adsb
 #
 # VHF air band (60 kHz points: a rule also hears the neighbouring 25 kHz
 # channels). ACARS: 2400 b/s bursts of 0.3-1 s, AM.

@@ -17,7 +17,7 @@ NB,label=400-406 carrier,kind=sensor,f=403.000,bw=5800,db=9,duty=60-100,valid=do
 #
 # Vaisala RS41: GFSK 4800 b/s, one frame a second; the first 48 bits of the
 # header as sent (08 6D 53 88 44 69).
-FSK,label=Sonde RS41,kind=sensor,valid=doc,f=404.000,bw=40,rate=4800,pre=086D,pre_min=2,sync=53884469,len=2,check=none
+FSK,label=Sonde RS41,kind=sensor,valid=doc,f=404.000,bw=40,rate=4800,pre=086D,pre_min=2,sync=53884469,len=2,check=none,open=sonde
 # GRAW DFM-17: 2500 b/s Manchester; its header as raw chips (9A995A55) at
 # 5000 chips/s, because a 16 bit sync alone would match noise.
-FSK,label=Sonde DFM-17,kind=sensor,valid=doc,f=404.000,bw=40,rate=5000,sync=9A995A55,len=4,check=none
+FSK,label=Sonde DFM-17,kind=sensor,valid=doc,f=404.000,bw=40,rate=5000,sync=9A995A55,len=4,check=none,open=sonde

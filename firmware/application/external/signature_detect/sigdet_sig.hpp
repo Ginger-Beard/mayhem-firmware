@@ -239,11 +239,14 @@ struct BleRule {
     uint8_t minlen;
     uint8_t kind;
     uint8_t valid;
-    uint8_t nnot;
+    uint8_t nnot : 2; /* not= patterns, 0..2 */
+    uint8_t open : 6; /* open=: the app the detection opens in (sigdet::OpenApp), 0 = not set */
     SigBytes data; /* mfr data after the company ID, service data after the UUID, or the name prefix */
     SigBytes nots[2];
     char label[kSigLabelLen];
 };
+/* kSigMaxBle of these in SigClass (the lent RAM): open= took no byte. */
+static_assert(sizeof(BleRule) == 60 + kSigLabelLen, "BleRule: 60 bytes and the label");
 
 struct NbRule {
     uint32_t f_khz; /* a raster rule: the first channel */
@@ -260,7 +263,7 @@ struct NbRule {
     uint8_t dwells; /* dwells with a hit (within kNbPairSeconds) before it is listed, default kNbDwellsDefault */
     uint8_t min_ms;    /* shortest run of looks with energy, ms (min=), 0 = off */
     uint8_t peak_db;   /* peak=: dB over the points at f +- bw in each look, 0 = off */
-    uint8_t spare;     /* padding (step_khz on its 2-byte boundary); free for a new key */
+    uint8_t open;      /* open=: the app the detection opens in (sigdet::OpenApp), 0 = not set (was the padding byte) */
     uint16_t step_khz; /* raster rule: channel spacing (step=), 0 = one frequency */
     uint16_t nchan;    /* raster rule: channels (f .. to=), 0 = one frequency */
     uint16_t chan0;    /* raster rule: its first channel's index in the class's NbChan table (set when the class is finished) */
@@ -354,8 +357,10 @@ struct FskRuleDef {
     uint8_t group;      /* its dwell, SigClass::fskg */
     uint8_t slot;       /* ... and its place in it */
     uint8_t check;      /* sigdet::FskCheck */
+    uint8_t open;       /* open=: the app the detection opens in (sigdet::OpenApp), 0 = not set (in the padding) */
     char label[kSigLabelLen];
 };
+static_assert(sizeof(FskRuleDef) == 32 + kSigLabelLen, "FskRuleDef: 32 bytes and the label (open= in the padding)");
 
 /* One FSK dwell: a frequency, a front end and up to 4 rules. */
 struct FskGroup {
@@ -389,6 +394,7 @@ struct SigClass {
     FskRuleDef fsk[kSigMaxFsk];
     FskGroup fskg[kSigMaxFsk];
     uint8_t nscan;
+    uint8_t scan_open; /* open= of the SCAN lines (the last one given): where an interference finding opens (sigdet::OpenApp), 0 = not set; in the padding */
     ScanRange scan[kSigMaxScan]; /* a class with SCAN lines sweeps these ranges, not its bands */
     SigReport report;
 };

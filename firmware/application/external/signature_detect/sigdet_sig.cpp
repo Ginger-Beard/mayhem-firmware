@@ -21,11 +21,14 @@
 
 #include "sigdet_sig.hpp"
 #include "sigdet_listen.hpp"
+#include "sigdet_open.hpp"
 
 #include <cstring>
 
 static_assert(static_cast<unsigned>(sigdet::Listen::Count) <= 16, "NbRule::listen is 4 bits");
 static_assert(static_cast<unsigned>(sigdet::Listen::Auto) == 0, "NbRule::listen 0 = not set (Listen::Auto)");
+static_assert(static_cast<unsigned>(sigdet::OpenApp::Count) <= 64, "BleRule::open is 6 bits");
+static_assert(static_cast<unsigned>(sigdet::OpenApp::None) == 0, "open 0 = not set (OpenApp::None)");
 
 namespace ui::external_app::signature_detect {
 
@@ -281,6 +284,14 @@ bool parse_bool01(const char* b, const char* e, bool& out) {
 
 /* The fields of an FSK line (README "FSK RULES"; sigdb [[framing.validity]]
  * names). nullptr if fine, else why. */
+/* open= value (sigdet_open.hpp): the app a detection of the rule opens in. */
+bool parse_open_key(const char* b, const char* e, uint8_t& out) {
+    sigdet::OpenApp a{};
+    if (!sigdet::parse_open(b, e, a)) return false;
+    out = static_cast<uint8_t>(a);
+    return true;
+}
+
 const char* parse_fsk(Fields& f, FskRuleDef& d, sigdet::FskRule& r) {
     using namespace sigdet;
     d = FskRuleDef{};
@@ -432,6 +443,8 @@ const char* parse_fsk(Fields& f, FskRuleDef& d, sigdet::FskRule& r) {
         } else if (f.key("post")) {
             if (!equals(f.vb, f.ve, "zwave")) return "post: zwave";
             d.post = FSK_POST_ZWAVE;
+        } else if (f.key("open")) {
+            if (!parse_open_key(f.vb, f.ve, d.open)) return "open: unknown app";
         } else {
             return "unknown key";
         }
@@ -642,6 +655,10 @@ const char* SigParser::parse_line(const char* line, size_t len) {
             } else if (f.key("beep")) {
                 if (!parse_uint(f.vb, f.ve, 1, v)) return "beep not 0/1";
                 if (v) r.flags |= BR_BEEP;
+            } else if (f.key("open")) {
+                uint8_t o = 0;
+                if (!parse_open_key(f.vb, f.ve, o)) return "open: unknown app";
+                r.open = o & 0x3F;
             } else {
                 return "unknown key";
             }
@@ -716,6 +733,8 @@ const char* SigParser::parse_line(const char* line, size_t len) {
                 sigdet::Listen l{};
                 if (!sigdet::parse_listen(f.vb, f.ve, l)) return "listen: bad mode";
                 r.listen = static_cast<uint16_t>(l) & 0xF;
+            } else if (f.key("open")) {
+                if (!parse_open_key(f.vb, f.ve, r.open)) return "open: unknown app";
             } else if (f.key("period")) {
                 if (!parse_range(f.vb, f.ve, 60000, lo, hi) || !hi) return "period: lo-hi ms";
                 r.period_lo = static_cast<uint16_t>(lo);
@@ -810,6 +829,7 @@ const char* SigParser::parse_line(const char* line, size_t len) {
         if (c.nscan >= kSigMaxScan) return "over 2 SCAN lines";
         ScanRange r{0, 0, 81500, ScanEngine::kMaxPoints, 4, 0};
         uint32_t v = 0;
+        uint8_t open = 0;
         while (f.next()) {
             if (!f.has_eq) return "no '=' in a field";
             if (f.key("lo") || f.key("hi")) {
@@ -836,11 +856,14 @@ const char* SigParser::parse_line(const char* line, size_t len) {
                 else if (v != 0)
                     return "fft: 0/256..2048";
                 r.rbw_idx = idx;
+            } else if (f.key("open")) {
+                if (!parse_open_key(f.vb, f.ve, open)) return "open: unknown app";
             } else {
                 return "unknown key";
             }
         }
         if (!r.lo_khz || r.hi_khz <= r.lo_khz) return "needs lo < hi";
+        if (open) c.scan_open = open;
         c.scan[c.nscan++] = r;
         c.report.scan++;
         return nullptr;
@@ -875,6 +898,7 @@ const char* SigParser::parse_line(const char* line, size_t len) {
         r.kind = SK_HOME;
         r.valid = SV_DOC;
         bool label = false;
+        uint8_t open = 0;
         while (f.next()) {
             if (!f.has_eq) return "no '=' in a field";
             if (f.key("label")) {
@@ -888,6 +912,8 @@ const char* SigParser::parse_line(const char* line, size_t len) {
                 if (!parse_mhz(f.vb, f.ve, r.f_khz)) return "bad f";
             } else if (f.key("rate")) {
                 if (!equals(f.vb, f.ve, "9k6")) return "rate: 9k6 only";
+            } else if (f.key("open")) {
+                if (!parse_open_key(f.vb, f.ve, open)) return "open: unknown app";
             } else {
                 return "unknown key";
             }
@@ -903,6 +929,7 @@ const char* SigParser::parse_line(const char* line, size_t len) {
         d.f_khz = r.f_khz;
         d.kind = r.kind;
         d.valid = r.valid;
+        d.open = open;
         memcpy(d.label, r.label, sizeof(d.label));
         d.line = static_cast<uint16_t>(c.report.lines);
         c.zw_rule = static_cast<int8_t>(c.nfsk);

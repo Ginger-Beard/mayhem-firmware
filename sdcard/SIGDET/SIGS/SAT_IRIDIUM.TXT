@@ -75,15 +75,15 @@ BAND,name=IRI,lo=1616,hi=1627,points=320,dwell=500
 # lists: only your own beam's every 4.32 s is too rare (one look a dwell).
 # Width 110 kHz: the channel +-(36 kHz Doppler + half a burst); the channels
 # either side are guard channels [1].
-NB,label=Iridium ring,kind=sat,f=1626.271,bw=110,db=8,duty=1-35,valid=doc
+NB,label=Iridium ring,kind=sat,f=1626.271,bw=110,db=8,duty=1-35,valid=doc,open=capture
 # Primary and secondary messaging, 1626.4375 and 1626.395833 MHz [1]
 # ("Pager / Global Burst?" [3]): one-way messages and pages. 1626.342-
 # 1626.492 MHz with Doppler.
-NB,label=Iridium paging,kind=sat,f=1626.417,bw=150,db=8,duty=1-35,valid=doc
+NB,label=Iridium paging,kind=sat,f=1626.417,bw=150,db=8,duty=1-35,valid=doc,open=capture
 # 1626.104167 MHz ("Time and Location" [3], quaternary messaging [1]) and
 # tertiary messaging 1626.145833 MHz [1]: 41.7 kHz apart, which Doppler
 # blurs into one. 1626.050-1626.200 MHz.
-NB,label=Iridium STL/msg,kind=sat,f=1626.125,bw=150,db=8,duty=1-35,valid=doc
+NB,label=Iridium STL/msg,kind=sat,f=1626.125,bw=150,db=8,duty=1-35,valid=doc,open=capture
 #
 # --- Duplex channels: TDMA voice, data and SBD (short burst data, what
 # messengers and trackers use), 4 uplink + 4 downlink slots of 8.28 ms a
@@ -98,7 +98,7 @@ NB,label=Iridium STL/msg,kind=sat,f=1626.125,bw=150,db=8,duty=1-35,valid=doc
 # 1626), weak or strong: satellite traffic or broadcast, or a terminal
 # transmitting. Four pieces instead of one wide rule: a steady spur (duty
 # 100 %) hides only its own piece.
-NB,label=Iri duplex,kind=sat,f=1619.000,to=1625.000,step=2000,bw=2000,db=9,duty=1-85,valid=doc
+NB,label=Iri duplex,kind=sat,f=1619.000,to=1625.000,step=2000,bw=2000,db=9,duty=1-85,valid=doc,open=capture
 # "Iridium TX near?": 30 dB or more over the noise. Not a satellite in our
 # reading of the link (Iridium is received near the noise; to be checked
 # against a recording), so a terminal close by: a phone, messenger or
@@ -107,4 +107,4 @@ NB,label=Iri duplex,kind=sat,f=1619.000,to=1625.000,step=2000,bw=2000,db=9,duty=
 # (duty over 30 %). Its duplex piece lists as well. A transmitter of about a
 # watt a few metres away can overload the receiver (lower LNA / VGA / amp
 # by hand); while it does, other rules here may match on its spread.
-NB,label=Iridium TX near,kind=sat,f=1622.000,bw=8000,db=30,duty=1-30,valid=doc
+NB,label=Iridium TX near,kind=sat,f=1622.000,bw=8000,db=30,duty=1-30,valid=doc,open=capture

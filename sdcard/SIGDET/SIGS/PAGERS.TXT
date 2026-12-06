@@ -17,10 +17,10 @@ NB,label=Paging 929-932,kind=radio,f=930.500,bw=3000,db=9,duty=30-100,valid=doc
 #
 # POCSAG: 2-FSK +-4.5 kHz, sync 7CD215D8, then 16 codewords. 512 b/s POCSAG
 # is below the receiver's 600 b/s minimum.
-FSK,label=POCSAG 1200,kind=radio,valid=doc,f=931.938,bw=40,dev=4-5,rate=1200,sync=7CD215D8,len=4,check=none
-FSK,label=POCSAG 2400,kind=radio,valid=doc,f=931.938,bw=40,dev=4-5,rate=2400,sync=7CD215D8,len=4,check=none
+FSK,label=POCSAG 1200,kind=radio,valid=doc,f=931.938,bw=40,dev=4-5,rate=1200,sync=7CD215D8,len=4,check=none,open=pocsag
+FSK,label=POCSAG 2400,kind=radio,valid=doc,f=931.938,bw=40,dev=4-5,rate=2400,sync=7CD215D8,len=4,check=none,open=pocsag
 # FLEX: the frame sync is always 1600 b/s 2-FSK (A6C6AAAA in the middle of
 # it), whatever the speed of the data that follows.
 FSK,label=FLEX sync,kind=radio,valid=doc,f=931.938,bw=40,dev=4-5,rate=1600,sync=A6C6AAAA,len=2,check=none
 # VHF hospital / on-site paging (152.0075 MHz is a common one).
-FSK,label=POCSAG 1200 VHF,kind=radio,valid=doc,f=152.008,bw=40,dev=4-5,rate=1200,sync=7CD215D8,len=4,check=none
+FSK,label=POCSAG 1200 VHF,kind=radio,valid=doc,f=152.008,bw=40,dev=4-5,rate=1200,sync=7CD215D8,len=4,check=none,open=pocsag

@@ -56,6 +56,8 @@
 #include "spec_an_sweep.hpp"
 #include "file.hpp"
 #include "sigdet_listen_app.hpp"
+#include "sigdet_open.hpp"
+#include "sigdet_resume.hpp"
 
 #include <memory>
 #endif
@@ -137,6 +139,10 @@ class DetectionList : public Widget {
         sync();
         return rows_.empty();
     }
+    /* The cursor (its row's key, Entity::invalid_key: none); select_key puts
+     * it on an entry (the way back from a pivot). */
+    Entity::Key selected_key() const { return rows_.selected(); }
+    bool select_key(Entity::Key key);
 
    private:
     static constexpr size_t kMaxRows = 16;
@@ -245,10 +251,13 @@ class SignatureDetectView : public View {
     void focus() override;
     std::string title() const override { return "Sig Detect"; };
 
-    /* Back from the Audio app (listen()): this new instance opens the Fox
-     * Hunt on the target it was listening to (on the frame after the log
-     * has opened). */
-    void resume_fox(const TrackTarget& t);
+    /* Back from an app this one handed over to (open in app, Listen,
+     * Capture; SigdetReturnView): this new instance takes up the session in
+     * /SIGDET/RESUME.BIN when the file carries this token (sigdet_resume.hpp):
+     * the list, the screen, the log file. Without a valid file it starts
+     * afresh; fox (has_fox) then still reopens the Fox Hunt target it left
+     * from (as before build 23). */
+    void resume_session(uint32_t token, bool has_fox, const TrackTarget& fox);
 
    private:
     friend class DetailView;
@@ -673,19 +682,58 @@ class SignatureDetectView : public View {
     void track_end();
     /* Listen: hand-off to the stock Audio app on the target's frequency, in
      * the mode listen_for() picks; this app closes, and Back from the Audio
-     * app opens it again on the same Fox Hunt target (resume_fox). */
-    void listen(const TrackTarget& t);
+     * app opens it again on the screen it left (resume_session). screen /
+     * view_key: what to open again (the Fox Hunt on t, or the Detection view
+     * of view_key). */
+    void listen(const TrackTarget& t, uint8_t screen = RS_FOX, Entity::Key view_key = Entity::invalid_key);
     sigdet::Listen listen_for(const TrackTarget& t);
+    /* Open in app (sigdet_open.hpp): the app a detection's "open" button
+     * opens (None: no button), whether it can now, and the hand-off itself
+     * (from the Detection view of key: that view has gone first). */
+    sigdet::OpenApp open_for(const Entity& e);
+    void open_in(sigdet::OpenApp app, Entity::Key key);
+    uint16_t open_bw_khz(const Entity& e) const;
+    /* What every hand-off does before this app goes: the LISTEN / PIVOT row
+     * is written by the caller; then RF tracks and scan findings become
+     * ghosts (Tracker::prepare_pivot), the state file is written, and the log
+     * is left open for the next instance (no STOP row). Returns the way back
+     * (a SigdetReturnView carrying the file's token; without a file only the
+     * Fox Hunt target, as before). */
+    std::function<void(NavigationView&)> leave(sigdet::OpenApp app, uint8_t screen, Entity::Key view_key, const TrackTarget* fox);
+    bool save_resume(sigdet::OpenApp app, uint8_t screen, Entity::Key view_key, const TrackTarget* fox, uint32_t token);
+    void apply_resume();
+    void restore_row(uint8_t status, const ResumeApplied* a);
+    static uint32_t fw_hash();
+    uint8_t* survey_block(uint32_t& bytes) const;
     /* HF band plan (/FREQMAN/HF_SEGMENTS.TXT): the segment holding f_khz
      * (below 30 MHz), else nullptr. A hint about the band, not the signal. */
     const sigdet::hfband::Segment* band_segment(uint32_t f_khz);
     sigdet::BandPlan band_plan_{};
-    const char* exit_why_{"exit"}; /* STOP row why= at the exit (listen: the Audio hand-off) */
-    bool resume_pending_{false};   /* reopened from the Audio app: the Fox Hunt opens once the log is open */
+    const char* exit_why_{"exit"}; /* STOP row why= at the exit (listen / pivot: a hand-off without a state file) */
+    bool resume_pending_{false};   /* the way back without a state file: the Fox Hunt opens once the log is open */
     TrackTarget resume_target_{};
+    /* Keeping the session across a pivot (sigdet_resume.hpp, /SIGDET/RESUME.BIN). */
+    enum : uint8_t {
+        RESUME_NONE,    /* a fresh start, or done */
+        RESUME_WAIT,    /* the file passed its checks: the list is put back once the class is loaded */
+    };
+    uint8_t resume_state_{RESUME_NONE};
+    bool resume_asked_{false};   /* resume_session() ran: not a fresh start */
+    bool fresh_checked_{false};  /* the first frame has looked */
+    bool pivot_saved_{false};    /* leaving with a state file: the log goes on in the next instance (no STOP row) */
+    bool resume_log_{false};     /* the log file of the session goes on: its first row is RESUME */
+    uint8_t resume_screen_{RS_LIST};
+    uint8_t resume_app_{0};
+    uint8_t resume_fail_{RES_OK}; /* the file was not used: why (the RESTORE row) */
+    bool resume_report_{false};   /* a RESTORE row is due once the log is open */
+    uint32_t resume_token_{0};
+    uint32_t resume_class_crc_{0};
+    uint32_t resume_saved_s_{0}, resume_saved_ms_{0};
+    Entity::Key resume_list_key_{Entity::invalid_key}, resume_view_key_{Entity::invalid_key};
+    uint32_t sig_crc_{0}; /* CRC-32 of the class file as loaded (load_class) */
     /* Capture (IQ for the PC tool): this app closes, its capture view opens
      * with the stock capture baseband, RecordView and waterfall. */
-    void capture(CaptureContext c);
+    void capture(CaptureContext c, uint8_t screen = RS_LIST, Entity::Key view_key = Entity::invalid_key, const TrackTarget* fox = nullptr);
     void capture_base(CaptureContext& c, const char* kind, const char* label, uint32_t row_ms) const;
     bool capture_of(const Entity& e, CaptureContext& c) const;
     void capture_of_target(const TrackTarget& t, CaptureContext& c) const;
@@ -807,19 +855,57 @@ class DetailView : public View {
         {0, 0, UI_POS_MAXWIDTH, UI_POS_HEIGHT(kRows)},
         lines_,
         kRows};
-    /* Map 20 %, Fox Hunt 30 % (its 8 letters), Cap and Back 25 % each. */
+    /* Map 20 %, Fox Hunt 30 % (its 8 letters), the open button 30 % (the
+     * app it opens: "RFI Hunt", "Capture", "ADS-B" ..., up to 8 letters;
+     * sigdet_open.hpp) and Back 20 %. Build 23: the open button took the
+     * place of "Cap" (Capture is what it opens when the rule names no app). */
     Button button_map_{
         {0, UI_POS_Y_BOTTOM(3), UI_POS_WIDTH_PERCENT(20), UI_POS_HEIGHT(2)},
         "Map"};
     Button button_track_{
         {UI_POS_WIDTH_PERCENT(20), UI_POS_Y_BOTTOM(3), UI_POS_WIDTH_PERCENT(30), UI_POS_HEIGHT(2)},
         "Fox Hunt"};
-    Button button_cap_{
-        {UI_POS_X_TABLE(4, 2), UI_POS_Y_BOTTOM(3), UI_POS_WIDTH_PERCENT(25), UI_POS_HEIGHT(2)},
-        "Cap"};
+    Button button_open_{
+        {UI_POS_WIDTH_PERCENT(50), UI_POS_Y_BOTTOM(3), UI_POS_WIDTH_PERCENT(30), UI_POS_HEIGHT(2)},
+        "Capture"};
     Button button_back_{
-        {UI_POS_X_TABLE(4, 3), UI_POS_Y_BOTTOM(3), UI_POS_WIDTH_PERCENT(25), UI_POS_HEIGHT(2)},
+        {UI_POS_WIDTH_PERCENT(80), UI_POS_Y_BOTTOM(3), UI_POS_WIDTH_PERCENT(20), UI_POS_HEIGHT(2)},
         "Back"};
+    sigdet::OpenApp open_{sigdet::OpenApp::None};
+    void show_open();
+};
+
+/* The way back from an app Signature Detect handed over to (open in app,
+ * Listen, Capture): pushed by that app's on_pop, it holds no message handler
+ * (nothing that another app could also hold: MsgDblReg), and only once it is
+ * shown on top (painted: on_show) does it register SignatureDetectResume and
+ * send itself one; that message, handled from the event loop outside any
+ * navigation, replaces it with a new SignatureDetectView that takes up the
+ * session (resume_session). When the app replaced itself instead (GPS Follow,
+ * BLE Rx "Switch", RFI Hunt's own Listen), this view is pushed during the
+ * replace and the new app lands on top of it before it is ever shown: Back
+ * from that one then shows it and the session comes back the same way. */
+class SigdetReturnView : public View {
+   public:
+    SigdetReturnView(NavigationView& nav, uint32_t token, bool has_fox, const TrackTarget& fox);
+    ~SigdetReturnView();
+    SigdetReturnView(const SigdetReturnView&) = delete;
+    SigdetReturnView& operator=(const SigdetReturnView&) = delete;
+
+    void on_show() override;
+    void on_hide() override;
+    std::string title() const override { return "Sig Detect"; };
+
+   private:
+    NavigationView& nav_;
+    uint32_t token_;
+    bool has_fox_;
+    TrackTarget fox_;
+    MessageHandlerRegistration* reg_{nullptr};
+    Text text_{
+        {UI_POS_X(0), UI_POS_Y(2), UI_POS_MAXWIDTH, UI_POS_HEIGHT(1)},
+        "Back to Sig Detect..."};
+    void resume();
 };
 
 /* Fox hunt view meter: big level digits and a bar with peak hold, min, max.

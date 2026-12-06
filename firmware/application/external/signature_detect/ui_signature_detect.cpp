@@ -33,6 +33,7 @@
 #include "sigdet_ble_vendor.hpp"
 #include "sigdet_log.hpp"
 #include "sigdet_phase.hpp"
+#include "sigdet_pivot_app.hpp"
 #include "apps/analog_audio_app.hpp"
 #include "apps/ui_freqman.hpp"
 #include "ui_textentry.hpp"
@@ -40,6 +41,7 @@
 
 #include <cstring>
 #include <new>
+#include <type_traits>
 
 extern "C" {
 #include "usb_serial_endpoints.h"
@@ -53,6 +55,10 @@ using namespace portapack;
 
 namespace ui::external_app::signature_detect {
 namespace {
+
+/* The state file of a pivot (sigdet_resume.hpp): the app's own folder, not
+ * /SETTINGS. */
+constexpr char kResumePath[] = "/SIGDET/RESUME.BIN";
 
 /* Time base of the Tracker: seconds since boot. */
 uint32_t clock_s() {
@@ -224,6 +230,14 @@ void DetectionList::sync() {
     rows_.sync_front(tracker_.all_begin(), tracker_.all_end(), [](const Entity& e) { return e.id; }, rows_.busy(chTimeNow()));
     tracker_.set_keep(rows_.selected());
     set_focusable(!rows_.empty());
+}
+
+bool DetectionList::select_key(Entity::Key key) {
+    sync();
+    if (!rows_.select(key)) return false;
+    tracker_.set_keep(rows_.selected());
+    set_dirty();
+    return true;
 }
 
 /* The cursor moved (the user: no rows come in for a while). */
@@ -637,8 +651,10 @@ SignatureDetectView::SignatureDetectView(NavigationView& nav)
 SignatureDetectView::~SignatureDetectView() {
     memcpy(&opts_, &opt_.alert, sizeof(opts_)); /* settings_ saves it after this */
     /* The survey's last summaries and a STOP row while PSDT's RAM (the
-     * tables) is still there; then the file is closed (synced). */
-    stop_row(exit_why_);
+     * tables) is still there; then the file is closed (synced). Leaving for
+     * another app with a state file: no STOP, the next instance goes on in
+     * the same file (its RESUME row). */
+    if (!pivot_saved_) stop_row(exit_why_);
     close_log();
     sig_mem_ = nullptr;
     rtc_time::signal_tick_second -= tick_token_;
@@ -818,7 +834,8 @@ void SignatureDetectView::open_log() {
         log_line(kCsvHeader);
         log_rows_ = 0; /* rows= (STOP, HB2): this file's rows after the header */
     }
-    start_row(log_fail_ ? "REOPEN" : "START");
+    start_row(log_fail_ ? "REOPEN" : (resume_log_ ? "RESUME" : "START"));
+    resume_log_ = false;
     hb_s_ = now_s();
     refresh_status();
 }
@@ -974,7 +991,7 @@ bool SignatureDetectView::manual_position(saved_position::Position& p) const {
 }
 
 void SignatureDetectView::start_row(const char* event) {
-    char row[200];
+    char row[240];
     Fmt f{row, sizeof(row)};
     row_begin(f, event, "");
     f.s(",,").s(sig_name_.c_str(), Fmt::Esc::Csv).s(",,,,,,,,format=2;fw=");
@@ -987,6 +1004,8 @@ void SignatureDetectView::start_row(const char* event) {
     f.s(";class=").s(sig_name_.c_str(), Fmt::Esc::Kv).s(";part=").d(log_part_);
     if (sig_unlisted_) f.s(";unlisted=").d(sig_unlisted_); /* class files past kSigMaxClasses */
     f.s(";lna=").d(receiver_model.lna()).s(";vga=").d(receiver_model.vga()).s(";amp=").d(receiver_model.rf_amp());
+    /* back from another app: how long this app was away, and where it went */
+    if (!strcmp(event, "RESUME")) f.s(";gap_ms=").d(static_cast<int32_t>(uptime_ms() - resume_saved_ms_)).s(";from=").s(sigdet::open_key(static_cast<sigdet::OpenApp>(resume_app_)));
     log_line(row);
 }
 
@@ -2071,10 +2090,27 @@ void SignatureDetectView::on_frame_sync() {
     }
     if (sig_file_ && !sig_loaded_ && !sig_load_failed_ && sig_mem_ && !SigdetMapView::alive()) load_class();
     if (pat_load_pending_ && !sig_file_) load_patterns();
+    /* A start from the menu: a state file left by a pivot whose way back
+     * never ran (Home from the other app, power off) goes. */
+    if (!fresh_checked_) {
+        fresh_checked_ = true;
+        if (!resume_asked_) delete_file(std::filesystem::path{kResumePath, kResumePath + sizeof(kResumePath) - 1});
+    }
     if (log_open_ && !SigdetMapView::alive() && !sig_scan_pending_) open_log(); /* not into the heap an open map still needs */
-    /* Back from the Audio app: the Fox Hunt on the target it listened to,
-     * once the log is open (its FOX_START row goes into the new file). */
-    if (resume_pending_ && !log_open_ && !sig_scan_pending_) {
+    if (resume_report_ && !log_open_ && !sig_scan_pending_) {
+        resume_report_ = false;
+        restore_row(resume_fail_, nullptr);
+    }
+    /* Back from another app with a valid state file: the list once the class
+     * is loaded (its CRC known) and the log open (the RESTORE row after the
+     * RESUME row), then the screen it left. */
+    if (resume_state_ == RESUME_WAIT && sig_mem_ && !sig_scan_pending_ && !log_open_ && (!sig_file_ || sig_loaded_ || sig_load_failed_) &&
+        !SigdetMapView::alive())
+        apply_resume();
+    /* Back from another app without a valid state file: the Fox Hunt on the
+     * target it left from, once the log is open (its FOX_START row goes into
+     * the new file). */
+    if (resume_pending_ && resume_state_ == RESUME_NONE && !log_open_ && !sig_scan_pending_) {
         resume_pending_ = false;
         open_track(resume_target_);
     }
@@ -2773,6 +2809,7 @@ void SignatureDetectView::load_class() {
     if (scan_) scan_memory(false, Tracker::DROP_CLASS);
     nb_chan_memory(false);
     sig_loaded_ = true;
+    sig_crc_ = 0;
     Fmt{m.cls.name, sizeof(m.cls.name)}.s(sig_name_.c_str());
     char path[48];
     Fmt{path, sizeof(path)}.s(sd_root()).s("/SIGS/").s(sig_name_.c_str()).s(".TXT");
@@ -2783,13 +2820,16 @@ void SignatureDetectView::load_class() {
         sig_load_failed_ = true;
     } else {
         char buf[64];
+        uint32_t crc = 0;
         for (size_t total = 0; total < 32768;) {
             const auto r = f.read(buf, sizeof(buf));
             if (!r || r.value() == 0) break;
             parser.feed(buf, r.value());
+            crc = crc32_update(crc, buf, r.value());
             total += r.value();
         }
         parser.finish();
+        sig_crc_ = crc; /* the state file of a pivot belongs to this content (sigdet_resume.hpp) */
     }
     parser.~SigParser();
     pat_scan_.reset();
@@ -3465,17 +3505,21 @@ void SignatureDetectView::refresh_map() {
 
 DetailView::DetailView(NavigationView& nav, SignatureDetectView& main, Entity::Key key)
     : main_{main}, key_{key} {
-    add_children({&text_, &button_map_, &button_track_, &button_cap_, &button_back_});
-    /* Capture this detection's signal: Signature Detect closes, the capture view
-     * opens preset to it. */
-    button_cap_.on_select = [this, &nav](Button&) {
+    add_children({&text_, &button_map_, &button_track_, &button_open_, &button_back_});
+    /* Open in app (sigdet_open.hpp): the app the rule names, else Audio
+     * (listen=), else Capture (the detection's signal, the capture view).
+     * Signature Detect hands over (state file) and Back from the app returns
+     * to this view on the same entry. */
+    button_open_.on_select = [this, &nav](Button&) {
         auto& main = main_;
         auto& n = nav;
-        const Entity* e = main_.tracker_.find_key(key_);
-        CaptureContext c{};
-        if (!e || !main_.capture_of(*e, c)) return;
+        const Entity::Key key = key_;
+        const Entity* e = main_.tracker_.find_key(key);
+        if (!e) return;
+        const sigdet::OpenApp app = main_.open_for(*e);
+        if (app == sigdet::OpenApp::None) return;
         n.pop();
-        main.capture(c);
+        main.open_in(app, key);
     };
     /* Fox hunt on this detection (its frequency, its BLE address or rule):
      * this view goes first (heap), the fox hunt view then returns to the
@@ -3503,11 +3547,23 @@ DetailView::DetailView(NavigationView& nav, SignatureDetectView& main, Entity::K
     button_back_.on_select = [&nav](Button&) {
         nav.pop();
     };
+    show_open();
     refresh();
 }
 
 DetailView::~DetailView() {
     main_.detail_ = nullptr;
+}
+
+/* The open button says where it goes (hidden when nowhere). */
+void DetailView::show_open() {
+    const Entity* e = main_.tracker_.find_key(key_);
+    const sigdet::OpenApp app = e ? main_.open_for(*e) : sigdet::OpenApp::None;
+    if (app == open_ && (app != sigdet::OpenApp::None || button_open_.hidden())) return;
+    open_ = app;
+    button_open_.set_text(sigdet::open_label(app));
+    button_open_.hidden(app == sigdet::OpenApp::None);
+    set_dirty();
 }
 
 void DetailView::focus() {
@@ -4199,14 +4255,14 @@ const sigdet::hfband::Segment* SignatureDetectView::band_segment(uint32_t f_khz)
 }
 
 /* Hand-off to the stock Audio app (sigdet::listen_handoff): a LISTEN row,
- * then this app closes as at an exit (STOP why=listen; its view goes first,
- * then Audio starts its own baseband and loads its own settings). Back from
- * the Audio app opens a new instance of this app on the same Fox Hunt
- * target: the detection list, the survey and the log session start again
- * (the Audio app needs the M0 heap this app holds, and its baseband images
- * overwrite the M4 RAM this app keeps its tables in). Home from the Audio
- * app goes home. */
-void SignatureDetectView::listen(const TrackTarget& t) {
+ * then this app leaves (leave(): the state file, the log left open for the
+ * next instance) and Audio starts its own baseband and loads its own
+ * settings. Back from the Audio app opens a new instance of this app that
+ * takes up the session: the list, the log file, and the screen it left (the
+ * Fox Hunt on the same target, or the Detection view). Without a state file
+ * (the card failed) as before build 23: a fresh session on the same Fox Hunt
+ * target. Home from the Audio app goes home. */
+void SignatureDetectView::listen(const TrackTarget& t, uint8_t screen, Entity::Key view_key) {
     const sigdet::Listen l = listen_for(t);
     const uint64_t f_hz = static_cast<uint64_t>(t.f_khz) * 1000; /* up to 7.25 GHz: past a uint32 */
     if (log_on()) {
@@ -4227,17 +4283,411 @@ void SignatureDetectView::listen(const TrackTarget& t) {
         log_line(row);
     }
     exit_why_ = "listen";
-    const TrackTarget back = t;
-    sigdet::listen_handoff(nav_, f_hz, l, [back](NavigationView& nav) {
-        auto* v = nav.push<SignatureDetectView>();
-        v->resume_fox(back);
-    });
+    auto back = leave(sigdet::OpenApp::Audio, screen, view_key, screen == RS_FOX ? &t : nullptr);
+    sigdet::listen_handoff(nav_, f_hz, l, back);
     /* this view is gone */
 }
 
-void SignatureDetectView::resume_fox(const TrackTarget& t) {
-    resume_target_ = t;
-    resume_pending_ = true;
+/* ---------------------------------------------------------------- open in app */
+
+/* The bandwidth a detection was found in, kHz (open_hz: a channel or a
+ * band), 0 unknown. */
+uint16_t SignatureDetectView::open_bw_khz(const Entity& e) const {
+    if (e.kind == Kind::Scan || e.kind == Kind::Rf) return static_cast<uint16_t>(e.bw_khz > 0xFFFF ? 0xFFFF : e.bw_khz);
+    if (!sig_ready()) return 0;
+    const SigClass& c = sig_mem_->cls;
+    if (e.kind == Kind::Sig && (e.sources & SRC_RF) && e.why < c.nnb) return c.nb[e.why].bw_khz;
+    if (e.kind == Kind::Fsk && e.mac[4] < c.nfsk) return c.fsk[e.mac[4]].bw_khz;
+    if (e.kind == Kind::Zwave && c.zw_rule >= 0 && c.zw_rule < c.nfsk) return c.fsk[c.zw_rule].bw_khz;
+    return 0;
+}
+
+/* The app the detection's open button opens (sigdet::open_pick): its rule's
+ * open= (NB, BLE, FSK, ZW rules; SCAN lines for interference findings) when
+ * this build can start it, else Audio for a rule with listen=, else Capture,
+ * else none. Audio needs a frequency target, Capture a capture context. */
+sigdet::OpenApp SignatureDetectView::open_for(const Entity& e) {
+    using sigdet::OpenApp;
+    uint8_t rule = 0;
+    bool has_listen = false;
+    if (sig_ready()) {
+        const SigClass& c = sig_mem_->cls;
+        if (e.kind == Kind::Sig && (e.sources & SRC_RF) && e.why < c.nnb) {
+            rule = c.nb[e.why].open;
+            has_listen = c.nb[e.why].listen != 0;
+        } else if (e.kind == Kind::Sig && e.why < c.nble) {
+            rule = c.ble[e.why].open;
+        } else if (e.kind == Kind::Fsk && e.mac[4] < c.nfsk) {
+            rule = c.fsk[e.mac[4]].open;
+        } else if (e.kind == Kind::Zwave && c.zw_rule >= 0 && c.zw_rule < c.nfsk) {
+            rule = c.fsk[c.zw_rule].open;
+        } else if (e.kind == Kind::Scan) {
+            rule = c.scan_open;
+        }
+    }
+    const OpenApp want = rule < static_cast<uint8_t>(OpenApp::Count) ? static_cast<OpenApp>(rule) : OpenApp::None;
+    uint32_t avail = 0;
+    TrackTarget t{};
+    if (target_of(e, t) && t.kind == TrackTarget::FREQ) avail |= sigdet::open_bit(OpenApp::Audio);
+    CaptureContext c{};
+    if (capture_of(e, c) && c.f_hz) avail |= sigdet::open_bit(OpenApp::Capture);
+    if (want != OpenApp::None && want != OpenApp::Audio && want != OpenApp::Capture && sigdet::pivot_app_available(want)) avail |= sigdet::open_bit(want);
+    return sigdet::open_pick(want, has_listen, avail);
+}
+
+/* The Detection view of key went first (its button). Audio and Capture as
+ * Listen and Cap; any other app through sigdet::pivot_launch with a PIVOT
+ * row (as LISTEN: label, app, frequency handed, bw). */
+void SignatureDetectView::open_in(sigdet::OpenApp app, Entity::Key key) {
+    using sigdet::OpenApp;
+    const Entity* e = tracker_.find_key(key);
+    if (!e || app == OpenApp::None) return;
+    if (app == OpenApp::Audio) {
+        TrackTarget t{};
+        if (target_of(*e, t) && t.kind == TrackTarget::FREQ) listen(t, RS_DETAIL, key);
+        return;
+    }
+    if (app == OpenApp::Capture) {
+        CaptureContext c{};
+        if (capture_of(*e, c)) capture(c, RS_DETAIL, key);
+        return;
+    }
+    TrackTarget t{};
+    const bool freq = target_of(*e, t) && t.kind == TrackTarget::FREQ;
+    const uint64_t f_hz = freq ? static_cast<uint64_t>(t.f_khz) * 1000 : 0;
+    const uint16_t bw = open_bw_khz(*e);
+    if (log_on()) {
+        char name[24];
+        entity_name(*e, name, sizeof(name));
+        const uint64_t handed = sigdet::open_hz(app, f_hz, bw);
+        char row[160];
+        Fmt f{row, sizeof(row)};
+        row_begin(f, "PIVOT", "M");
+        f.c(',').d(static_cast<int32_t>(t.f_khz)).c(',').s(name, Fmt::Esc::Csv).c(',').s(sigdet::open_key(app)).c(',').d(static_cast<int32_t>(t.f_khz)).c(',').d(bw);
+        f.s(",,,,,app=").s(sigdet::open_key(app)).s(";tuned_khz=").d(static_cast<int32_t>(handed / 1000));
+        log_line(row);
+    }
+    exit_why_ = "pivot";
+    auto back = leave(app, RS_DETAIL, key, nullptr);
+    auto& nav = nav_;
+    sigdet::pivot_launch(nav, app, f_hz, bw, back);
+    /* this view is gone */
+}
+
+/* The firmware build, for the state file: a file is read only by the build
+ * that wrote it (raw structs). */
+uint32_t SignatureDetectView::fw_hash() {
+#ifdef VERSION_STRING
+    static constexpr char kId[] = VERSION_STRING " " __DATE__ " " __TIME__;
+#else
+    static constexpr char kId[] = "? " __DATE__ " " __TIME__;
+#endif
+    return crc32_update(0, kId, sizeof(kId) - 1);
+}
+
+/* The lent RAM tables that go into the state file: SigMemory from nb_last
+ * on (NB hit counts, BLE and energy survey, Z-Wave networks, FSK rules
+ * seen, the row budget); not the class (loaded again, CRC checked) nor the
+ * NB rules' per-dwell state. */
+uint8_t* SignatureDetectView::survey_block(uint32_t& bytes) const {
+    bytes = 0;
+    if (!sig_mem_) return nullptr;
+    bytes = static_cast<uint32_t>(sizeof(SigMemory) - offsetof(SigMemory, nb_last));
+    return reinterpret_cast<uint8_t*>(sig_mem_) + offsetof(SigMemory, nb_last);
+}
+
+namespace {
+
+/* The state file through FatFs in pieces that never take its direct sector
+ * path (log_chunk: the SD DMA wants word aligned buffers). */
+struct ResumeFileSink {
+    File& f;
+    bool write(const void* p, size_t n) {
+        const uint8_t* b = static_cast<const uint8_t*>(p);
+        while (n) {
+            const size_t k = log_chunk(static_cast<uint32_t>(f.tell()), n);
+            const auto r = f.write(b, k);
+            if (r.is_error() || r.value() != k) return false;
+            b += k;
+            n -= k;
+        }
+        return true;
+    }
+};
+
+struct ResumeFileSource {
+    File& f;
+    bool read(void* p, size_t n) {
+        uint8_t* b = static_cast<uint8_t*>(p);
+        while (n) {
+            const size_t k = log_chunk(static_cast<uint32_t>(f.tell()), n);
+            const auto r = f.read(b, k);
+            if (!r || r.value() != k) return false;
+            b += k;
+            n -= k;
+        }
+        return true;
+    }
+};
+
+uint32_t pivot_seq = 0; /* pivots since boot: part of each token */
+
+}  // namespace
+
+/* Writes /SIGDET/RESUME.BIN (sigdet_resume.hpp). The File and the header
+ * from the heap (~0.8 KB, freed at once); entities, records and tables are
+ * written from where they are. False: no heap or a write failed (the file
+ * is deleted). */
+bool SignatureDetectView::save_resume(sigdet::OpenApp app, uint8_t screen, Entity::Key view_key, const TrackTarget* fox, uint32_t token) {
+    struct Work {
+        File file{};
+        ResumeHeader h{};
+    };
+    void* const mem = chHeapAlloc(nullptr, sizeof(Work));
+    if (!mem) return false;
+    Work* w = new (mem) Work{};
+    ResumeHeader& h = w->h;
+    h.token = token;
+    h.fw_hash = fw_hash();
+    h.saved_ms = uptime_ms();
+    h.saved_s = now_s();
+    h.class_crc = sig_file_ ? sig_crc_ : 0;
+    h.list_key = list_.selected_key();
+    h.view_key = view_key;
+    h.screen = screen;
+    h.app = static_cast<uint8_t>(app);
+    if (fox) h.fox = *fox;
+    Fmt{h.cls, sizeof(h.cls)}.s(sig_name_.c_str());
+    if (log_) {
+        h.flags |= RF_LOG;
+        Fmt{h.log_name, sizeof(h.log_name)}.s(log_name_);
+        h.log_part = log_part_;
+        h.log_rows = log_rows_;
+        h.log_lost = log_lost_;
+        h.log_errs = log_errs_;
+    }
+    uint32_t survey_bytes = 0;
+    const uint8_t* survey = survey_block(survey_bytes);
+    ensure_directory(std::filesystem::path{"/SIGDET"});
+    const std::filesystem::path path{kResumePath, kResumePath + sizeof(kResumePath) - 1};
+    bool ok = !w->file.create(path).is_valid();
+    if (ok) {
+        ResumeFileSink sink{w->file};
+        ok = resume_write(sink, h, tracker_, survey, survey_bytes);
+        if (ok) ok = !w->file.sync().is_valid();
+    }
+    w->~Work(); /* closed */
+    chHeapFree(mem);
+    if (!ok) delete_file(path);
+    return ok;
+}
+
+/* Before any hand-off (the caller has written its LISTEN / PIVOT row). */
+std::function<void(NavigationView&)> SignatureDetectView::leave(sigdet::OpenApp app, uint8_t screen, Entity::Key view_key, const TrackTarget* fox) {
+    tracker_.prepare_pivot(); /* SCN_DROP rows (why=pivot) for scan findings */
+    const uint32_t token = (uptime_ms() * 2654435761u) ^ (++pivot_seq << 24) ^ 0x5D;
+    pivot_saved_ = token && save_resume(app, screen, view_key, fox, token);
+    const bool has_fox = fox != nullptr;
+    const TrackTarget f = fox ? *fox : TrackTarget{};
+    const uint32_t tok = pivot_saved_ ? token : 0;
+    return [tok, has_fox, f](NavigationView& nav) {
+        nav.push<SigdetReturnView>(tok, has_fox, f);
+    };
+}
+
+/* Pass 1 (sigdet_resume.hpp resume_verify): right after this instance was
+ * pushed by the way back, before its first frame. A valid file: the log name
+ * and counters of the session (the next open_log appends to that file, its
+ * first row RESUME), the rest once the class is loaded (apply_resume). Else
+ * the file goes and this is a fresh session (the Fox Hunt target, if the app
+ * left from it, still opens). */
+void SignatureDetectView::resume_session(uint32_t token, bool has_fox, const TrackTarget& fox) {
+    resume_asked_ = true;
+    if (has_fox) {
+        resume_target_ = fox;
+        resume_pending_ = true;
+    }
+    const std::filesystem::path path{kResumePath, kResumePath + sizeof(kResumePath) - 1};
+    struct Work {
+        File file{};
+        ResumeHeader h{};
+    };
+    void* const mem = chHeapAlloc(nullptr, sizeof(Work));
+    ResumeStatus st = RES_IO;
+    if (mem) {
+        Work* w = new (mem) Work{};
+        if (!token || w->file.open(path).is_valid()) {
+            st = RES_NO_FILE;
+        } else {
+            uint32_t survey_bytes = 0;
+            /* sig_mem_ is not there yet: the table size this build has */
+            survey_bytes = static_cast<uint32_t>(sizeof(SigMemory) - offsetof(SigMemory, nb_last));
+            static_assert(std::is_standard_layout<SigMemory>::value, "SigMemory: offsetof");
+            const ResumeExpect x{fw_hash(), token, now_s(), sig_name_.c_str(), survey_bytes};
+            ResumeFileSource src{w->file};
+            st = resume_verify(src, w->h, x, w->file.size());
+        }
+        if (st == RES_OK) {
+            const ResumeHeader& h = w->h;
+            resume_state_ = RESUME_WAIT;
+            resume_token_ = token;
+            resume_class_crc_ = h.class_crc;
+            resume_saved_s_ = h.saved_s;
+            resume_saved_ms_ = h.saved_ms;
+            resume_screen_ = h.screen;
+            resume_app_ = h.app;
+            resume_list_key_ = h.list_key;
+            resume_view_key_ = h.view_key;
+            if (h.screen == RS_FOX) {
+                resume_target_ = h.fox;
+            }
+            resume_pending_ = false; /* the screen comes with the list */
+            if ((h.flags & RF_LOG) && log_on() && h.log_name[0]) {
+                Fmt{log_name_, sizeof(log_name_)}.s(h.log_name);
+                log_part_ = h.log_part;
+                log_rows_ = h.log_rows;
+                log_lost_ = h.log_lost;
+                log_errs_ = h.log_errs;
+                resume_log_ = true;
+            }
+            tracker_.restore_counts(h.evictions, h.requeues);
+            tracker_.reserve_keys(h.next_key); /* before the first detection */
+        }
+        w->~Work();
+        chHeapFree(mem);
+    }
+    if (st != RES_OK) {
+        if (st != RES_NO_FILE || token) delete_file(path);
+        resume_fail_ = st;
+        resume_report_ = true;
+    }
+}
+
+/* Pass 2 (resume_apply): the class is loaded. The class file must be the
+ * one the session had (CRC); then the entities, the tables, the screen. The
+ * file goes either way. */
+void SignatureDetectView::apply_resume() {
+    resume_state_ = RESUME_NONE;
+    const std::filesystem::path path{kResumePath, kResumePath + sizeof(kResumePath) - 1};
+    ResumeStatus st = RES_OK;
+    ResumeApplied a{};
+    if ((sig_file_ ? sig_crc_ : 0) != resume_class_crc_ || (sig_file_ && sig_load_failed_)) st = RES_CLASS;
+    struct Work {
+        File file{};
+        ResumeHeader h{};
+        ResumeScratch scratch{};
+    };
+    void* const mem = st == RES_OK ? chHeapAlloc(nullptr, sizeof(Work)) : nullptr;
+    if (st == RES_OK && !mem) st = RES_IO;
+    if (mem) {
+        Work* w = new (mem) Work{};
+        uint32_t survey_bytes = 0;
+        uint8_t* survey = survey_block(survey_bytes);
+        const ResumeExpect x{fw_hash(), resume_token_, now_s(), sig_name_.c_str(), survey_bytes};
+        if (w->file.open(path).is_valid()) {
+            st = RES_NO_FILE;
+        } else {
+            /* pass 1 again (the header to compare, the CRC), then from the start */
+            ResumeFileSource src{w->file};
+            const uint64_t size = w->file.size();
+            st = resume_verify(src, w->h, x, size);
+            if (st == RES_OK && w->file.seek(0).is_error()) st = RES_IO;
+            if (st == RES_OK) {
+                const uint32_t now = now_s();
+                const uint32_t gap = now - resume_saved_s_;
+                st = resume_apply(src, w->h, tracker_, now, gap, survey, survey_bytes, w->scratch, a);
+                if (a.survey) {
+                    if (st == RES_OK) {
+                        sig_mem_->ble.relocated();
+                    } else {
+                        /* half written: the tables start again */
+                        new (&sig_mem_->ble) BleSurvey{};
+                        new (&sig_mem_->nrg) NrgSurvey{};
+                        new (&sig_mem_->zw) ZwNets{};
+                        new (&sig_mem_->budget) RowBudget{};
+                        for (auto& seen : sig_mem_->fsk) seen = FskSeen{};
+                        for (size_t i = 0; i < kSigMaxNb; i++) {
+                            sig_mem_->nb_last[i] = NbResult{};
+                            sig_mem_->nb_hits[i] = 0;
+                            sig_mem_->nb_chans_on[i] = 0;
+                            sig_mem_->nb_chans_row_s[i] = 0;
+                            sig_mem_->nb_hit_s[i] = 0;
+                        }
+                    }
+                }
+            }
+        }
+        w->~Work();
+        chHeapFree(mem);
+    }
+    delete_file(path);
+    restore_row(st, st == RES_OK ? &a : nullptr);
+    list_.set_dirty();
+    if (st != RES_OK) {
+        /* the list stays empty; the Fox Hunt target still opens */
+        if (resume_screen_ == RS_FOX) open_track(resume_target_);
+        return;
+    }
+    if (resume_list_key_ != Entity::invalid_key) list_.select_key(resume_list_key_);
+    if (resume_screen_ == RS_FOX) {
+        open_track(resume_target_);
+    } else if (resume_screen_ == RS_DETAIL && tracker_.find_key(resume_view_key_)) {
+        list_.select_key(resume_view_key_);
+        detail_ = nav_.push<DetailView>(*this, resume_view_key_);
+    }
+}
+
+/* RESTORE: what came back from the state file (live, ghosts, Remote ID
+ * records, the tables, the screen), or why nothing did (status=...). */
+void SignatureDetectView::restore_row(uint8_t status, const ResumeApplied* a) {
+    if (!log_on()) return;
+    char row[160];
+    Fmt f{row, sizeof(row)};
+    row_begin(f, "RESTORE", "");
+    f.s(",,").s(sig_name_.c_str(), Fmt::Esc::Csv).s(",,,,,,,,status=").s(resume_status_name(status));
+    if (a) {
+        static constexpr const char* kScreens[3] = {"list", "detail", "fox"};
+        f.s(";live=").d(a->live).s(";ghosts=").d(a->ghosts).s(";rid=").d(a->recs).s(";skipped=").d(a->skipped).s(";survey=").d(a->survey ? 1 : 0);
+        f.s(";screen=").s(kScreens[resume_screen_ <= RS_FOX ? resume_screen_ : 0]).s(";gap_s=").d(static_cast<int32_t>(now_s() - resume_saved_s_));
+    }
+    log_line(row);
+}
+
+/* ---------------------------------------------------------------- the way back */
+
+SigdetReturnView::SigdetReturnView(NavigationView& nav, uint32_t token, bool has_fox, const TrackTarget& fox)
+    : nav_{nav}, token_{token}, has_fox_{has_fox}, fox_{fox} {
+    add_children({&text_});
+}
+
+SigdetReturnView::~SigdetReturnView() {
+    delete reg_;
+}
+
+/* Shown on top (painted): from the event loop, outside the navigation that
+ * put it here, the message brings Signature Detect back. */
+void SigdetReturnView::on_show() {
+    View::on_show();
+    if (reg_) return;
+    reg_ = new MessageHandlerRegistration{Message::ID::SignatureDetectResume, [this](Message* const) { this->resume(); }};
+    SignatureDetectResumeMessage m{};
+    EventDispatcher::send_message(m);
+}
+
+/* Covered (the app replaced itself above it) or going: no handler. */
+void SigdetReturnView::on_hide() {
+    delete reg_;
+    reg_ = nullptr;
+    View::on_hide();
+}
+
+void SigdetReturnView::resume() {
+    auto& nav = nav_;
+    const uint32_t token = token_;
+    const bool has_fox = has_fox_;
+    const TrackTarget fox = fox_;
+    auto* v = nav.replace<SignatureDetectView>(); /* this view (and the handler running now) goes first */
+    v->resume_session(token, has_fox, fox);
 }
 
 void SignatureDetectView::on_meter(const SignatureDetectMeterMessage& message) {
@@ -4448,8 +4898,9 @@ TrackView::TrackView(NavigationView& nav, SignatureDetectView& main, const Track
         main_.capture_base(c, target_.kind == TrackTarget::FREQ ? "fox" : (target_.kind == TrackTarget::ZW_NET ? "zwave" : (target_.kind == TrackTarget::FSK_RULE ? "fsk" : "ble")), target_.label,
                            main_.uptime_ms());
         main_.capture_of_target(target_, c);
+        const TrackTarget t = target_;
         n.pop();
-        main.capture(c);
+        main.capture(c, RS_FOX, Entity::invalid_key, &t);
     };
     stats_.clear(main_.uptime_ms());
     hop_ms_ = main_.uptime_ms();
@@ -5057,9 +5508,14 @@ bool SignatureDetectView::capture_of(const Entity& e, CaptureContext& c) const {
 /* This app closes (log STOP, baseband down) and the capture view opens with
  * the stock capture baseband. c lives on this function's stack, so it
  * outlives this view's destruction inside replace(). */
-void SignatureDetectView::capture(CaptureContext c) {
+void SignatureDetectView::capture(CaptureContext c, uint8_t screen, Entity::Key view_key, const TrackTarget* fox) {
     if (!c.f_hz) return;
-    nav_.replace<SigdetCaptureView>(c);
+    exit_why_ = "capture";
+    auto back = leave(sigdet::OpenApp::Capture, screen, view_key, fox);
+    auto& nav = nav_;
+    nav.replace<SigdetCaptureView>(c);
+    /* this view is gone; Back (or the capture view's Detect button) comes back to it */
+    sigdet::set_way_back(nav, back);
 }
 
 /* ---------------------------------------------------------------- target picker */
@@ -5300,7 +5756,7 @@ SigdetCaptureView::SigdetCaptureView(NavigationView& nav, const CaptureContext& 
     freqman_set_bandwidth_option(SPEC_MODULATION, option_rate_);
     option_rate_.on_change = [this](size_t, OptionsField::value_t v) { on_rate(static_cast<uint32_t>(v)); };
     button_dd_.on_select = [this](Button&) {
-        nav_.replace<SignatureDetectView>(); /* back to detecting (this view goes first) */
+        nav_.pop(); /* back to detecting: the way back (on_pop) brings the session back */
     };
 #ifdef PRALINE
     receiver_model.set_narrowband_capture_enabled(true);

@@ -10,7 +10,7 @@ NB,label=Mesh 925.375,kind=mesh,f=925.375,bw=250,db=10,valid=real
 NB,label=Mesh 906.875,kind=mesh,f=906.875,bw=250,db=10,valid=doc
 # Utility meters / FHSS FSK devices: ~7 ms bursts, 60-150 kHz wide, a new
 # frequency each time, anywhere in 911-921 MHz (seen in test recordings).
-NB,label=Meter FHSS,kind=meter,f=916,bw=10000,db=12,duty=1-60,valid=real
+NB,label=Meter FHSS,kind=meter,f=916,bw=10000,db=12,duty=1-60,valid=real,open=ert
 # Z-Wave frame receiver: checksum-valid R1 frames (9.6 kb/s) on 908.42 MHz, seen
 # 2026-11-12 on a test network (real). It takes a
 # 1.5 s dwell in each cycle; the NB rules below are the energy fallback.

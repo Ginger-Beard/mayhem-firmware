@@ -16,7 +16,7 @@ NB,label=NOAA WX 162.525,kind=radio,f=162.525,bw=12,db=8,duty=80-100,valid=doc,l
 NB,label=NOAA WX 162.550,kind=radio,f=162.550,bw=12,db=8,duty=80-100,valid=doc,listen=nfm
 # AIS channel B (ship positions): 26.7 ms bursts, GMSK 9600 b/s. Channel A
 # (161.975) is just below this band.
-NB,label=AIS 162.025,kind=radio,f=162.025,bw=16,db=8,duty=1-60,valid=doc
+NB,label=AIS 162.025,kind=radio,f=162.025,bw=16,db=8,duty=1-60,valid=doc,open=ais
 #
 # Marine VHF: channel 16 (distress and calling) and channel 70 (digital
 # selective calling bursts).

@@ -9,5 +9,5 @@
 # spacing reach the survey log only (tick Survey): by energy alone a steady
 # interferer and a licensed transmitter look the same. What it cannot see:
 # /SIGDET/README.TXT, SCAN.
-SCAN,lo=30,hi=6000,res=81.5,looks=4
-SCAN,lo=1.5,hi=30,res=5,looks=4,fft=2048
+SCAN,lo=30,hi=6000,res=81.5,looks=4,open=rfihunt
+SCAN,lo=1.5,hi=30,res=5,looks=4,fft=2048,open=rfihunt
