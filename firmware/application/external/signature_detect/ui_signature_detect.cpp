@@ -522,6 +522,7 @@ void TextLines::getAccessibilityText(std::string& result) {
 
 namespace {
 void pivot_settings_restore(); /* below, with the hand-off */
+void pivot_settings_note();
 }  // namespace
 
 SignatureDetectView::SignatureDetectView(NavigationView& nav)
@@ -4396,7 +4397,7 @@ void SignatureDetectView::listen(const TrackTarget& t, uint8_t screen, Entity::K
     }
     exit_why_ = "listen";
     auto back = leave(sigdet::OpenApp::Audio, screen, view_key, screen == RS_FOX ? &t : nullptr);
-    sigdet::listen_handoff(nav_, f_hz, l, back);
+    sigdet::listen_handoff(nav_, f_hz, l, back, &pivot_settings_note);
     /* this view is gone */
 }
 
@@ -4498,8 +4499,10 @@ void SignatureDetectView::pivot_to(sigdet::OpenApp app, const TrackTarget& t, ui
     exit_why_ = "pivot";
     auto back = leave(app, screen, key, fox);
     auto& nav = nav_;
-    sigdet::pivot_launch(nav, app, f_hz, bw, back);
-    /* this view is gone */
+    sigdet::pivot_launch(nav, app, f_hz, bw, back, &pivot_settings_note);
+    /* this view is gone: the app's settings file as handed over (Morse
+     * Radio's was written by the hand-off) */
+    pivot_settings_note();
 }
 
 /* The firmware build, for the state file: a file is read only by the build
@@ -4563,9 +4566,16 @@ uint32_t pivot_seq = 0; /* pivots since boot: part of each token */
 /* The settings file of the app a detection opened in, as it was before the
  * hand-off (sigdet::open_settings_stem): its first line is the stem, "-stem"
  * when the app had no settings file then; the file's bytes follow. Put back
- * when Signature Detect starts again: from the way back, after Home from the
- * app, after a power cycle. */
+ * when Signature Detect starts again (from the way back, after Home from the
+ * app, after a power cycle), but only while the app's file still holds what
+ * the visit left: kPivotSumPath has its size and CRC-32 as handed over
+ * (pivot_settings_keep, then pivot_to once the app runs: Morse Radio's file
+ * is written by the hand-off) and again when the app goes (its view
+ * destroyed, its settings saved: the way back's on_pop, Back or Home). A
+ * file changed since (the app opened from its menu and changed before the
+ * next start) stays as it is and the copy goes. */
 constexpr char kPivotKeepPath[] = "/SIGDET/PIVOT.INI";
+constexpr char kPivotSumPath[] = "/SIGDET/PIVOT.SUM";
 constexpr size_t kStemMax = 24;
 
 /* Two Files and a buffer from the heap (~1.2 KB, freed at once): the UI
@@ -4579,6 +4589,10 @@ struct KeepWork {
 
 std::filesystem::path keep_path() {
     return std::filesystem::path{kPivotKeepPath, kPivotKeepPath + sizeof(kPivotKeepPath) - 1};
+}
+
+std::filesystem::path sum_path() {
+    return std::filesystem::path{kPivotSumPath, kPivotSumPath + sizeof(kPivotSumPath) - 1};
 }
 
 std::filesystem::path settings_file(const char* stem) {
@@ -4606,30 +4620,149 @@ bool stem_ok(const char* s, size_t n) {
     return true;
 }
 
-/* The kept file back into /SETTINGS, then the copy goes. A copy that cannot
- * be put back now stays for the next start; one that does not hold together
- * goes. */
-void pivot_settings_restore() {
+/* The kept copy's first line (w->from, just opened): the stem into name,
+ * absent when the app had no file then; n the line's length. */
+bool keep_stem(KeepWork* w, char (&name)[kStemMax + 1], bool& absent, size_t& n) {
+    const auto r = w->from.read(w->buf, kStemMax + 2);
+    const size_t got = r ? static_cast<size_t>(r.value()) : 0;
+    n = 0;
+    while (n < got && w->buf[n] != '\n') n++;
+    absent = n && w->buf[0] == '-';
+    const char* stem = w->buf + (absent ? 1 : 0);
+    const size_t len = n - (absent ? 1 : 0);
+    if (n >= got || !stem_ok(stem, len)) return false;
+    memcpy(name, stem, len);
+    name[len] = 0;
+    return true;
+}
+
+/* What a settings file holds now, in a few bytes: present, size, CRC-32. */
+struct SettingsPrint {
+    bool present{false};
+    uint32_t size{0};
+    uint32_t crc{0};
+    bool operator==(const SettingsPrint& o) const { return present == o.present && (!present || (size == o.size && crc == o.crc)); }
+};
+
+/* False: the file is there but could not be read. w->to is closed after. */
+bool settings_print(KeepWork* w, const char* stem, SettingsPrint& p) {
+    p = SettingsPrint{};
+    const std::filesystem::path f = settings_file(stem);
+    if (!file_exists(f)) return true;
+    if (w->to.open(f).is_valid()) return false;
+    p.present = true;
+    bool ok = true;
+    for (;;) {
+        const auto r = w->to.read(w->buf, sizeof(w->buf));
+        if (!r) {
+            ok = false;
+            break;
+        }
+        if (r.value() == 0) break;
+        p.crc = crc32_update(p.crc, w->buf, r.value());
+        p.size += static_cast<uint32_t>(r.value());
+    }
+    w->to.close();
+    return ok;
+}
+
+/* kPivotSumPath for the kept copy's app: "stem size crc" (hex), or "stem -"
+ * when the app has no settings file now. Nothing without a kept copy. */
+void pivot_settings_note() {
     const std::filesystem::path keep = keep_path();
     if (!file_exists(keep)) return;
     void* const mem = chHeapAlloc(nullptr, sizeof(KeepWork));
     if (!mem) return;
     KeepWork* w = new (mem) KeepWork{};
+    char name[kStemMax + 1];
+    bool absent = false;
+    size_t n = 0;
+    SettingsPrint p{};
+    if (!w->from.open(keep).is_valid() && keep_stem(w, name, absent, n) && settings_print(w, name, p)) {
+        w->from.close();
+        if (!w->from.create(sum_path()).is_valid()) {
+            Fmt f{w->buf, sizeof(w->buf)};
+            f.s(name);
+            if (p.present) {
+                const uint8_t b[4] = {static_cast<uint8_t>(p.crc >> 24), static_cast<uint8_t>(p.crc >> 16), static_cast<uint8_t>(p.crc >> 8), static_cast<uint8_t>(p.crc)};
+                f.c(' ').d(static_cast<int32_t>(p.size)).c(' ').hex(b, 4);
+            } else
+                f.s(" -");
+            f.c('\n');
+            const size_t len = strlen(w->buf);
+            const auto r = w->from.write(w->buf, len);
+            if (r.is_error() || r.value() != len || w->from.sync().is_valid()) {
+                w->from.close();
+                delete_file(sum_path());
+            }
+        }
+    }
+    w->~KeepWork();
+    chHeapFree(mem);
+}
+
+/* The app's settings file still holds what kPivotSumPath says (what the
+ * visit left). No such note for this stem (a copy kept by an older build,
+ * or the note could not be written): true, as before. Unreadable now:
+ * unknown (decided at the next start). */
+enum class SumCheck : uint8_t { Same,
+                                Changed,
+                                Unknown };
+SumCheck pivot_settings_check(KeepWork* w, const char* stem) {
+    const std::filesystem::path sum = sum_path();
+    if (!file_exists(sum) || w->to.open(sum).is_valid()) return SumCheck::Same;
+    const auto r = w->to.read(w->buf, sizeof(w->buf) - 1);
+    w->to.close();
+    const size_t got = r ? static_cast<size_t>(r.value()) : 0;
+    w->buf[got] = 0;
+    const size_t len = strlen(stem);
+    if (got <= len || memcmp(w->buf, stem, len) != 0 || w->buf[len] != ' ') return SumCheck::Same;
+    SettingsPrint want{};
+    const char* q = w->buf + len + 1;
+    if (*q != '-') {
+        want.present = true;
+        for (; *q >= '0' && *q <= '9'; q++) want.size = want.size * 10 + static_cast<uint32_t>(*q - '0');
+        if (*q++ != ' ') return SumCheck::Same;
+        for (;; q++) {
+            const char c = *q;
+            const int v = c >= '0' && c <= '9' ? c - '0' : (c >= 'A' && c <= 'F' ? c - 'A' + 10 : (c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1));
+            if (v < 0) break;
+            want.crc = (want.crc << 4) | static_cast<uint32_t>(v);
+        }
+        if (*q != '\n') return SumCheck::Same;
+    }
+    SettingsPrint now{};
+    if (!settings_print(w, stem, now)) return SumCheck::Unknown;
+    return now == want ? SumCheck::Same : SumCheck::Changed;
+}
+
+/* The kept file back into /SETTINGS, then the copy goes; but a settings
+ * file changed since the visit (pivot_settings_check) stays as it is, and
+ * the copy goes. A copy that cannot be put back now (or a file that cannot
+ * be checked) stays for the next start; one that does not hold together
+ * goes. */
+void pivot_settings_restore() {
+    const std::filesystem::path keep = keep_path();
+    if (!file_exists(keep)) {
+        if (file_exists(sum_path())) delete_file(sum_path());
+        return;
+    }
+    void* const mem = chHeapAlloc(nullptr, sizeof(KeepWork));
+    if (!mem) return;
+    KeepWork* w = new (mem) KeepWork{};
     bool done = true;
     if (!w->from.open(keep).is_valid()) {
-        const auto r = w->from.read(w->buf, kStemMax + 2);
+        char name[kStemMax + 1];
+        bool absent = false;
         size_t n = 0;
-        const size_t got = r ? static_cast<size_t>(r.value()) : 0;
-        while (n < got && w->buf[n] != '\n') n++;
-        const bool absent = n && w->buf[0] == '-';
-        const char* stem = w->buf + (absent ? 1 : 0);
-        const size_t len = n - (absent ? 1 : 0);
-        if (n < got && stem_ok(stem, len)) {
-            char name[kStemMax + 1];
-            memcpy(name, stem, len);
-            name[len] = 0;
+        if (keep_stem(w, name, absent, n)) {
+            const SumCheck c = pivot_settings_check(w, name);
             const std::filesystem::path dst = settings_file(name);
-            if (absent) {
+            if (c == SumCheck::Unknown) {
+                done = false;
+            } else if (c == SumCheck::Changed) {
+                /* changed since the visit: left as it is */
+            } else if (absent) {
                 if (file_exists(dst)) done = !delete_file(dst).code();
             } else {
                 done = !w->from.seek(n + 1).is_error() && !w->to.create(dst).is_valid() && copy_rest(w->from, w->to, w->buf, sizeof(w->buf)) && !w->to.sync().is_valid();
@@ -4638,7 +4771,10 @@ void pivot_settings_restore() {
     }
     w->~KeepWork(); /* both closed */
     chHeapFree(mem);
-    if (done) delete_file(keep);
+    if (done) {
+        delete_file(keep);
+        if (file_exists(sum_path())) delete_file(sum_path());
+    }
 }
 
 /* Before a hand-off to app: its settings file as it is now. */
@@ -4664,7 +4800,11 @@ void pivot_settings_keep(sigdet::OpenApp app) {
     if (ok) ok = !w->to.sync().is_valid();
     w->~KeepWork();
     chHeapFree(mem);
-    if (!ok) delete_file(keep);
+    if (!ok) {
+        delete_file(keep);
+        return;
+    }
+    pivot_settings_note(); /* as handed over */
 }
 
 }  // namespace
@@ -4920,6 +5060,9 @@ SigdetReturnView::~SigdetReturnView() {
 void SigdetReturnView::on_show() {
     View::on_show();
     if (reg_) return;
+    /* Every app of the visit has gone (an app that replaced itself too):
+     * the settings file as the visit left it (pivot_settings_restore). */
+    pivot_settings_note();
     reg_ = new MessageHandlerRegistration{Message::ID::SignatureDetectResume, [this](Message* const) { this->resume(); }};
     SignatureDetectResumeMessage m{};
     EventDispatcher::send_message(m);

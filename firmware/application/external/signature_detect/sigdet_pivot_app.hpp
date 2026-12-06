@@ -53,7 +53,8 @@
  *
  * The way back: set_way_back() on the app's view (NavigationView on_pop).
  * Back from it runs `back`; Home does not (NavigationView::home() pops without
- * showing the views below). */
+ * showing the views below). `gone` (optional) runs on both, once the app's
+ * view is destroyed. */
 
 #include <cstring>
 #include <functional>
@@ -96,9 +97,10 @@ namespace sigdet {
 
 /* The view on top of nav (the app just started): Back from it runs back;
  * Home from it does not. */
-inline void set_way_back(ui::NavigationView& nav, std::function<void(ui::NavigationView&)> back) {
+inline void set_way_back(ui::NavigationView& nav, std::function<void(ui::NavigationView&)> back, void (*gone)() = nullptr) {
     if (!back) return;
-    nav.set_on_pop([&nav, back]() {
+    nav.set_on_pop([&nav, back, gone]() {
+        if (gone) gone(); /* the app has gone (Back or Home): its settings are saved */
         if (!nav.children().empty()) back(nav);
     });
 }
@@ -177,11 +179,12 @@ inline bool pivot_app_available(OpenApp a) {
 
 /* Starts decoder app a IN PLACE OF the view on top of nav (that view is
  * destroyed by this call: the caller touches nothing of it afterwards),
- * hands it f_hz (0: none; open_hz decides), and sets the way back. False:
+ * hands it f_hz (0: none; open_hz decides), and sets the way back (`gone`:
+ * set_way_back). False:
  * not started (a built-in app this build lacks, or the .ppma could not be
  * read: the caller's view is gone then too, so the caller's back runs at once
  * to bring it back). Audio and Capture are not started here. */
-inline bool pivot_launch(ui::NavigationView& nav, OpenApp a, uint64_t f_hz, uint16_t bw_khz, std::function<void(ui::NavigationView&)> back) {
+inline bool pivot_launch(ui::NavigationView& nav, OpenApp a, uint64_t f_hz, uint16_t bw_khz, std::function<void(ui::NavigationView&)> back, void (*gone)() = nullptr) {
     bool started = true;
     switch (a) {
         case OpenApp::Pocsag:
@@ -230,6 +233,7 @@ inline bool pivot_launch(ui::NavigationView& nav, OpenApp a, uint64_t f_hz, uint
         }
     }
     if (!started) {
+        if (gone) gone();
         if (back) back(nav);
         return false;
     }
@@ -238,7 +242,7 @@ inline bool pivot_launch(ui::NavigationView& nav, OpenApp a, uint64_t f_hz, uint
         FreqChangeCommandMessage m{static_cast<int64_t>(f)};
         EventDispatcher::send_message(m);
     }
-    set_way_back(nav, back);
+    set_way_back(nav, back, gone);
     return true;
 }
 
