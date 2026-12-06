@@ -4149,7 +4149,7 @@ bool SignatureDetectView::target_of(const Entity& e, TrackTarget& t) const {
             memcpy(t.addr, e.mac, 6);
             return true;
         case Kind::RemoteId:
-            if (e.sources & SRC_BLE) {
+            if (e.sources & SRC_BLE_TARGET) {
                 t.kind = TrackTarget::BLE_ADDR;
                 memcpy(t.addr, e.mac, 6);
                 return true;

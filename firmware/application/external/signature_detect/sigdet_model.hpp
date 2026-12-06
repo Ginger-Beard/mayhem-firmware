@@ -55,6 +55,11 @@ enum : uint8_t {
 };
 /* The on-board receivers, whose level is dBFS (the ESP32's is dBm). */
 constexpr uint8_t SRC_ONBOARD = SRC_BLE | SRC_DEMO | SRC_HACKRF_WIFI | SRC_DRONEID;
+/* Remote ID sources that make a detection a BLE advertiser target (Fox Hunt
+ * on its address, Cap on channel 37): the on-board BLE demodulator, and the
+ * Demo, whose frames stand in for it (without SRC_DEMO here a Demo drone's
+ * Fox Hunt and Cap buttons did nothing). */
+constexpr uint8_t SRC_BLE_TARGET = SRC_BLE | SRC_DEMO;
 
 /* Message type bits of RidRecord::msg_seen. */
 enum : uint8_t {
