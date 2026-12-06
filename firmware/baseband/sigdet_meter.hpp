@@ -51,7 +51,10 @@
  * (sigdet_hum.hpp), whose ~1 s windows HumWindows below ends. Where the
  * ladder lives is the image's: in PSDT the memory lent by the Wi-Fi hand-off
  * (sigdet_wifi_slots.hpp HumDwell), in PSDM its own. configure()
- * disconnects it. */
+ * disconnects it.
+ *
+ * Fold (set_fold): every block's power also goes into a mains-synchronous
+ * fold (rfi_fold.hpp, RFI Hunt; PSDM). configure() disconnects it too. */
 
 #ifndef __SIGDET_METER_HPP__
 #define __SIGDET_METER_HPP__
@@ -61,6 +64,7 @@
 #include <cstring>
 
 #include "sigdet_hum.hpp"
+#include "rfi_fold.hpp"
 
 namespace sigdet {
 
@@ -97,11 +101,14 @@ class PowerMeter {
         blk_ = 0;
         last_period_us_ = width_us_ = 0;
         hum_ = nullptr;
+        fold_ = nullptr;
         start_interval();
     }
     uint8_t log2d() const { return log2d_; }
     /* Block powers also into h (nullptr: none). */
     void set_hum(HumLadder* h) { hum_ = h; }
+    /* Block powers also into f (nullptr: none). */
+    void set_fold(rfi::FoldAccumulator* f) { fold_ = f; }
     /* The target at -fs/4 (true: shift by +fs/4) or +fs/4 (false, the
      * default). Kept across configure(): the receiver's tuning decides it. */
     void set_shift_up(bool up) { up_ = up; }
@@ -209,8 +216,9 @@ class PowerMeter {
     }
 
     /* Power re full scale -> centi-dB (a tone of |x| = 128 reads 0 dB;
-     * floor -12000). */
-    static int16_t to_cdb(float p) {
+     * floor -12000). Out of line: called a few times a second from five
+     * places, inlined it cost ~0.7 KB of the image's 64 KB. */
+    __attribute__((noinline)) static int16_t to_cdb(float p) {
         if (!(p > 1e-12f)) return -12000;
         const float db = 1000.0f * 0.30103f * fast_log2(p);
         return static_cast<int16_t>(db < -12000.0f ? -12000.0f : (db > 3000.0f ? 3000.0f : db));
@@ -270,6 +278,7 @@ class PowerMeter {
     uint32_t iblocks_{0};
     uint16_t ipulses_{0};
     HumLadder* hum_{nullptr};
+    rfi::FoldAccumulator* fold_{nullptr};
     bool up_{false};
 
     void start_interval() {
@@ -315,6 +324,7 @@ class PowerMeter {
             width_us_ = (blk_ - on_blk_) * kBlockUs;
         }
         if (hum_) hum_->add(b);
+        if (fold_) fold_->add(b);
     }
 
     uint32_t median_period() const {
@@ -359,6 +369,10 @@ class HumWindows {
         clip_sum_ = 0;
         return true;
     }
+    /* A meter report the caller took itself (PSDM with FLAG_FOLD: the
+     * reports go on during the hum check): its clip count still counts for
+     * the window. */
+    void add_clip(uint32_t clip) { clip_sum_ += clip; }
     uint8_t window() const { return window_; } /* windows ended, 1-based */
     float mean() const { return mean_; }       /* the last window's mean block power */
     uint32_t clip() const { return clip_; }    /* raw samples at |x| >= 120 in about the last window */
