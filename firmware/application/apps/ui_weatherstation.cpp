@@ -376,15 +376,15 @@ const char* WeatherView::getWeatherSensorTypeName(FPROTO_WEATHER_SENSOR type) {
         case FPW_FO_WH55:
             return "FO-WH55";
         case FPW_LACROSSE_IT:
-            return "LaCrosse IT+";
+            return "LC-IT+";
         case FPW_LTV_TH:
-            return "LaCrosse LTV-TH";
+            return "LC-LTV-TH";
         case FPW_LTV_R1:
-            return "LaCrosse LTV-R1";
+            return "LC-LTV-R1";
         case FPW_LTV_W:
-            return "LaCrosse LTV-W";
+            return "LC-LTV-W";
         case FPW_LTV_OTHER:
-            return "LaCrosse View";
+            return "LC-View";
         case FPW_DAVIS_ISS:
             return "Davis ISS";
         case FPW_Invalid:
