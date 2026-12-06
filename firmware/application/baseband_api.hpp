@@ -141,6 +141,10 @@ void set_signature_detect_target(uint8_t channel, uint8_t flags, uint64_t addr);
 void set_signature_detect_fsk(uint32_t sampling_rate, uint8_t tag, uint8_t flags, const sigdet::FskDwell* dwell);
 
 void request_roger_beep();
+/* Ask the WSPR baseband to start a new capture session. request_id is echoed
+ * in WSPRRxStatusMessage::restart_ack once the producer has actually reset at
+ * a buffer boundary; a status arriving for another reason does not confirm it. */
+void request_wspr_restart(uint16_t request_id);
 void request_rssi_beep();
 void request_beep_stop();
 void request_audio_beep(uint32_t freq, uint32_t sample_rate, uint32_t duration_ms);

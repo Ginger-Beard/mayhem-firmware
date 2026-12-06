@@ -79,19 +79,27 @@ class MessageHandlerMap {
     using MessageHandler = std::function<void(Message* const p)>;
 
     void register_handler(const Message::ID id, MessageHandler&& handler) {
-        if (map_[toUType(id)] != nullptr) {
+        const size_t i = slot(id);
+        if (i >= map_.size()) {
+            chDbgPanic("MsgIdRange");
+        }
+        if (map_[i] != nullptr) {
             chDbgPanic("MsgDblReg");
         }
-        map_[toUType(id)] = std::move(handler);
+        map_[i] = std::move(handler);
     }
 
     void unregister_handler(const Message::ID id) {
-        map_[toUType(id)] = nullptr;
+        const size_t i = slot(id);
+        if (i < map_.size()) {
+            map_[i] = nullptr;
+        }
     }
 
     void send(Message* const message) {
-        if (message->id < Message::ID::MAX) {
-            auto& fn = map_[toUType(message->id)];
+        const size_t i = slot(message->id);
+        if (i < map_.size()) {
+            auto& fn = map_[i];
             if (fn) {
                 fn(message);
             }
@@ -99,7 +107,16 @@ class MessageHandlerMap {
     }
 
    private:
-    using MapType = std::array<MessageHandler, toUType(Message::ID::MAX)>;
+    /* Upstream's IDs index the array directly; the fork's block (Message::ID_FORK_BASE ..
+     * ID_FORK_END) follows them. Anything else maps past the end. */
+    static constexpr size_t upstream_ids = toUType(Message::ID::MAX);
+    static constexpr size_t slot(const Message::ID id) {
+        const uint32_t v = toUType(id);
+        if (v < upstream_ids) return v;
+        if (v >= Message::ID_FORK_BASE && v < Message::ID_FORK_END) return upstream_ids + (v - Message::ID_FORK_BASE);
+        return SIZE_MAX;
+    }
+    using MapType = std::array<MessageHandler, upstream_ids + (Message::ID_FORK_END - Message::ID_FORK_BASE)>;
     MapType map_{};
 };
 
