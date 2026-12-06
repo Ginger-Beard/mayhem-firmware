@@ -20,7 +20,7 @@
 /*
 Decoding of all weather sensor protocols: turns the WeatherDataMessage fields from the baseband into WeatherReadings.
 - most protocols send their bits in decode_data (max 64 bits)
-- Fine Offset / Ecowitt send the raw frame in payload (up to 32 bytes)
+- Fine Offset / Ecowitt, LaCrosse IT+ / View and Davis send the raw frame in payload (up to 32 bytes)
 No UI dependencies here, so it can be tested on a PC.
 Fine Offset field layouts are from rtl_433 ( https://github.com/merbanan/rtl_433 src/devices/fineoffset*.c, ambientweather_wh31e.c, ecowitt.c ).
 */
@@ -433,7 +433,7 @@ inline void decode_fineoffset(uint8_t type, const uint8_t* p, uint8_t len, Weath
     static const uint16_t uvi_upper[] = {432, 851, 1210, 1570, 2017, 2450, 2761, 3100, 3512, 3918, 4277, 4650, 5029};
 
     r.sensorType = type;
-    if (type < FPW_FO_WH2 || type >= FPW_COUNT || len < payload_len[type - FPW_FO_WH2]) return;
+    if (type < FPW_FO_WH2 || type > FPW_FO_WH55 || len < payload_len[type - FPW_FO_WH2]) return;
 
     uint16_t u16;
     uint32_t u32;
@@ -593,12 +593,111 @@ inline void decode_fineoffset(uint8_t type, const uint8_t* p, uint8_t len, Weath
     }
 }
 
+// LaCrosse IT+ and View, Davis: they send the raw frame too
+// LaCrosse layouts are from rtl_433 ( src/devices/lacrosse_tx35.c, lacrosse_th3.c, lacrosse_r1.c ), Davis from the DavisRFM69 wiki "Message Protocol".
+inline void decode_fsk_frame(uint8_t type, const uint8_t* p, uint8_t len, WeatherReadings& r) {
+    r.sensorType = type;
+    if (len < 5) return;
+    uint32_t u32;
+    switch (type) {
+        case FPW_LACROSSE_IT: {
+            r.id = ((p[0] & 0x0F) << 2) | (p[1] >> 6);
+            r.battery_low = p[3] >> 7;
+            uint8_t hum = p[3] & 0x7F;
+            if (hum == 0x7D)
+                r.channel = 2;  // TX25U: the probe's temperature
+            else if (hum != 0x6A && hum <= 100)
+                r.humidity = hum;  // 0x6A: no humidity sensor (TX29)
+            r.temp = 10 * (p[1] & 0x0F) + ((p[2] >> 4) & 0x0F) + 0.1f * (p[2] & 0x0F) - 40.0f;
+            break;
+        }
+        case FPW_LTV_TH:
+        case FPW_LTV_R1:
+        case FPW_LTV_W:
+        case FPW_LTV_OTHER:
+            if (len < 8) return;
+            r.id = (p[0] << 16) | (p[1] << 8) | p[2];
+            if (type == FPW_LTV_OTHER) break;  // the WR1, Breeze Pro and R3 frames can't be told apart
+            r.battery_low = p[3] >> 7;
+            if (type == FPW_LTV_TH) {
+                r.temp = (int16_t)((p[4] << 4) | (p[5] >> 4)) / 10.0f - 40.0f;
+                u32 = ((p[5] & 0x0F) << 8) | p[6];
+                if (u32 <= 100) r.humidity = u32;
+            } else if (type == FPW_LTV_R1) {
+                u32 = ((p[5] ^ 0xAA) << 16) | (p[4] << 8) | p[6];  // 0.25 mm / step
+                r.rain = u32 * 5 / 2;
+            } else if (len >= 11) {
+                u32 = (p[7] << 4) | (p[8] >> 4);  // 0.1 km/h
+                r.wind_avg = u32 * 10 / 36;
+            }
+            break;
+        case FPW_DAVIS_ISS: {
+            if (len < 8) return;
+            r.id = (p[0] & 0x07) + 1;  // the transmitter id switches, 1..8
+            r.channel = r.id;
+            r.battery_low = (p[0] >> 3) & 1;
+            // every message has the wind, and one more value
+            r.wind_avg = (p[1] * 4470 + 500) / 1000;  // mph
+            r.wind_dir = p[2] ? (9 + (p[2] * 342 + 127) / 255) : 360;
+            switch (p[0] >> 4) {
+                case 0x4:  // UV index
+                    if (p[3] != 0xFF) r.uv = (((p[3] << 8) | p[4]) >> 6) / 5;
+                    break;
+                case 0x8:  // 1/160 F
+                    r.temp = FProtoGeneral::locale_fahrenheit_to_celsius((int16_t)((p[3] << 8) | p[4]) / 160.0f);
+                    break;
+                case 0x9:  // mph
+                    r.wind_gust = (p[3] * 4470 + 500) / 1000;
+                    break;
+                case 0xA:  // 0.1 %
+                    u32 = ((((p[4] >> 4) << 8) | p[3]) + 5) / 10;
+                    if (u32 > 0 && u32 <= 100) r.humidity = u32;
+                    break;
+                case 0xE:  // bucket tips, 0.01 in each, counts up to 127 and starts again
+                    if (!(p[3] & 0x80)) r.rain = (p[3] & 0x7F) * 254 / 100;
+                    break;
+                default:
+                    break;
+            }
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+// Sensors that send one value per frame (Davis): the values of the new frame over the last ones
+inline bool weather_is_partial(uint8_t type) {
+    return type == FPW_DAVIS_ISS;
+}
+
+inline void weather_merge(WeatherReadings& r, const WeatherReadings& n) {
+    if (n.temp != WS_NO_TEMPERATURE) r.temp = n.temp;
+    if (n.humidity != WS_NO_HUMIDITY) r.humidity = n.humidity;
+    if (n.battery_low != WS_NO_BATT) r.battery_low = n.battery_low;
+    if (n.channel != WS_NO_CHANNEL) r.channel = n.channel;
+    if (n.wind_avg != WS_NO_U16) r.wind_avg = n.wind_avg;
+    if (n.wind_gust != WS_NO_U16) r.wind_gust = n.wind_gust;
+    if (n.wind_dir != WS_NO_U16) r.wind_dir = n.wind_dir;
+    if (n.pressure != WS_NO_U16) r.pressure = n.pressure;
+    if (n.pm25 != WS_NO_U16) r.pm25 = n.pm25;
+    if (n.rain != WS_NO_U32) r.rain = n.rain;
+    if (n.light != WS_NO_U32) r.light = n.light;
+    if (n.uv != WS_NO_U8) r.uv = n.uv;
+    if (n.moisture != WS_NO_U8) r.moisture = n.moisture;
+    if (n.storm_dist != WS_NO_U8) r.storm_dist = n.storm_dist;
+    if (n.strikes != WS_NO_U16) r.strikes = n.strikes;
+    if (n.leak != WS_NO_U8) r.leak = n.leak;
+}
+
 }  // namespace weather_decode
 
 // decodes the data of any weather protocol, as sent by the baseband in WeatherDataMessage
 inline void weather_decode_all(uint8_t type, uint64_t decode_data, const uint8_t* payload, uint8_t payload_len, WeatherReadings& r) {
     r.sensorType = type;
-    if (type >= FPW_FO_WH2)
+    if (type >= FPW_LACROSSE_IT)
+        weather_decode::decode_fsk_frame(type, payload, payload_len, r);
+    else if (type >= FPW_FO_WH2)
         weather_decode::decode_fineoffset(type, payload, payload_len, r);
     else
         weather_decode::decode_data_64(type, decode_data, r);

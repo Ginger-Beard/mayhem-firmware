@@ -114,16 +114,20 @@ void WeatherProcessor::execute(const buffer_c8_t& buffer) {
             if (!fsk_active) {
                 fsk_active = true;
                 fsk_detect.reset();
+                fsk_detect_narrow.reset();
             }
             fsk_dropout = 0;
-            fsk_detect.feed(re, im);
+            fsk_feed(re, im);
         } else if (fsk_active) {
             if (++fsk_dropout > FSK_MAX_DROPOUT) {
                 fsk_active = false;
                 fsk_detect.end();
+                fsk_detect_narrow.end();
                 protoList->fsk_end();
             } else {
-                fsk_detect.feed(re, im);
+                // a burst started by a noise spike, just before the carrier: the narrow detector would learn its frequencies from the noise
+                if (fsk_detect_narrow.idle()) fsk_detect_narrow.reset();
+                fsk_feed(re, im);
             }
         }
 
@@ -137,6 +141,12 @@ void WeatherProcessor::execute(const buffer_c8_t& buffer) {
             currentHiLow = meashl;
         }
     }
+}
+
+void WeatherProcessor::fsk_feed(int16_t re, int16_t im) {
+    int16_t fm = fsk_detect.demod(re, im);
+    fsk_detect.slice(fm);
+    fsk_detect_narrow.slice(fm);
 }
 
 void WeatherProcessor::on_message(const Message* const message) {
@@ -159,6 +169,7 @@ void WeatherProcessor::configure(const SubGhzFPRxConfigureMessage& message) {
     baseband_thread.set_sampling_rate(baseband_fs);
     nsPerDecSamp = 1'000'000'000 / baseband_fs * 8;  // Scaled it due to less array buffer sampes due to /8 decimation.  500 nseg (2Mhz) * 8 = 4us
     fsk_detect.set_sample_period(nsPerDecSamp);
+    fsk_detect_narrow.set_sample_period(nsPerDecSamp);
 
     // constexpr size_t decim_0_output_fs = baseband_fs / decim_0.decimation_factor; //unused
     // constexpr size_t decim_1_output_fs = decim_0_output_fs / decim_1.decimation_factor; //unused

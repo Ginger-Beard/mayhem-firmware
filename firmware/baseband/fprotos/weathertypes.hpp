@@ -71,7 +71,14 @@ enum FPROTO_WEATHER_SENSOR {
     FPW_FO_WN34 = 48,
     FPW_FO_WH57 = 49,
     FPW_FO_WH55 = 50,
-    FPW_COUNT  // this must be the last
+    // FSK sensors with a raw frame in payload, like the Fine Offset ones
+    FPW_LACROSSE_IT = 51,  // TX29-IT, TX35-IT, TX25U-IT...
+    FPW_LTV_TH = 52,       // LaCrosse View thermo / hygro
+    FPW_LTV_R1 = 53,       // LaCrosse View rain
+    FPW_LTV_W = 54,        // LaCrosse View wind
+    FPW_LTV_OTHER = 55,    // LaCrosse View WR1, Breeze Pro, R3: same frame, id only
+    FPW_DAVIS_ISS = 56,    // Davis Vantage Pro2 / Vue
+    FPW_COUNT              // this must be the last
 };
 
 #endif

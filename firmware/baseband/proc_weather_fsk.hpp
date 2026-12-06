@@ -15,8 +15,12 @@ class WeatherFSKDetect {
    public:
     typedef void (*OutCallback)(void* ctx, bool level, uint32_t duration);
 
-    WeatherFSKDetect(OutCallback cb, void* ctx)
-        : out_cb{cb}, out_ctx{ctx} {}
+    // fm_delta: the smallest frequency step (FM units, PI = INT16_MAX) that starts the first pulse. min_pulse: shorter runs are spikes (samples).
+    // settle: samples of a burst slice() skips, while the FM low pass (and the average) still rise from 0: with a small fm_delta that rise would
+    // start the first pulse with a wrong estimate of the other frequency.
+    // avg: slice() averages this many FM samples (1..AVG_MAX), less noise for slow bit rates with a small deviation.
+    WeatherFSKDetect(OutCallback cb, void* ctx, int32_t fm_delta = FM_DELTA, uint32_t min_pulse = MIN_PULSE_SAMPLES, uint8_t settle = 0, uint8_t avg = 1)
+        : out_cb{cb}, out_ctx{ctx}, fm_delta_{fm_delta}, min_pulse_{min_pulse}, settle_{settle}, avg_{avg < 1 ? (uint8_t)1 : (avg > AVG_MAX ? AVG_MAX : avg)} {}
 
     void set_sample_period(uint32_t ns) { ns_per_sample = ns; }
 
@@ -31,10 +35,19 @@ class WeatherFSKDetect {
         fm_y1 = 0;
         last_re = 0;
         last_im = 0;
+        settle_left = settle_;
+        avg_sum = 0;
+        avg_pos = 0;
+        for (auto& v : avg_buf) v = 0;
     }
 
     // call it for every sample within the burst
     void feed(int16_t re, int16_t im) {
+        slice(demod(re, im));
+    }
+
+    // FM demodulator only, so more slicers (with other settings) can share it
+    int16_t demod(int16_t re, int16_t im) {
         // instantaneous frequency: arg(s[n] * conj(s[n-1])), PI = INT16_MAX
         re >>= 1;  // keep the products in int32 range
         im >>= 1;
@@ -47,8 +60,26 @@ class WeatherFSKDetect {
         int16_t fm = (int16_t)((23807 * (int32_t)fm_y1 + 4480 * ((int32_t)fm_x0 + fm_x1)) >> 15);
         fm_x1 = fm_x0;
         fm_y1 = fm;
+        return fm;
+    }
+
+    // pulse detector only, gets the output of demod()
+    void slice(int16_t fm) {
+        if (avg_ > 1) {
+            avg_sum += fm - avg_buf[avg_pos];
+            avg_buf[avg_pos] = fm;
+            if (++avg_pos >= avg_) avg_pos = 0;
+            fm = avg_sum / avg_;
+        }
+        if (settle_left) {
+            if (--settle_left == 0) f1_est = fm;  // start the estimate where the signal is
+            return;
+        }
         process(fm);
     }
+
+    // no pulse found yet (the first frequency step not seen)
+    bool idle() const { return state == STATE_INIT; }
 
     // call it when the burst is over, to flush the last pulses
     void end() {
@@ -72,6 +103,15 @@ class WeatherFSKDetect {
 
     OutCallback out_cb;
     void* out_ctx;
+    int32_t fm_delta_;
+    uint32_t min_pulse_;
+    uint8_t settle_;
+    uint8_t settle_left = 0;
+    static constexpr uint8_t AVG_MAX = 8;
+    uint8_t avg_;
+    uint8_t avg_pos = 0;
+    int32_t avg_sum = 0;
+    int16_t avg_buf[AVG_MAX]{};
     uint32_t ns_per_sample = 4000;
     uint32_t run_len = 0;
     // last finished run, held back until the next one is long enough, so a spurious one can be merged back into it
@@ -119,7 +159,7 @@ class WeatherFSKDetect {
 
     // a run at the current frequency is over
     void finish_run(bool level) {
-        if (run_len >= MIN_PULSE_SAMPLES) {
+        if (run_len >= min_pulse_) {
             flush_pending();
             pending_level = level;
             pending_len = run_len;
@@ -137,9 +177,9 @@ class WeatherFSKDetect {
         run_len++;
         switch (state) {
             case STATE_INIT:
-                if (run_len < MIN_PULSE_SAMPLES) {
+                if (run_len < min_pulse_) {
                     f1_est = f1_est / 2 + fm_n / 2;  // quick initial estimator
-                } else if (f1_delta > FM_DELTA / 2) {
+                } else if (f1_delta > fm_delta_ / 2) {
                     run_len--;
                     if (fm_n > f1_est) {
                         // initial frequency was the lower one
