@@ -5,6 +5,14 @@
 # rtldavis (read 2026-11-27). The centre frequencies (915.0 MHz) and the
 # deviations are NOT verified: if a sensor you own is not found, capture it
 # and check where it sits.
+# open=weather: the Weather app (build 24 and later) decodes all four
+# families on the frequency handed over; it has no mode to switch, its OOK
+# and FSK decoders always run. Fine Offset / Ecowitt / Ambient: stock
+# decoder. LaCrosse IT+ (TX29 ~57 us, TX35 / TX25U ~105 us a bit) and Davis:
+# added in build 24, host-tested only. Davis: only when strong (~18 dB
+# over the noise in the app's 250 kHz) and once per hop cycle (~2 min). The
+# Weather app also decodes LaCrosse View (LTV-TH, R1, W1: 104-107 us a bit,
+# sync D2AA2DD4, CRC-8 poly 31), which has no rule in this class yet.
 #
 # Fine Offset / Ecowitt / Ambient Weather outdoor array (WH24, WH65B, the
 # WS-2902 class): 17.24 kb/s, preamble AA.., sync 2DD4, type byte 24, 16 more
