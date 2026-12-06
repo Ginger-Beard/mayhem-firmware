@@ -11,19 +11,24 @@
 # NOT 10 and 20 MHz: the receiver's own clock puts a line on multiples of
 # 10 MHz, so a rule there would always match. Check 5 and 15 MHz once with
 # no antenna (a 50 ohm load): if they list, they are the receiver too.
+# min=200 on WWV and FT8 (200 ms of looks in a row in a 300 ms dwell): a
+# carrier or a 12.6 s FT8 slot fills the dwell. The false WWV 15 / FT8 rows
+# of the 2026-12-05 evening log (gains high enough to clip) came in runs of
+# 27-81 ms (6-9 runs a dwell); none listed on 2026-12-06 at gains that do
+# not clip (amp off, LNA 0-16). Keep amp off and LNA at 16 or less on HF.
 BAND,name=H5,lo=4,hi=6,points=320,dwell=300
-NB,label=WWV 5.000,kind=radio,f=5.000,bw=10,db=8,duty=80-100,valid=doc,listen=am
+NB,label=WWV 5.000,kind=radio,f=5.000,bw=10,db=8,duty=80-100,min=200,valid=doc,listen=am
 BAND,name=H15,lo=14,hi=16,points=320,dwell=300
-NB,label=WWV 15.000,kind=radio,f=15.000,bw=10,db=8,duty=80-100,valid=doc,listen=am
+NB,label=WWV 15.000,kind=radio,f=15.000,bw=10,db=8,duty=80-100,min=200,valid=doc,listen=am
 NB,label=CHU 14.670,kind=radio,f=14.670,bw=10,db=8,duty=80-100,valid=doc
 # The 20 m FT8 frequency (14.074 MHz dial, signals up to 3 kHz above): busy
 # whenever the band is open.
-NB,label=FT8 20m 14.074,kind=radio,f=14.076,bw=4,db=8,duty=30-100,valid=doc,listen=usb
+NB,label=FT8 20m 14.074,kind=radio,f=14.076,bw=4,db=8,duty=30-100,min=200,valid=doc,listen=usb
 #
 # Night pair (replace the two BAND lines and their rules):
 #   BAND,name=H3,lo=2,hi=4,points=320,dwell=300
-#   NB,label=WWV 2.500,kind=radio,f=2.500,bw=10,db=8,duty=80-100,valid=doc,listen=am
+#   NB,label=WWV 2.500,kind=radio,f=2.500,bw=10,db=8,duty=80-100,min=200,valid=doc,listen=am
 #   NB,label=CHU 3.330,kind=radio,f=3.330,bw=10,db=8,duty=80-100,valid=doc
 #   BAND,name=H7,lo=7,hi=8,points=320,dwell=300
 #   NB,label=CHU 7.850,kind=radio,f=7.850,bw=10,db=8,duty=80-100,valid=doc
-#   NB,label=FT8 40m 7.074,kind=radio,f=7.076,bw=4,db=8,duty=30-100,valid=doc,listen=usb
+#   NB,label=FT8 40m 7.074,kind=radio,f=7.076,bw=4,db=8,duty=30-100,min=200,valid=doc,listen=usb

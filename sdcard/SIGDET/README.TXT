@@ -91,8 +91,10 @@ NB   narrowband energy rule (up to 10 per class), from the energy sweep.
               catches the rest). Must be under the band's dwell, else the
               line is rejected ("min: over the dwell"). For signals that are
               long by nature (voice channels, APRS packets): the shipped
-              voice / APRS rules use min=50, which one-look blips never meet.
-              Leave it off for short bursts (AIS ~27 ms, DSC, meters, sensors)
+              voice / APRS / ACARS / DSC rules use min=50, which one-look
+              blips never meet; WWV and FT8 min=200 (a carrier fills the
+              dwell). Leave it off for short bursts (AIS ~27 ms, VDL2,
+              meters, sensors)
      band=    band to measure in (default: the class's bands, then the first
               built-in band that holds f)
      dwells=  dwells with a hit (each within 60 s of the last) before it is

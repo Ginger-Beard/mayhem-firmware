@@ -20,5 +20,8 @@ NB,label=ISS 145.8,kind=sat,f=145.813,bw=45,db=8,min=50,valid=doc,listen=nfm
 # 70 cm band, 420-450 MHz (94 kHz points).
 BAND,name=70,lo=420,hi=450,points=320,dwell=300
 NB,label=70cm call 446.000,kind=radio,f=446.000,bw=20,db=8,min=50,valid=doc,listen=nfm
-# Amateur satellite downlinks, 435-438 MHz (during passes).
-NB,label=Ham sats 435-438,kind=sat,f=436.500,bw=2800,db=9,duty=1-90,valid=doc
+# Amateur satellite downlinks, 435-438 MHz (during passes). duty=20-100: the
+# rows of 2026-12-05 and 2026-12-06 (amp on) were one-look blips at 2-10 %
+# duty; a pass (FM voice, a CW beacon keying, telemetry packets) holds a
+# fifth of the dwell or more. Still no min= (CW elements are short).
+NB,label=Ham sats 435-438,kind=sat,f=436.500,bw=2800,db=9,duty=20-100,valid=doc
