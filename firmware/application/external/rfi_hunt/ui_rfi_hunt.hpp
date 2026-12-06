@@ -263,9 +263,12 @@ class RfiHuntView : public View {
     Scratch* scratch() { return scr_; }
     uint32_t now_ms() const;
     uint32_t now_s() const { return now_ms() / 1000; }
-    /* Gain in force as the ladder sees it; dB re the compensation reference. */
+    /* Gain in force as the ladder sees it; dB re the compensation reference
+     * (both with the amp's gain at the target: amp_db). */
     GainState gains() const;
-    int32_t comp_cdb() const { return (gain_db(gains()) - comp_ref_db_) * 100; }
+    int32_t amp_here() const { return amp_db(static_cast<uint32_t>(target() / 1000)); }
+    int32_t gain_here(const GainState& g) const { return gain_db(g, kLna3, amp_here()); }
+    int32_t comp_cdb() const { return (gain_here(gains()) - gain_here(comp_ref_)) * 100; }
     void apply_gains(const GainState& g); /* ladder / Verify: to the radio and the fields */
     void set_ladder_paused(bool p) { ladder_paused_ = p; }
     void play(const Cue& c) { cues_.play(c, now_ms()); }
@@ -326,7 +329,7 @@ class RfiHuntView : public View {
     spec_an::Sweep::Params due_sweep_{};
     Screen* screen_{nullptr};
     rf::Frequency pending_freq_{0}; /* the shell's setfreq while a screen is open: applied on return */
-    int32_t comp_ref_db_{0};
+    GainState comp_ref_{};          /* the gains the level readout is referred to (set at the start) */
     GainLadder ladder_{};
     bool ladder_paused_{false};
     bool applying_{false};
