@@ -15,7 +15,7 @@ NB,label=APRS 144.390,kind=radio,f=144.390,bw=20,db=8,min=50,duty=1-60,valid=doc
 # National FM simplex calling frequency.
 NB,label=2m call 146.520,kind=radio,f=146.520,bw=20,db=8,min=50,valid=doc,listen=nfm
 # Space station: 145.800 voice / SSTV, 145.825 packet (during passes).
-NB,label=ISS 145.8,kind=sat,f=145.813,bw=45,db=8,min=50,valid=doc,listen=nfm
+NB,label=ISS 145.8,kind=sat,f=145.813,bw=45,db=8,min=50,valid=doc,listen=nfm,verify=mod,vfail=mark
 #
 # 70 cm band, 420-450 MHz (94 kHz points).
 BAND,name=70,lo=420,hi=450,points=320,dwell=300
@@ -25,7 +25,7 @@ NB,label=70cm call 446.000,kind=radio,f=446.000,bw=20,db=8,min=50,valid=doc,list
 # and 2026-12-06 (amp on) were one-look blips at 2-10 % duty.
 # FM and digital downlinks (FM voice, telemetry packets): the carrier holds
 # while it sends, so min=50 as on the voice spots.
-NB,label=Sat FM 435-438,kind=sat,f=436.500,bw=2800,db=9,duty=20-100,min=50,valid=doc
+NB,label=Sat FM 435-438,kind=sat,f=436.500,bw=2800,db=9,duty=20-100,min=50,valid=doc,verify=mod,vfail=drop
 # CW beacons: no min= (a dit at 20 wpm is 60 ms, faster beacons shorter);
 # duty=20-90: a keyed carrier has its gaps, a continuous FM carrier fills
 # the dwell (a dah of a slow beacon can fill one dwell: listed after 2

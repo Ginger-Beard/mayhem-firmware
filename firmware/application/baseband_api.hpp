@@ -142,6 +142,9 @@ void set_signature_detect_target(uint8_t channel, uint8_t flags, uint64_t addr);
 /* FSK frame mode (MODE_FSK): the caller has tuned target = the rules' frequency; the M4 copies *dwell
  * while it handles the message. tag is the app's (the dwell). */
 void set_signature_detect_fsk(uint32_t sampling_rate, uint8_t tag, uint8_t flags, const sigdet::FskDwell* dwell);
+/* Signature Detect's verification park (PSDM MODE_VERIFY): verify=mod over bw_hz for ms at the target
+ * the receiver is tuned to; one SignatureDetectVerifyMessage (tag) at its end. */
+void set_signature_detect_verify(uint8_t tag, uint32_t bw_hz, uint16_t ms);
 /* GPS receiver (the GPS app's baseband images): search, track, stop. */
 void gps_rx_config(const GpsRxConfigMessage& message);
 

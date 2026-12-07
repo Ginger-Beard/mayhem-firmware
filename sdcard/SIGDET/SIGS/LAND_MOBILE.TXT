@@ -8,7 +8,7 @@ BAND,name=UHF,lo=450,hi=465,points=320,dwell=300
 #
 # A continuous narrow carrier in the 800 MHz band, as a trunked control
 # channel looks (example frequency: replace it with a local one).
-NB,label=800 carrier,kind=radio,f=855.000,bw=25,db=6,duty=80-100,valid=doc
+NB,label=800 carrier,kind=radio,f=855.000,bw=25,db=6,duty=80-100,valid=doc,verify=mod,vfail=drop
 # The three placeholder rules that were here (P25 CC / NXDN / UHF example)
 # are gone: their names claimed a protocol at made-up frequencies, and on
 # 2026-12-05 "NXDN example" listed one-look blips (duty 3-7 %, run 0 ms) on

@@ -735,6 +735,18 @@ const char* SigParser::parse_line(const char* line, size_t len) {
                 r.listen = static_cast<uint16_t>(l) & 0xF;
             } else if (f.key("open")) {
                 if (!parse_open_key(f.vb, f.ve, r.open)) return "open: unknown app";
+            } else if (f.key("verify")) {
+                if (!equals(f.vb, f.ve, "mod")) return "verify: mod";
+                r.verify = VFY_MOD;
+            } else if (f.key("vfail")) {
+                if (equals(f.vb, f.ve, "mark"))
+                    r.vfail = VFAIL_MARK;
+                else if (equals(f.vb, f.ve, "drop"))
+                    r.vfail = VFAIL_DROP;
+                else if (equals(f.vb, f.ve, "keep"))
+                    r.vfail = VFAIL_KEEP;
+                else
+                    return "vfail: mark|drop|keep";
             } else if (f.key("period")) {
                 if (!parse_range(f.vb, f.ve, 60000, lo, hi) || !hi) return "period: lo-hi ms";
                 r.period_lo = static_cast<uint16_t>(lo);
@@ -753,6 +765,11 @@ const char* SigParser::parse_line(const char* line, size_t len) {
         if (!label) return "no label";
         if (!freq) return "no f";
         if (!bw) return "no bw";
+        /* An AM rule never drops: AM voice and broadcast read as a bare carrier
+         * in most parks (sideband power 0.25-4 % of the carrier). */
+        if (r.vfail == VFAIL_DROP && (r.listen == static_cast<uint16_t>(sigdet::Listen::Am9) || r.listen == static_cast<uint16_t>(sigdet::Listen::Am6) || r.listen == static_cast<uint16_t>(sigdet::Listen::Cw) || r.listen == static_cast<uint16_t>(sigdet::Listen::Usb) ||
+                                      r.listen == static_cast<uint16_t>(sigdet::Listen::Lsb)))
+            r.vfail = VFAIL_MARK;
         if (r.step_khz || to_khz) {
             /* a raster rule: channels f, f + step, ... to */
             if (!r.step_khz || !to_khz) return "step and to: both";
@@ -1245,6 +1262,7 @@ void nb_begin(const SigClass& cls, NbState* st, NbChan* chans, uint8_t band, con
             s.xr = p.xr;
         }
         s.max_cdb = -32768;
+        s.max_x = s.x0;
         /* The floor must be known from an earlier dwell. */
         s.active = rf.floor_valid(band);
     }
@@ -1282,7 +1300,10 @@ void nb_look(const SigClass& cls, NbState* st, NbChan* chans, const int16_t* cdb
         }
         size_t at;
         const int32_t best = nb_best(cdb, rf, s.x0, s.x1, at);
-        if (best > s.max_cdb) s.max_cdb = static_cast<int16_t>(best > 32767 ? 32767 : best);
+        if (best > s.max_cdb) {
+            s.max_cdb = static_cast<int16_t>(best > 32767 ? 32767 : best);
+            s.max_x = static_cast<uint16_t>(at);
+        }
         /* Every look counts in n (the look time); the first kLooks are
          * kept as bits. */
         if (s.n < NbState::kLooks && best >= r.min_db * 100 && nb_peak_ok(cdb, at, s.x0, s.x1, s.xl, s.xr, r.peak_db)) {
