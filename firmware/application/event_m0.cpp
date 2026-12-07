@@ -123,6 +123,7 @@ class MessageHandlerMap {
 static MessageHandlerMap message_map;
 Thread* EventDispatcher::thread_event_loop = nullptr;
 bool EventDispatcher::is_running = false;
+void (*EventDispatcher::frame_step)() = nullptr;
 bool EventDispatcher::display_sleep = false;
 uint8_t EventDispatcher::chords_suppressed = 0;
 
@@ -398,6 +399,7 @@ void EventDispatcher::dispatch(const eventmask_t events) {
         }*/
     if (events & EVT_MASK_LCD_FRAME_SYNC) {
         handle_lcd_frame_sync(!EventDispatcher::display_sleep);
+        if (frame_step) frame_step();
     }
     if (!EventDispatcher::display_sleep) {
         if (events & EVT_MASK_ENCODER) {
@@ -461,11 +463,6 @@ void EventDispatcher::handle_shell() {
         }
     }
 
-    if (ui_call_ != nullptr) {
-        ui_call_(ui_call_arg_);
-        ui_call_ = nullptr;
-    }
-
     if (injected_touch_event != nullptr) {
         on_touch_event(*injected_touch_event);
         injected_touch_event = nullptr;
@@ -507,24 +504,6 @@ void EventDispatcher::emulateTouch(ui::TouchEvent event) {
         chThdSleepMilliseconds(5);
     }
     injected_touch_event = nullptr;  // to clean event_mo.cpp, compile warning error : "storing the address of local variable 'event' in 'this_4(D)->injected_touch_event' [-Wdangling-pointer=]"
-}
-
-/* One request at a time (the slot is a pointer pair); on the UI thread
- * itself the function runs at once (waiting for the slot would never end). */
-static MUTEX_DECL(ui_call_mtx);
-
-void EventDispatcher::run_on_ui(void (*fn)(void*), void* arg) {
-    if (chThdSelf() == thread_event_loop) {
-        fn(arg);
-        return;
-    }
-    chMtxLock(&ui_call_mtx);
-    ui_call_arg_ = arg;
-    ui_call_ = fn;
-    while (ui_call_ != nullptr) {
-        chThdSleepMilliseconds(5);
-    }
-    chMtxUnlock();
 }
 
 void EventDispatcher::emulateKeyboard(ui::KeyboardEvent event) {
@@ -598,11 +577,9 @@ void EventDispatcher::enter_shell_working_mode() {
     while (waiting_for_shellmode) {
         chThdSleepMilliseconds(5);
     }
-    shell_parker_ = chThdSelf();
 }
 
 void EventDispatcher::exit_shell_working_mode() {
-    shell_parker_ = nullptr;
     shellmode_active = false;
 }
 

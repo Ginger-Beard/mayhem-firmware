@@ -48,85 +48,91 @@ namespace shell_run {
 
 namespace {
 
-constexpr size_t kOut = 128; /* result bytes not written yet */
-constexpr size_t kScr = 128; /* script bytes read ahead */
-/* The runner's SD card calls never overlap the app's. FatFs is thread safe,
- * but only through a volume lock that a caller waits at most a second for
- * (then FR_TIMEOUT, nothing done), and every call with a file name takes a
- * 1,120 byte buffer from the heap: an app starting on the UI thread (Sig
- * Detect lists its class files and creates its log on its first frames)
- * and a runner writing its result on its own thread at the same moment made
- * calls on either side fail, silently (build 30: the class list missing,
- * result lines lost). So the script is read ahead and the result written on
- * the UI thread (run_on_ui: between event handlers, no app file call under
- * way), or on the runner's thread only while it holds the UI thread parked
- * (read, the shell's ui_tree: the same point of the UI thread).
- *
- * The runner thread's stack (3 KB, as the USB shell's, and a guard zone):
- * its frames stay shallow (the helpers below are not inlined into
- * runner()), and the deep work, starting an app and going home (views built
- * and destroyed, settings files read and written: about 3 KB for Sig
- * Detect), reading the script and a screenshot, runs on the UI thread's own
- * 4 KB stack, as when the user starts an app from the menu. After every
- * line the untouched fill pattern above the thread's structure is measured:
- * reaching the guard zone stops the run and says so (stat: stack_free, #end:
- * stack_min_free). */
-constexpr size_t kGuard = 256;
-constexpr size_t kWa = 3 * 1024 + kGuard;
-#define RUN_NOINLINE __attribute__((noinline))
-constexpr uint32_t kPollMs = 50;      /* key check while waiting */
+constexpr size_t kOut = 128;          /* result bytes not written yet */
+constexpr size_t kScr = 128;          /* script bytes read ahead */
 constexpr uint32_t kWaitPollMs = 500; /* "wait": screen polls */
 constexpr int kSetMaxClicks = 64;
+constexpr int kLinesPerFrame = 8; /* comments, skips and instant lines per step */
+
+/* The runner has no thread of its own: EventDispatcher::frame_step calls
+ * step() on the UI thread after every frame sync, between event handlers,
+ * as a key press or a touch is handled there. Each step does a little and
+ * returns; a sleep, a wait or the frames after a key press are a time or a
+ * frame count looked at on the next steps. So the runner never waits for
+ * the UI thread or holds it (no hand-off, no parking, no lock), its SD card
+ * calls, app starts and widget reads happen where an app's own do, and a
+ * script cannot stall the UI thread for longer than one of its lines takes
+ * (an app start, as from the menu). */
 
 struct Ctx;
 
-/* A BaseSequentialStream that appends to the result file (the shell's
- * commands print into it as they would to USB). */
+/* A BaseSequentialStream that appends to the result (the shell's commands
+ * print into it as they would to USB). */
 struct OutStream {
     const BaseSequentialStreamVMT* vmt;
     Ctx* ctx;
 };
 
-EventDispatcher* evtd() {
-    return i2cdev::I2CDevManager::get_event_dispatcher();
-}
+enum Phase : uint8_t {
+    BEGIN, /* go home first */
+    NEXT,  /* the next line */
+    FRAMES,
+    SLEEP,
+    WAIT,
+    SET,
+    CHECK,
+    RELEASE, /* the end: until no key is held, then the message */
+};
 
-void ui_flush(void* arg);
+enum Outcome : uint8_t {
+    OK,
+    FAIL,
+    REFUSED,
+    ABORTED,
+};
+
+struct Result {
+    Outcome o;
+    const char* why;
+};
 
 struct Ctx {
     OutStream stream{nullptr, nullptr};
-    File out{}; /* the result file: opened, written and closed on the UI thread only */
+    File out{};
     std::filesystem::path script{};
     std::filesystem::path result{};
     char result_s[64]{}; /* the same, for the shell's "run" */
     uint32_t offset{0};  /* script file offset of the byte after scr */
     char buf[kOut]{};
     size_t n{0};
-    char scr[kScr]{}; /* the script, read ahead on the UI thread */
+    char scr[kScr]{};
     uint16_t scr_len{0}, scr_pos{0};
-    bool scr_err{false}; /* the script could not be read on */
-    bool sync{false};    /* ui_flush: sync the file after writing */
-    char head[8]{};      /* the start of the line being printed */
+    bool scr_err{false};
+    char head[8]{}; /* the start of the line being printed */
     size_t head_n{0};
     bool err{false};      /* a printed line said error / usage / failed */
     bool skipping{false}; /* after a failed line, up to the next "home" */
+    bool aborted{false};
     uint32_t injected{0}; /* injected key presses that were the runner's own */
-    uint16_t lines{0}, ok{0}, fail{0}, refused{0}, skip{0};
-    uint16_t werr{0};      /* result writes that failed (bytes lost) */
-    Thread* self{nullptr}; /* the runner thread (its stack is measured) */
-    size_t stack_min{0xFFFF};
+    uint16_t lines{0}, ok{0}, fail{0}, refused{0}, skip{0}, werr{0};
+    /* the line under way */
+    char line[SHELL_MAX_LINE_LENGTH]{};
+    Phase phase{BEGIN};
+    systime_t t0{0}, until{0}, poll{0}, awake{0};
+    uint8_t frames{0};
+    Result after{OK, ""}; /* when the frames are over */
+    std::string want{};   /* wait text, set value */
+    ui::Point at{};
+    bool check_on{false};
+    int clicks{0};
 
-    /* The buffered bytes to the file (and the file synced) on the UI
-     * thread, or on this one while it holds the UI thread parked (read, the
-     * shell's ui_tree): either way the UI thread is between event handlers,
-     * so no file call of the app's is under way. */
     void flush(bool and_sync = false) {
-        if (!n && !and_sync) return;
-        sync = and_sync;
-        if (evtd()->parked_by(chThdSelf()))
-            ui_flush(this);
-        else
-            evtd()->run_on_ui(ui_flush, this);
+        if (n) {
+            const auto r = out.write(buf, n);
+            if (r.is_error() || r.value() != n) werr++;
+            n = 0;
+        }
+        if (and_sync && out.sync()) werr++;
     }
     void judge_head() {
         static constexpr const char* kBad[] = {"error", "usage", "Usage", "Failed", "file n"};
@@ -165,15 +171,23 @@ msg_t os_get(void*) {
 }
 const BaseSequentialStreamVMT os_vmt = {os_write, os_read, os_put, os_get};
 
-/* Shared with the shell's "run" and the countdown view (UI thread). */
+/* Shared with the shell's "run" (its thread reads them; only the UI thread
+ * writes them, except the requests below). */
 volatile uint8_t state_{IDLE};
 volatile uint16_t line_{0};
 volatile bool abort_req_{false};
-Ctx* run_{nullptr};       /* the run in progress */
-Thread* thread_{nullptr}; /* reaped (its stack freed) once it has ended */
+Ctx* run_{nullptr}; /* the run in progress */
 uint16_t last_ok_{0}, last_fail_{0}, last_refused_{0}, last_skip_{0};
 bool last_aborted_{false};
 char last_result_[64]{};
+/* The shell's "run <path>": the countdown is opened by the next step. */
+volatile bool req_{false};
+std::filesystem::path req_path_{};
+uint8_t req_s_{10};
+
+EventDispatcher* evtd() {
+    return i2cdev::I2CDevManager::get_event_dispatcher();
+}
 
 ui::NavigationView* nav() {
     auto* e = evtd();
@@ -181,104 +195,25 @@ ui::NavigationView* nav() {
     return static_cast<ui::SystemView*>(e->getTopWidget())->get_navigation_view();
 }
 
-/* The UI thread waits at a safe point while the runner reads the widget
- * tree (as the shell's ui_tree). */
-struct Park {
-    Park() { evtd()->enter_shell_working_mode(); }
-    ~Park() { evtd()->exit_shell_working_mode(); }
-};
-
-/* From the shell's thread and the UI thread: whoever sees the ended thread
- * first takes it. */
-void reap() {
-    Thread* t = nullptr;
-    chSysLock();
-    if (thread_ && thread_->p_state == THD_STATE_FINAL) {
-        t = thread_;
-        thread_ = nullptr;
-    }
-    chSysUnlock();
-    if (t) chThdWait(t); /* frees its working area */
-}
-
-/* The SD card work, on the UI thread (run_on_ui). */
-void ui_flush(void* arg) {
-    auto& c = *static_cast<Ctx*>(arg);
-    if (c.n) {
-        const auto r = c.out.write(c.buf, c.n);
-        if (r.is_error() || r.value() != c.n) c.werr++;
-        c.n = 0;
-    }
-    if (c.sync && c.out.sync()) c.werr++;
-}
-
-/* The next piece of the script into c.scr (scr_len 0: its end, or an error). */
-void ui_read_ahead(void* arg) {
-    auto& c = *static_cast<Ctx*>(arg);
-    c.scr_len = c.scr_pos = 0;
-    File f;
-    if (f.open(c.script) || (c.offset && f.seek(c.offset).is_error())) {
-        c.scr_err = true;
-        return;
-    }
-    const auto r = f.read(c.scr, sizeof(c.scr));
-    if (r.is_error()) {
-        c.scr_err = true;
-        return;
-    }
-    c.scr_len = static_cast<uint16_t>(r.value());
-    c.offset += c.scr_len;
-}
-
-/* The run's state goes (the result file is closed). */
-void ui_free(void* arg) {
-    delete static_cast<Ctx*>(arg);
-}
-
-/* Any key on the device (the debounced keys, which injected presses never
- * touch), or a key press injected by someone else (the USB shell). */
-bool aborted(Ctx& c) {
-    if (abort_req_) return true;
-    if (switches_physical().any() || switches_injected() != c.injected) abort_req_ = true;
-    return abort_req_;
-}
-
-/* Keep the display awake: apps that pace on the frame sync (Sig Detect's
- * cycle) stop while it sleeps, and the shell's key commands wait for frames. */
-void keep_awake() {
-    portapack::bl_tick_counter = 0;
-}
-void wake() {
-    keep_awake();
-    Park p;
-    EventDispatcher::set_display_sleep(false);
-}
-
 bool at_home() {
-    Park p;
     auto* n = nav();
     return !n || n->is_top();
 }
 
-/* Sleeps ms, checking the keys; false when aborted. */
-bool nap(Ctx& c, uint32_t ms) {
-    const systime_t t0 = chTimeNow();
-    uint32_t awake_ms = 0;
-    while (true) {
-        const uint32_t done = chTimeNow() - t0;
-        if (done >= ms) return true;
-        if (aborted(c)) return false;
-        if (done - awake_ms >= 1000) {
-            awake_ms = done;
-            keep_awake();
-        }
-        const uint32_t left = ms - done;
-        chThdSleepMilliseconds(left < kPollMs ? left : kPollMs);
-    }
+void home() {
+    if (auto* n = nav()) n->home(true); /* the home view shown again, as the Home key does */
 }
 
-void frames(int k) {
-    for (int i = 0; i < k; i++) evtd()->wait_finish_frame();
+/* Any key on the device (the debounced keys, which injected presses never
+ * touch), a key press injected by someone else (the USB shell), "run stop". */
+bool aborted(Ctx& c) {
+    if (abort_req_ || switches_physical().any() || switches_injected() != c.injected) abort_req_ = true;
+    return abort_req_;
+}
+
+/* Keep the display awake: apps that pace on the frame sync stop while it sleeps. */
+void keep_awake() {
+    portapack::bl_tick_counter = 0;
 }
 
 bool bias_text(std::string t) {
@@ -335,7 +270,6 @@ bool is_rx_app(const char* id) {
 
 /* What a screen point would touch, for the antenna power rule. */
 bool bias_at(int x, int y) {
-    Park p;
     std::string t;
     bool hit = false;
     auto f = [&](ui::Widget* w) {
@@ -349,87 +283,42 @@ bool bias_at(int x, int y) {
     return hit;
 }
 
-bool focused_bias() {
-    Park p;
+std::string focused_text() {
     auto* w = evtd()->getFocusedWidget();
-    if (!w) return false;
     std::string t;
-    w->getAccessibilityText(t);
-    return bias_text(t);
-}
-
-/* One command of the shell's table, printing into the result. */
-bool shell(Ctx& c, int argc, char* argv[]) {
-    c.err = false;
-    const bool known = shell_run_command(reinterpret_cast<BaseSequentialStream*>(&c.stream), argc, argv);
-    c.judge_head();
-    if (strcmp(argv[0], "button") == 0) c.injected = switches_injected(); /* the runner's own key press */
-    return known && !c.err;
-}
-
-/* A command that writes to the SD card (screenshot) runs on the UI thread,
- * which paints nothing meanwhile (its frame is read back intact). */
-struct ShellReq {
-    Ctx* c;
-    int argc;
-    char** argv;
-    bool ok;
-};
-void ui_shell(void* arg) {
-    auto& r = *static_cast<ShellReq*>(arg);
-    r.ok = shell(*r.c, r.argc, r.argv);
+    if (w) w->getAccessibilityText(t);
+    return t;
 }
 
 bool on_screen(int x, int y) {
     return x >= 0 && y >= 0 && x < screen_width && y < screen_height;
 }
 
-bool touch(Ctx& c, int x, int y) {
-    char sx[8], sy[8];
-    strcpy(sx, to_string_dec_int(x).c_str());
-    strcpy(sy, to_string_dec_int(y).c_str());
-    char t[] = "touch";
-    char* av[] = {t, sx, sy, nullptr};
-    return shell(c, 3, av);
+/* One command of the shell's table (only those that never wait for the UI
+ * thread), printing into the result. */
+bool shell(Ctx& c, int argc, char* argv[]) {
+    c.err = false;
+    const bool known = shell_run_command(reinterpret_cast<BaseSequentialStream*>(&c.stream), argc, argv);
+    c.judge_head();
+    return known && !c.err;
 }
 
-bool wheel(Ctx& c, bool cw) {
-    char b[] = "button";
-    char k[] = "7";
-    if (cw) k[0] = '8';
-    char* av[] = {b, k, nullptr};
-    return shell(c, 2, av);
+/* A touch or a key, as the shell's touch / button / keyboard do (they wait
+ * for the UI thread: not from it); the outcome after two frames. */
+Result touched(Ctx& c, int x, int y) {
+    evtd()->touch_now({{x, y}, ui::TouchEvent::Type::Start});
+    evtd()->touch_now({{x, y}, ui::TouchEvent::Type::End});
+    c.frames = 2;
+    c.phase = FRAMES;
+    return {OK, nullptr};
 }
-
-enum Outcome : uint8_t {
-    OK,
-    FAIL,
-    REFUSED,
-    ABORTED,
-};
-
-struct Result {
-    Outcome o;
-    const char* why;
-};
-
-RUN_NOINLINE Result sleep_cmd(Ctx& c, const char* arg) {
-    char* end = nullptr;
-    const long whole = strtol(arg, &end, 10);
-    long ms = whole * 1000;
-    if (*end == '.') {
-        long scale = 100;
-        for (const char* p = end + 1; *p >= '0' && *p <= '9'; p++, scale /= 10) ms += (*p - '0') * scale;
-    } else if (*end) {
-        return {REFUSED, "bad number"};
-    }
-    if (whole < 0 || whole > 86400) return {REFUSED, "0..86400 s"};
-    return nap(c, static_cast<uint32_t>(ms)) ? Result{OK, ""} : Result{ABORTED, ""};
+void wheel(Ctx& c, bool cw) {
+    control::debug::inject_switch(cw ? 8 : 7);
+    c.injected = switches_injected(); /* the runner's own key press */
 }
 
 /* "wait": a visible widget whose text holds the text, or the title. */
 bool screen_has(const std::string& want) {
-    Park p;
     std::string t;
     auto* n = nav();
     if (n && !n->children().empty()) {
@@ -443,23 +332,9 @@ bool screen_has(const std::string& want) {
     return walk(evtd()->getTopWidget(), f);
 }
 
-RUN_NOINLINE Result wait_cmd(Ctx& c, int argc, char* argv[]) {
-    if (argc < 3) return {REFUSED, "usage: wait <s> <text>"};
-    const long s = strtol(argv[1], nullptr, 10);
-    if (s < 0 || s > 3600) return {REFUSED, "0..3600 s"};
-    const std::string want = joined(argc, argv, 2);
-    const systime_t t0 = chTimeNow();
-    while (true) {
-        if (screen_has(want)) return {OK, ""};
-        if (chTimeNow() - t0 >= static_cast<systime_t>(s) * 1000) return {FAIL, "not shown"};
-        if (!nap(c, kWaitPollMs)) return {ABORTED, ""};
-    }
-}
-
 /* The centre of a visible widget whose text is exactly `want` (a Button
  * first, then any focusable one, then a checkbox by its label). */
 bool find_centre(const std::string& want, ui::Point& at, bool checkbox, bool& state) {
-    Park p;
     std::string t, name;
     bool hit = false;
     for (int pass = 0; pass < 2 && !hit; pass++) {
@@ -489,40 +364,6 @@ bool find_centre(const std::string& want, ui::Point& at, bool checkbox, bool& st
     return hit;
 }
 
-RUN_NOINLINE Result tap_cmd(Ctx& c, int argc, char* argv[]) {
-    if (argc < 2) return {REFUSED, "usage: tap <text>"};
-    const std::string want = joined(argc, argv, 1);
-    if (bias_text(want)) return {REFUSED, "antenna power is the owner's"};
-    ui::Point at;
-    bool state = false;
-    if (!find_centre(want, at, false, state)) return {FAIL, "no such widget"};
-    if (at.y() < 16 && at.x() >= 96) return {REFUSED, "status bar"};
-    return touch(c, at.x(), at.y()) ? Result{OK, ""} : Result{FAIL, "touch"};
-}
-
-RUN_NOINLINE Result check_cmd(Ctx& c, int argc, char* argv[]) {
-    if (argc < 3 || (strcmp(argv[1], "on") != 0 && strcmp(argv[1], "off") != 0)) return {REFUSED, "usage: check on|off <label>"};
-    const bool want = strcmp(argv[1], "on") == 0;
-    const std::string label = joined(argc, argv, 2);
-    if (bias_text(label)) return {REFUSED, "antenna power is the owner's"};
-    ui::Point at;
-    bool state = false;
-    if (!find_centre(label, at, true, state)) return {FAIL, "no such checkbox"};
-    if (state == want) return {OK, ""};
-    if (!touch(c, at.x(), at.y())) return {FAIL, "touch"};
-    frames(2);
-    if (!find_centre(label, at, true, state) || state != want) return {FAIL, "did not change"};
-    return {OK, ""};
-}
-
-std::string focused_value() {
-    Park p;
-    auto* w = evtd()->getFocusedWidget();
-    std::string t;
-    if (w) w->getAccessibilityText(t);
-    return field_value(t);
-}
-
 bool to_long(const std::string& s, long& v) {
     if (s.empty()) return false;
     char* end = nullptr;
@@ -530,88 +371,13 @@ bool to_long(const std::string& s, long& v) {
     return *end == 0;
 }
 
-RUN_NOINLINE Result set_cmd(Ctx& c, int argc, char* argv[]) {
-    if (argc < 4) return {REFUSED, "usage: set <x> <y> <value>"};
-    const int x = atoi(argv[1]), y = atoi(argv[2]);
-    if (!on_screen(x, y)) return {REFUSED, "off the screen"};
-    if (y < 16 && x >= 96) return {REFUSED, "status bar"};
-    if (bias_at(x, y)) return {REFUSED, "antenna power is the owner's"};
-    const std::string want = field_value(joined(argc, argv, 3));
-    if (!touch(c, x, y)) return {FAIL, "touch"};
-    frames(1);
-    for (int i = 0; i <= kSetMaxClicks; i++) {
-        const std::string cur = focused_value();
-        if (cur == want) return {OK, ""};
-        if (i == kSetMaxClicks) break;
-        long a = 0, b = 0;
-        const bool num = to_long(cur, a) && to_long(want, b);
-        if (!wheel(c, num ? b > a : true)) return {FAIL, "wheel"};
-        if (aborted(c)) return {ABORTED, ""};
-    }
-    return {FAIL, "value not reached"};
-}
-
-RUN_NOINLINE Result read_cmd(Ctx& c, int argc, char* argv[]) {
-    if (argc != 2) return {REFUSED, "usage: read <type>"};
-    Park p;
-    std::string t, name;
-    auto f = [&](ui::Widget* w) {
-        w->getWidgetName(name);
-        if (name == argv[1]) {
-            w->getAccessibilityText(t);
-            c.puts(argv[1]);
-            c.puts(": ");
-            c.puts(t.c_str());
-            c.put('\n');
-        }
-        return false;
-    };
-    walk(evtd()->getTopWidget(), f);
-    return {OK, ""};
-}
-
-/* Bytes of the runner's stack never touched (the fill pattern from the
- * thread's structure up). */
-size_t stack_free(const Thread* self) {
-    const uint8_t* p = reinterpret_cast<const uint8_t*>(self) + sizeof(Thread);
-    const uint8_t* end = reinterpret_cast<const uint8_t*>(self) + THD_WA_SIZE(kWa);
-    size_t n = 0;
-    while (p + n < end && p[n] == CH_STACK_FILL_VALUE) n++;
-    return n;
-}
-
-/* UI work on the UI thread (run_on_ui): an app started, home, the end's
- * message, the countdown view. */
-struct StartReq {
-    const char* id;
-    bool rx; /* an app of the RX menu (the only ones a script may start) */
-    bool ok;
-};
-void ui_start(void* arg) {
-    auto& r = *static_cast<StartReq*>(arg);
-    r.rx = is_rx_app(r.id); /* reads every .ppma header: ~1 KB of stack */
-    auto* n = nav();
-    r.ok = r.rx && n && (n->StartAppByName(r.id) || ui::ExternalItemsMenuLoader::run_external_app(*n, r.id));
-}
-void ui_home(void*) {
-    if (auto* n = nav()) n->home(true); /* the home view shown again, as the Home key does */
-}
-void ui_modal(void* arg) {
-    if (auto* n = nav()) n->display_modal("Script", *static_cast<const std::string*>(arg));
-}
-
-void go_home() {
-    evtd()->run_on_ui(ui_home, nullptr);
-    frames(2);
-}
-
-RUN_NOINLINE void put_time(Ctx& c) {
+void put_time(Ctx& c) {
     rtc::RTC dt;
     rtc_time::now(dt);
     c.puts(to_string_datetime(dt, YMDHMS).c_str());
 }
 
-RUN_NOINLINE void stat_cmd(Ctx& c) {
+void stat_cmd(Ctx& c) {
     size_t heap_free = 0;
     chHeapStatus(nullptr, &heap_free);
     c.puts("uptime_ms=");
@@ -626,18 +392,12 @@ RUN_NOINLINE void stat_cmd(Ctx& c) {
     c.putd(shared_memory.m4_performance_counter);
     c.puts(" m4_miss=");
     c.putd(shared_memory.m4_buffer_missed);
-    c.puts(" stack_free=");
-    c.putd(c.self ? stack_free(c.self) : 0);
-    c.put('\n');
     uint8_t valid = 0, pct = 0;
     uint16_t mv = 0;
     int32_t ma = 0;
     bool changed = false;
-    {
-        Park p; /* the gauge shares the bus with the battery widget's reads */
-        battery::BatteryManagement::getBatteryInfo(valid, pct, mv, ma, changed);
-    }
-    c.puts("batt valid=");
+    battery::BatteryManagement::getBatteryInfo(valid, pct, mv, ma, changed);
+    c.puts("\nbatt valid=");
     c.putd(valid);
     c.puts(" pct=");
     c.putd(pct);
@@ -648,18 +408,13 @@ RUN_NOINLINE void stat_cmd(Ctx& c) {
     /* The MAX17055's own registers (the H4M's gauge): VCell mV, Current and
      * AvgCurrent 0.1 mA (positive: charging), RepSOC 0.01 %, Temp 0.1 C. */
     if (auto* g = static_cast<i2cdev::I2cDev_MAX17055*>(i2cdev::I2CDevManager::get_dev_by_model(I2CDEVMDL_MAX17055))) {
-        float v[5];
-        {
-            Park p;
-            static constexpr const char* kReg[5] = {"VCell", "Current", "AvgCurrent", "RepSOC", "Temp"};
-            for (size_t i = 0; i < 5; i++) v[i] = g->getValue(kReg[i]);
-        }
+        static constexpr const char* kReg[5] = {"VCell", "Current", "AvgCurrent", "RepSOC", "Temp"};
         static constexpr const char* kKey[5] = {" vcell_mv=", " cur_ma10=", " avg_ma10=", " soc_c=", " temp_c10="};
         static constexpr float kMul[5] = {1000.0f, 10.0f, 10.0f, 100.0f, 10.0f};
         c.puts("\ngauge");
         for (size_t i = 0; i < 5; i++) {
             c.puts(kKey[i]);
-            const float x = v[i] * kMul[i];
+            const float x = g->getValue(kReg[i]) * kMul[i];
             c.putd(static_cast<int64_t>(x < 0 ? x - 0.5f : x + 0.5f));
         }
     }
@@ -668,54 +423,42 @@ RUN_NOINLINE void stat_cmd(Ctx& c) {
     c.put('\n');
 }
 
-/* The shell commands a file may run, with their own checks. */
-RUN_NOINLINE Result shell_cmd(Ctx& c, int argc, char* argv[]) {
-    static constexpr const char* kAllowed[] = {"appstart", "button", "touch", "keyboard", "setfreq", "screenshot",
-                                               "ui_tree", "accessibility_readall", "accessibility_readcurr", "rtcget"};
-    bool allowed = false;
-    for (const char* a : kAllowed)
-        if (strcmp(argv[0], a) == 0) allowed = true;
-    if (!allowed) return {REFUSED, "not allowed in a script"};
-    const bool key = strcmp(argv[0], "button") == 0 || strcmp(argv[0], "touch") == 0 || strcmp(argv[0], "keyboard") == 0;
-    if (key && at_home()) return {REFUSED, "home screen"};
-    if (strcmp(argv[0], "appstart") == 0) {
-        if (argc != 2) return {REFUSED, "usage: appstart <id>"};
-        /* on the UI thread, as from the menu (the app's constructor and its
-         * settings file need the UI thread's stack) */
-        StartReq r{argv[1], false, false};
-        evtd()->run_on_ui(ui_start, &r);
-        if (!r.rx) return {REFUSED, "not an RX app"};
-        c.puts(r.ok ? "ok\n" : "error\n");
-        return r.ok ? Result{OK, ""} : Result{FAIL, "error"};
-    } else if (strcmp(argv[0], "button") == 0) {
-        const long b = argc == 2 ? strtol(argv[1], nullptr, 10) : 0;
-        if (b < 1 || b > 8 || b == 6) return {REFUSED, "key not allowed"};
-        if (b == 5 && focused_bias()) return {REFUSED, "antenna power is the owner's"};
-    } else if (strcmp(argv[0], "touch") == 0) {
-        if (argc != 3) return {REFUSED, "usage: touch <x> <y>"};
-        const int x = atoi(argv[1]), y = atoi(argv[2]);
-        if (!on_screen(x, y)) return {REFUSED, "off the screen"};
-        if (y < 16 && x >= 96) return {REFUSED, "status bar"};
-        if (bias_at(x, y)) return {REFUSED, "antenna power is the owner's"};
-    } else if (strcmp(argv[0], "screenshot") == 0) {
-        ShellReq r{&c, argc, argv, false};
-        evtd()->run_on_ui(ui_shell, &r);
-        return r.ok ? Result{OK, ""} : Result{FAIL, "error"};
-    }
-    if (key) wake();
-    return shell(c, argc, argv) ? Result{OK, ""} : Result{FAIL, "error"};
-}
-
-RUN_NOINLINE Result exec(Ctx& c, char* line) {
-    char* argv[SHELL_MAX_ARGUMENTS + 2];
-    const int argc = shellSplit(line, argv);
-    if (argc <= 0) return {REFUSED, argc ? "too many arguments" : "no command"};
+/* A line begun. An outcome with why == nullptr: the line goes on in the
+ * phase it set (the outcome comes on a later step). */
+Result begin(Ctx& c, int argc, char* argv[]) {
     const char* cmd = argv[0];
-    if (strcmp(cmd, "sleep") == 0) return argc == 2 ? sleep_cmd(c, argv[1]) : Result{REFUSED, "usage: sleep <s>"};
-    if (strcmp(cmd, "wait") == 0) return wait_cmd(c, argc, argv);
+    const systime_t now = chTimeNow();
+    if (strcmp(cmd, "sleep") == 0) {
+        if (argc != 2) return {REFUSED, "usage: sleep <s>"};
+        char* end = nullptr;
+        const long whole = strtol(argv[1], &end, 10);
+        long ms = whole * 1000;
+        if (*end == '.') {
+            long scale = 100;
+            for (const char* p = end + 1; *p >= '0' && *p <= '9'; p++, scale /= 10) ms += (*p - '0') * scale;
+        } else if (*end) {
+            return {REFUSED, "bad number"};
+        }
+        if (whole < 0 || whole > 86400) return {REFUSED, "0..86400 s"};
+        c.until = now + ms;
+        c.phase = SLEEP;
+        return {OK, nullptr};
+    }
+    if (strcmp(cmd, "wait") == 0) {
+        if (argc < 3) return {REFUSED, "usage: wait <s> <text>"};
+        const long s = strtol(argv[1], nullptr, 10);
+        if (s < 0 || s > 3600) return {REFUSED, "0..3600 s"};
+        c.want = joined(argc, argv, 2);
+        c.until = now + s * 1000;
+        c.poll = now;
+        c.phase = WAIT;
+        return {OK, nullptr};
+    }
     if (strcmp(cmd, "home") == 0) {
-        go_home();
-        return {OK, ""};
+        home();
+        c.frames = 2;
+        c.phase = FRAMES;
+        return {OK, nullptr};
     }
     if (strcmp(cmd, "stat") == 0) {
         stat_cmd(c);
@@ -726,45 +469,141 @@ RUN_NOINLINE Result exec(Ctx& c, char* line) {
         c.put('\n');
         return {OK, ""};
     }
-    if (strcmp(cmd, "read") == 0) return read_cmd(c, argc, argv);
-    const bool ui_step = strcmp(cmd, "tap") == 0 || strcmp(cmd, "check") == 0 || strcmp(cmd, "set") == 0;
-    if (ui_step) {
-        if (at_home()) return {REFUSED, "home screen"};
-        wake();
-        if (cmd[0] == 't') return tap_cmd(c, argc, argv);
-        if (cmd[0] == 'c') return check_cmd(c, argc, argv);
-        return set_cmd(c, argc, argv);
+    if (strcmp(cmd, "read") == 0) {
+        if (argc != 2) return {REFUSED, "usage: read <type>"};
+        std::string t, name;
+        auto f = [&](ui::Widget* w) {
+            w->getWidgetName(name);
+            if (name == argv[1]) {
+                w->getAccessibilityText(t);
+                c.puts(argv[1]);
+                c.puts(": ");
+                c.puts(t.c_str());
+                c.put('\n');
+            }
+            return false;
+        };
+        walk(evtd()->getTopWidget(), f);
+        return {OK, ""};
     }
-    return shell_cmd(c, argc, argv);
+    if (strcmp(cmd, "appstart") == 0) {
+        if (argc != 2) return {REFUSED, "usage: appstart <id>"};
+        if (!is_rx_app(argv[1])) return {REFUSED, "not an RX app"};
+        auto* n = nav();
+        const bool ok = n && (n->StartAppByName(argv[1]) || ui::ExternalItemsMenuLoader::run_external_app(*n, argv[1]));
+        c.puts(ok ? "ok\n" : "error\n");
+        return ok ? Result{OK, ""} : Result{FAIL, "error"};
+    }
+    static constexpr const char* kTable[] = {"setfreq", "screenshot", "accessibility_readall", "accessibility_readcurr", "rtcget"};
+    for (const char* a : kTable)
+        if (strcmp(cmd, a) == 0) return shell(c, argc, argv) ? Result{OK, ""} : Result{FAIL, "error"};
+    const bool tap = strcmp(cmd, "tap") == 0, check = strcmp(cmd, "check") == 0, set = strcmp(cmd, "set") == 0;
+    const bool button = strcmp(cmd, "button") == 0, touch = strcmp(cmd, "touch") == 0, keyboard = strcmp(cmd, "keyboard") == 0;
+    if (!(tap || check || set || button || touch || keyboard)) return {REFUSED, "not allowed in a script"};
+    /* key presses and touches: not at the home screen */
+    if (at_home()) return {REFUSED, "home screen"};
+    keep_awake();
+    EventDispatcher::set_display_sleep(false);
+    if (button) {
+        const long b = argc == 2 ? strtol(argv[1], nullptr, 10) : 0;
+        if (b < 1 || b > 8 || b == 6) return {REFUSED, "key not allowed"};
+        if (b == 5 && bias_text(focused_text())) return {REFUSED, "antenna power is the owner's"};
+        control::debug::inject_switch(static_cast<uint8_t>(b));
+        c.injected = switches_injected();
+        c.puts("ok\n");
+        c.frames = 2;
+        c.phase = FRAMES;
+        return {OK, nullptr};
+    }
+    if (keyboard) {
+        const size_t len = argc == 2 ? strlen(argv[1]) : 0;
+        if (!len || len % 2) return {REFUSED, "usage: keyboard XX.."};
+        for (size_t i = 0; i < len; i++) {
+            const char h = argv[1][i];
+            if ((h < '0' || h > '9') && (h < 'A' || h > 'F')) return {REFUSED, "usage: keyboard XX.."};
+        }
+        for (size_t i = 0; i < len; i += 2) {
+            const char hex[3] = {argv[1][i], argv[1][i + 1], 0};
+            evtd()->key_now(static_cast<ui::KeyboardEvent>(strtol(hex, nullptr, 16)));
+        }
+        c.puts("ok\n");
+        c.frames = 2;
+        c.phase = FRAMES;
+        return {OK, nullptr};
+    }
+    if (touch || set) {
+        if (argc != (touch ? 3 : 4) && !(set && argc > 4)) return {REFUSED, touch ? "usage: touch <x> <y>" : "usage: set <x> <y> <value>"};
+        const int x = atoi(argv[1]), y = atoi(argv[2]);
+        if (!on_screen(x, y)) return {REFUSED, "off the screen"};
+        if (y < 16 && x >= 96) return {REFUSED, "status bar"};
+        if (bias_at(x, y)) return {REFUSED, "antenna power is the owner's"};
+        if (touch) {
+            c.puts("ok\n");
+            return touched(c, x, y);
+        }
+        c.want = field_value(joined(argc, argv, 3));
+        c.clicks = 0;
+        touched(c, x, y);
+        c.frames = 1;
+        c.phase = SET;
+        return {OK, nullptr};
+    }
+    /* tap, check */
+    if (argc < (check ? 3 : 2) || (check && strcmp(argv[1], "on") != 0 && strcmp(argv[1], "off") != 0))
+        return {REFUSED, check ? "usage: check on|off <label>" : "usage: tap <text>"};
+    const std::string want = joined(argc, argv, check ? 2 : 1);
+    if (bias_text(want)) return {REFUSED, "antenna power is the owner's"};
+    bool state = false;
+    if (!find_centre(want, c.at, check, state)) return {FAIL, check ? "no such checkbox" : "no such widget"};
+    if (tap) {
+        if (c.at.y() < 16 && c.at.x() >= 96) return {REFUSED, "status bar"};
+        return touched(c, c.at.x(), c.at.y());
+    }
+    c.check_on = strcmp(argv[1], "on") == 0;
+    if (state == c.check_on) return {OK, ""};
+    c.want = want;
+    touched(c, c.at.x(), c.at.y());
+    c.phase = CHECK;
+    return {OK, nullptr};
 }
 
 /* The next line of the script (CR / LF and trailing blanks stripped);
  * false at its end. A line over SHELL_MAX_LINE_LENGTH - 1 characters comes
- * back as "!" (refused). The script is read ahead in pieces on the UI thread. */
-RUN_NOINLINE bool next_line(Ctx& c, char* line) {
+ * back as "!" (refused). */
+bool next_line(Ctx& c) {
     size_t len = 0;
     bool any = false, too_long = false;
     while (true) {
         if (c.scr_pos == c.scr_len) {
-            evtd()->run_on_ui(ui_read_ahead, &c);
-            if (!c.scr_len) break;
+            c.scr_len = c.scr_pos = 0;
+            File f;
+            if (f.open(c.script) || (c.offset && f.seek(c.offset).is_error())) {
+                c.scr_err = true;
+                break;
+            }
+            const auto r = f.read(c.scr, sizeof(c.scr));
+            if (r.is_error()) c.scr_err = true;
+            if (r.is_error() || r.value() == 0) break;
+            c.scr_len = static_cast<uint16_t>(r.value());
+            c.offset += c.scr_len;
         }
         any = true;
         const char ch = c.scr[c.scr_pos++];
         if (ch == '\n') break;
         if (ch == '\r') continue;
         if (len < SHELL_MAX_LINE_LENGTH - 1)
-            line[len++] = ch;
+            c.line[len++] = ch;
         else
             too_long = true;
     }
-    while (len && (line[len - 1] == ' ' || line[len - 1] == '\t')) len--;
-    line[len] = 0;
-    if (too_long) strcpy(line, "!");
+    while (len && (c.line[len - 1] == ' ' || c.line[len - 1] == '\t')) len--;
+    c.line[len] = 0;
+    if (too_long) strcpy(c.line, "!");
     return any;
 }
 
-RUN_NOINLINE void outcome(Ctx& c, const Result& r, systime_t t0) {
+/* The line's outcome into the result; the next line on the next step. */
+void finish(Ctx& c, const Result& r) {
     switch (r.o) {
         case OK:
             c.ok++;
@@ -782,76 +621,22 @@ RUN_NOINLINE void outcome(Ctx& c, const Result& r, systime_t t0) {
             c.puts("= refused ");
             c.puts(r.why);
             c.put('\n');
-            return;
+            break;
         case ABORTED:
             c.puts("= aborted key\n");
-            return;
+            break;
     }
-    c.putd(chTimeNow() - t0);
-    c.put('\n');
+    if (r.o == OK || r.o == FAIL) {
+        c.putd(chTimeNow() - c.t0);
+        c.put('\n');
+    }
+    c.flush(true);
+    c.phase = NEXT;
 }
 
-msg_t runner(void* arg) {
-    chRegSetThreadName("script");
-    Ctx& c = *static_cast<Ctx*>(arg);
-    c.injected = switches_injected();
-    c.puts("#run v=1 script=");
-    c.puts(c.script.string().c_str());
-    c.puts(" fw=");
-    c.puts(VERSION_STRING);
-    c.puts(" start=");
-    put_time(c);
-    c.puts(" up_ms=");
-    c.putd(chTimeNow());
-    c.put('\n');
-    keep_awake();
-    go_home();
-    char line[SHELL_MAX_LINE_LENGTH];
-    bool abort_written = false, guard = false;
-    c.self = chThdSelf();
-    while (!abort_req_ && next_line(c, line)) {
-        if (line[0] == 0) continue;
-        if (line[0] == '#') {
-            c.puts(line);
-            c.put('\n');
-            continue;
-        }
-        if (aborted(c)) break;
-        c.lines++;
-        line_ = c.lines;
-        c.puts("> ");
-        c.puts(line);
-        c.put('\n');
-        const systime_t t0 = chTimeNow();
-        if (line[0] == '!') {
-            outcome(c, {REFUSED, "line too long"}, t0);
-        } else if (c.skipping && strcmp(line, "home") != 0) {
-            c.skip++;
-            c.puts("= skip\n");
-        } else {
-            if (strcmp(line, "home") == 0) c.skipping = false;
-            const Result r = exec(c, line);
-            outcome(c, r, t0);
-            if (r.o == ABORTED) {
-                abort_written = true;
-                break;
-            }
-        }
-        const size_t fr = stack_free(c.self);
-        if (fr < c.stack_min) c.stack_min = fr;
-        if (fr < kGuard) {
-            c.puts("#stack guard: ");
-            c.putd(fr);
-            c.puts(" bytes of the runner's stack left; the run stops\n");
-            guard = true;
-        }
-        c.flush(true);
-        if (guard) break;
-    }
-    const bool was_aborted = abort_req_;
-    if (was_aborted && !abort_written) c.puts("= aborted key\n");
+void end_run(Ctx& c) {
+    home();
     if (c.scr_err) c.puts("#script read error: the run stops\n");
-    go_home();
     c.puts("#end lines=");
     c.putd(c.lines);
     c.puts(" ok=");
@@ -863,10 +648,7 @@ msg_t runner(void* arg) {
     c.puts(" skip=");
     c.putd(c.skip);
     c.puts(" aborted=");
-    c.putd(was_aborted ? 1 : 0);
-    c.puts(" stack_min_free=");
-    c.putd(c.stack_min == 0xFFFF ? stack_free(c.self) : c.stack_min);
-    if (guard) c.puts(" stopped=stack");
+    c.putd(c.aborted ? 1 : 0);
     c.puts(" werr=");
     c.putd(c.werr);
     c.puts(" up_ms=");
@@ -875,33 +657,159 @@ msg_t runner(void* arg) {
     put_time(c);
     c.put('\n');
     c.flush(true);
-    std::string msg = std::string{guard ? "Stopped (stack).\n" : (was_aborted ? "Aborted (key).\n" : "Finished.\n")} + c.result_s + "\nok " + to_string_dec_uint(c.ok) +
-                      "  fail " + to_string_dec_uint(c.fail) + "  refused " + to_string_dec_uint(c.refused);
-    chSysLock();
-    last_ok_ = c.ok;
-    last_fail_ = c.fail;
-    last_refused_ = c.refused;
-    last_skip_ = c.skip;
-    last_aborted_ = was_aborted;
-    memcpy(last_result_, c.result_s, sizeof(last_result_));
-    run_ = nullptr;
-    chSysUnlock();
-    evtd()->run_on_ui(ui_free, &c); /* the result file closed on the UI thread */
-    /* A key still held (the one that aborted) would close the message at once. */
-    while (switches_physical().any()) chThdSleepMilliseconds(kPollMs);
-    evtd()->run_on_ui(ui_modal, &msg);
-    abort_req_ = false;
-    state_ = DONE;
-    return 0;
+    c.phase = RELEASE;
 }
 
-/* Starts the run (the countdown's end, UI thread). */
+/* The lines up to one that goes on over later steps (or the end). */
+void run_lines(Ctx& c) {
+    char* argv[SHELL_MAX_ARGUMENTS + 2];
+    for (int k = 0; k < kLinesPerFrame && c.phase == NEXT; k++) {
+        if (aborted(c) || !next_line(c)) {
+            c.aborted = abort_req_;
+            end_run(c);
+            return;
+        }
+        if (c.line[0] == 0) continue;
+        if (c.line[0] == '#') {
+            c.puts(c.line);
+            c.put('\n');
+            continue;
+        }
+        c.lines++;
+        line_ = c.lines;
+        c.puts("> ");
+        c.puts(c.line);
+        c.put('\n');
+        c.t0 = chTimeNow();
+        if (c.line[0] == '!') {
+            finish(c, {REFUSED, "line too long"});
+            continue;
+        }
+        const bool is_home = strcmp(c.line, "home") == 0;
+        if (c.skipping && !is_home) {
+            c.skip++;
+            c.puts("= skip\n");
+            c.flush(true);
+            continue;
+        }
+        if (is_home) c.skipping = false;
+        const int argc = shellSplit(c.line, argv);
+        const Result r = argc <= 0 ? Result{REFUSED, argc ? "too many arguments" : "no command"} : begin(c, argc, argv);
+        if (r.why) finish(c, r);
+    }
+}
+
+/* One step of the run (UI thread, after a frame). */
+void run_step(Ctx& c) {
+    const systime_t now = chTimeNow();
+    if (now - c.awake >= 1000) {
+        c.awake = now;
+        keep_awake();
+    }
+    if (c.phase == RELEASE) {
+        /* a key still held (the one that aborted) would close the message at once */
+        if (switches_physical().any()) return;
+        const std::string msg = std::string{c.aborted ? "Aborted (key).\n" : "Finished.\n"} + c.result_s + "\nok " + to_string_dec_uint(c.ok) +
+                                "  fail " + to_string_dec_uint(c.fail) + "  refused " + to_string_dec_uint(c.refused);
+        chSysLock();
+        last_ok_ = c.ok;
+        last_fail_ = c.fail;
+        last_refused_ = c.refused;
+        last_skip_ = c.skip;
+        last_aborted_ = c.aborted;
+        memcpy(last_result_, c.result_s, sizeof(last_result_));
+        run_ = nullptr;
+        chSysUnlock();
+        delete &c; /* closes the result file */
+        abort_req_ = false;
+        state_ = DONE;
+        if (auto* n = nav()) n->display_modal("Script", msg);
+        return;
+    }
+    if (c.phase == BEGIN) {
+        home();
+        c.frames = 2;
+        c.phase = FRAMES;
+        c.after = {OK, ""};
+        c.t0 = 0; /* no line: nothing to finish */
+        return;
+    }
+    if (c.phase != NEXT && aborted(c)) {
+        c.aborted = true;
+        if (c.t0) finish(c, {ABORTED, ""});
+        end_run(c);
+        return;
+    }
+    switch (c.phase) {
+        case FRAMES:
+            if (c.frames && --c.frames) return;
+            if (!c.t0) {
+                c.phase = NEXT; /* after going home at the start */
+                break;
+            }
+            finish(c, c.after);
+            break;
+        case SLEEP:
+            if (now - c.until < 0x80000000u) finish(c, {OK, ""});
+            return;
+        case WAIT:
+            if (now - c.poll >= 0x80000000u) return;
+            if (screen_has(c.want))
+                finish(c, {OK, ""});
+            else if (now - c.until < 0x80000000u)
+                finish(c, {FAIL, "not shown"});
+            else
+                c.poll = now + kWaitPollMs;
+            return;
+        case CHECK: {
+            if (c.frames && --c.frames) return;
+            bool state = !c.check_on;
+            const bool found = find_centre(c.want, c.at, true, state);
+            finish(c, found && state == c.check_on ? Result{OK, ""} : Result{FAIL, "did not change"});
+            return;
+        }
+        case SET: {
+            if (c.frames && --c.frames) return;
+            const std::string cur = field_value(focused_text());
+            if (cur == c.want) {
+                finish(c, {OK, ""});
+                return;
+            }
+            if (c.clicks++ == kSetMaxClicks) {
+                finish(c, {FAIL, "value not reached"});
+                return;
+            }
+            long a = 0, b = 0;
+            wheel(c, to_long(cur, a) && to_long(c.want, b) ? b > a : true);
+            c.frames = 2;
+            return;
+        }
+        default:
+            break;
+    }
+    if (c.phase == NEXT) run_lines(c);
+}
+
+/* After every frame sync, on the UI thread. */
+void step() {
+    if (req_) {
+        req_ = false;
+        if (auto* n = nav()) {
+            n->home(false);
+            open(*n, req_path_, req_s_);
+        }
+        return;
+    }
+    if (run_) run_step(*run_);
+}
+
+/* Starts the run (the countdown's end, UI thread): the result file is
+ * opened, the first step goes home. */
 bool start(const std::filesystem::path& script) {
-    reap();
-    if (thread_ || run_) return false;
+    if (run_) return false;
     size_t heap_free = 0;
     chHeapStatus(nullptr, &heap_free);
-    if (heap_free + chCoreStatus() < sizeof(Ctx) + THD_WA_SIZE(kWa) + 1024) return false;
+    if (heap_free + chCoreStatus() < sizeof(Ctx) + 2048) return false;
     auto* c = new Ctx{};
     c->stream.vmt = &os_vmt;
     c->stream.ctx = c;
@@ -915,24 +823,27 @@ bool start(const std::filesystem::path& script) {
     }
     const std::string rs = "/" + c->result.string();
     strncpy(c->result_s, rs.c_str(), sizeof(c->result_s) - 1);
+    c->injected = switches_injected();
+    c->puts("#run v=1 script=");
+    c->puts(c->script.string().c_str());
+    c->puts(" fw=");
+    c->puts(VERSION_STRING);
+    c->puts(" start=");
+    put_time(*c);
+    c->puts(" up_ms=");
+    c->putd(chTimeNow());
+    c->put('\n');
     abort_req_ = false;
     line_ = 0;
+    keep_awake();
     run_ = c;
     state_ = RUNNING;
-    thread_ = chThdCreateFromHeap(nullptr, THD_WA_SIZE(kWa), NORMALPRIO + 10, runner, c);
-    if (!thread_) {
-        run_ = nullptr;
-        delete c;
-        state_ = IDLE;
-        return false;
-    }
     return true;
 }
 
 }  // namespace
 
 void shell_command(BaseSequentialStream* chp, int argc, char* argv[]) {
-    reap();
     if (argc == 0) {
         static constexpr const char* kState[] = {"idle", "countdown", "running", "done"};
         char result[64];
@@ -961,30 +872,22 @@ void shell_command(BaseSequentialStream* chp, int argc, char* argv[]) {
         chprintf(chp, "file not found\r\n");
         return;
     }
-    if (state_ == COUNTDOWN || state_ == RUNNING) {
+    if (state_ == COUNTDOWN || state_ == RUNNING || req_) {
         chprintf(chp, "error: a script is running\r\n");
         return;
     }
     const long s = argc > 1 ? strtol(argv[1], nullptr, 10) : 10;
-    if (!nav()) return;
-    struct Req {
-        const std::filesystem::path* script;
-        uint8_t s;
-    } req{&script, static_cast<uint8_t>(s < 3 ? 3 : (s > 60 ? 60 : s))};
-    /* home and the countdown on the UI thread (home destroys the open app) */
-    evtd()->run_on_ui(
-        [](void* a) {
-            const auto& r = *static_cast<Req*>(a);
-            if (auto* n = nav()) {
-                n->home(false);
-                open(*n, *r.script, r.s);
-            }
-        },
-        &req);
+    /* home and the countdown on the UI thread's next step; nothing here
+     * waits for the UI thread */
+    req_path_ = script;
+    req_s_ = static_cast<uint8_t>(s < 3 ? 3 : (s > 60 ? 60 : s));
+    EventDispatcher::frame_step = step;
+    req_ = true;
     chprintf(chp, "ok\r\n");
 }
 
 void open(ui::NavigationView& nav, const std::filesystem::path& script, uint8_t countdown_s) {
+    EventDispatcher::frame_step = step;
     nav.push<ui::ScriptRunView>(script, countdown_s);
 }
 
@@ -996,7 +899,6 @@ ScriptRunView::ScriptRunView(NavigationView& nav, const std::filesystem::path& s
     : nav_{nav}, script_{script}, left_{countdown_s} {
     add_children({&text_name_, &text_count_, &text_hint1_, &text_hint2_, &button_cancel_});
     text_name_.set(script.filename().string());
-    shell_run::reap();
     if (shell_run::state_ == shell_run::COUNTDOWN || shell_run::state_ == shell_run::RUNNING) {
         left_ = 0;
         text_count_.set("A script is running.");
@@ -1030,9 +932,10 @@ void ScriptRunView::tick() {
         return;
     }
     /* Still subscribed: this runs inside the signal's emit, whose loop
-     * steps to the next entry after it, so this entry must not go (and be
-     * freed, and its memory reused by start()'s allocations) under it. The
-     * destructor unsubscribes; left_ is 0 from here on. */
+     * steps to the next entry after it, so this entry must not go (freed,
+     * and its memory reused by start()'s allocations) under it: build 30's
+     * hard fault. The destructor unsubscribes; left_ is 0 from here on. The
+     * run's first step (after the next frame) goes home. */
     if (!shell_run::start(script_)) {
         shell_run::state_ = shell_run::IDLE;
         text_count_.set("Could not start (memory or SD).");
