@@ -4577,7 +4577,7 @@ void SignatureDetectView::vfy_log(const VfyEntry& x, const char* cut, uint32_t m
     const sigdet::vfy::Report& p = vfy_rep_;
     char label[kSigLabelLen + 12];
     vfy_label(x, label, sizeof(label));
-    char row[360];
+    char row[512]; /* a full row runs to about 420 (360 cut park_ms, m4_pct, total_ms and the position) */
     Fmt f{row, sizeof(row)};
     row_begin(f, "VFY", "R");
     f.s(",NB").d(x.rule);
