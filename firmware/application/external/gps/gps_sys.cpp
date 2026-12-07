@@ -57,6 +57,9 @@ bool gnssalm_line(const char* s, size_t n, Orbit& o, uint8_t& sys) {
     }
     double v[11];
     for (size_t k = 1; k < 12; k++) v[k - 1] = parse_double(tok[k], len[k]);
+    for (const double x : v)
+        if (!std::isfinite(x)) return false;          /* no inf / NaN field reaches the orbit (or the M4) */
+    if (!(v[0] >= 0.0 && v[0] <= 1000.0) || !(v[9] >= 0.0 && v[9] <= 100000.0)) return false; /* before the casts below */
     int32_t prn = static_cast<int32_t>(v[0]);
     if (sys == SYS_SBAS && prn < 100) prn += 100; /* RINEX numbers SBAS as PRN - 100 */
     if (prn < 1 || prn > 158 || v[2] < 4000.0 || v[2] > 7000.0 || v[3] < 0 || v[3] > 0.3 || v[9] < 1000 || v[10] < 0 || v[10] >= kWeekS)
@@ -77,6 +80,8 @@ bool gnssalm_line(const char* s, size_t n, Orbit& o, uint8_t& sys) {
         o.af0 = static_cast<float>(parse_double(tok[12], len[12]));
         o.af1 = static_cast<float>(parse_double(tok[13], len[13]));
     }
+    /* the float fields too (a double past FLT_MAX is inf as a float) */
+    if (!std::isfinite(o.omega_dot) || !std::isfinite(o.af0) || !std::isfinite(o.af1)) return false;
     o.ephemeris = 0;
     o.valid = 1;
     return true;
