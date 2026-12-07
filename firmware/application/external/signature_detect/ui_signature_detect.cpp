@@ -1191,13 +1191,21 @@ uint8_t SignatureDetectView::next_band(bool advance) {
  * samples of the new channel still in the old dwell's filters only fail
  * their checks. A DJI DroneID dwell (15.36 Msps) cuts in at any boundary
  * when due; after it the cycle goes on from the phase before it. */
-void SignatureDetectView::next_phase() {
+void SignatureDetectView::next_phase(bool may_park) {
     using Next = PhasePick;
     constexpr Next PAT = PhasePick::PAT, SWEEP = PhasePick::SWEEP, WIFI = PhasePick::WIFI, DID = PhasePick::DID, ZW = PhasePick::ZW;
     bool hum = false; /* the scan's hum check takes the sweep's turn */
     const uint8_t prev = phase_band_;
     const bool from_sweep = sweeping();
     end_phase();
+    /* A row of a verify= rule waiting for its park, and room for one: the
+     * park takes this turn (only from the frame handler, may_park: the
+     * image switch must not run inside a message handler). */
+    if (may_park && vfy_due_now()) {
+        start_verify();
+        refresh_status();
+        return;
+    }
     /* The new dwell starts now, after the old one's end processing: a sweep
      * dump (end_sweep(), debug "Dump" all) writes ~34 USB lines at ~10 ms
      * each, longer than a 300 ms dwell. Stamped before it (as it was), RF
@@ -2159,8 +2167,10 @@ void SignatureDetectView::on_frame_sync() {
             phase_t0_ = chTimeNow();
             next_phase();
         }
+    } else if (phase_band_ == kVfy) {
+        if (vfy_done_ || now - phase_t0_ >= phase_dwell_ms_) end_verify();
     } else if (now - phase_t0_ >= phase_dwell_ms_ || rf_full_) {
-        next_phase();
+        next_phase(true); /* a verification park may come first (UI context: the image switch) */
     }
 
     /* The ESP32 module's list is Remote ID: as on-board Remote ID, a
@@ -2227,7 +2237,9 @@ void SignatureDetectView::on_tick_second() {
  * Lock group and per CFO pass, search phases, Search groups shed to 2 phases,
  * then bus health: i2c_faults i2c_timeouts i2c_recoveries i2c_recovery_failed
  * i2c_nacks clk_errors, then 5.1 slices looks ms, then DroneID: cands evals
- * dets skips capped b_max_us b_mean_us drops_did qf rx did_ms. */
+ * dets skips capped b_max_us b_mean_us drops_did qf rx did_ms, then the
+ * interference scan, then verification parks: parks passes fails nosigs cut
+ * park_ms. */
 void SignatureDetectView::stat_line() {
     using I = int32_t;
     const auto& m = stats_;
@@ -2278,6 +2290,10 @@ void SignatureDetectView::stat_line() {
     const I s[] = {I(scan_windows_), I(scan_passes_), hum_dwells_, hum_checks_, hum_found_, hum_lost_, I(hum_rx_), I(hum_ms_),
                    m.hum_deferred, m.hum_windows};
     for (const I x : s) f.c(',').d(x);
+    /* Verification parks (appended): parks, verified, failed, nothing on,
+     * cut short, ms parked (switches included). */
+    const I vf[] = {I(vfy_.parks), I(vfy_.passes), I(vfy_.fails), I(vfy_.nosigs), I(vfy_.cut), I(vfy_.park_ms)};
+    for (const I x : vf) f.c(',').d(x);
     usb_line(buf);
 }
 
@@ -2877,6 +2893,8 @@ void SignatureDetectView::load_class() {
         m.nb_hits[i] = 0;
         m.nb_hit_s[i] = 0;
     }
+    vfy_.clear(); /* the rows' checks belong to the class they came from */
+    vfy_cur_ = -1;
     fsk_cursor_ = 0;
     apply_options();
     configure(); /* FLAG_FWD_ADV for BLE rules */
@@ -2943,8 +2961,19 @@ void SignatureDetectView::sig_dwell_end(uint16_t ms) {
             if (nb_tied_to_zw(c, i) && !(zw_ok_s_ && now - zw_ok_s_ < kNbZwTieSeconds)) continue;
             if (!tracker_.find_addr(mac) && sig_mem_->nb_hits[i] < c.nb[i].dwells) continue;
             const int32_t db = r.max_cdb / 100;
+            /* '?': energy only; a verify= rule's row checked: no mark, or '~'
+             * (failed), or not listed (failed, vfail=drop) */
+            char mark = '?';
+            if (c.nb[i].verify) {
+                bool hide = false;
+                const uint32_t vf = c.nb[i].bw_khz > kVfyPeakKhz ? rf_.point_khz(sig_mem_->nb[i].max_x) : c.nb[i].f_khz;
+                mark = vfy_row(i, -1, vf, hide);
+                if (hide) continue;
+            }
             char label[kSigLabelLen + 2];
-            Fmt{label, sizeof(label)}.s(c.nb[i].label).c('?'); /* low confidence: energy only */
+            Fmt fl{label, sizeof(label)};
+            fl.s(c.nb[i].label);
+            if (mark) fl.c(mark);
             if (tracker_.ingest_sig(mac, SRC_RF, static_cast<int8_t>(db > 127 ? 127 : db), static_cast<uint8_t>(i), c.nb[i].kind,
                                     sig_kind_tag(c.nb[i].kind), label, now_s()))
                 list_.set_dirty();
@@ -2968,7 +2997,7 @@ namespace {
 
 /* A raster channel's label: the rule's, then the channel (kHz below 30 MHz,
  * as MF / HF frequencies are quoted; MHz above), then '?' (energy only). */
-void nb_chan_label(char* out, size_t cap, const NbRule& r, uint16_t ch) {
+void nb_chan_label(char* out, size_t cap, const NbRule& r, uint16_t ch, char mark = '?') {
     const uint32_t khz = nb_chan_khz(r, ch);
     Fmt f{out, cap};
     f.s(r.label).c(' ');
@@ -2976,7 +3005,7 @@ void nb_chan_label(char* out, size_t cap, const NbRule& r, uint16_t ch) {
         f.d(static_cast<int32_t>(khz));
     else
         f.mhz(khz);
-    f.c('?');
+    if (mark) f.c(mark);
 }
 
 }  // namespace
@@ -3024,11 +3053,17 @@ void SignatureDetectView::nb_raster_end(size_t i, uint16_t ms) {
     }
     auto ingest = [&](uint16_t k) {
         const NbChan& cc = ch[r.chan0 + k];
+        char mark = '?';
+        if (r.verify) {
+            bool hide = false;
+            mark = vfy_row(i, k, nb_chan_khz(r, k), hide);
+            if (hide) return;
+        }
         sig_mem_->nb_last[i] = nb_chan_eval(r, st, cc, ms); /* for its SIG_NEW row */
         uint8_t mac[6];
         nb_key(static_cast<uint8_t>(i), k, mac);
         char label[kSigLabelLen + 12];
-        nb_chan_label(label, sizeof(label), r, k);
+        nb_chan_label(label, sizeof(label), r, k, mark);
         if (tracker_.ingest_sig(mac, SRC_RF, cc.max_db, static_cast<uint8_t>(i), r.kind, sig_kind_tag(r.kind), label, now_s()))
             list_.set_dirty();
     };
@@ -3114,6 +3149,10 @@ void SignatureDetectView::report_sig(Tracker::Event ev, const Entity& e) {
         f.s(";frames=").d(e.frames).s(";seen_s=").d(e.last_s - e.first_s);
         if (drop) f.s(";max=").d(e.rssi_max).s(";why=").s(Tracker::drop_why_name(drop_stop_ ? Tracker::DROP_STOP : tracker_.drop_why()));
         if (drop && e.requeued) f.s(";requeued=1"); /* pairs with the NEW and the DROP why=evicted before it */
+        if (nr && nr->verify) {
+            const VfyEntry* vx = vfy_.find(e.why, chan < 0 ? kVfyOneFreq : static_cast<uint8_t>(chan));
+            f.s(";vfy=").s(vx ? vfy_state_name(vx->state) : "new");
+        }
         if (nr && chan >= 0) {
             /* a raster channel: its last duty, and how many channels of the rule were on */
             const uint8_t duty = (drop && nb_chans_) ? nb_chans_[nr->chan0 + chan].last_duty : sig_mem_->nb_last[e.why].duty;
@@ -3408,6 +3447,8 @@ void SignatureDetectView::refresh_status() {
         f.s("SCN").d(scan_w_).c('p').d(scan_ ? static_cast<int32_t>(scan_->pass()) : 0); /* window, pass */
     else if (phase_band_ == kHum)
         f.s("HUM").d(static_cast<int32_t>(hum_khz_ / 1000)).c('w').d(hum_win_); /* centre MHz, windows so far */
+    else if (phase_band_ == kVfy)
+        f.s("VFY").d(vfy_cur_ >= 0 ? static_cast<int32_t>(vfy_.e[vfy_cur_].f_khz / 1000) : 0);
     else
         f.s(kBands[phase_band_].name);
     f.s(" RID ").d(tracker_.active_rid()).c(' ');
@@ -3918,9 +3959,58 @@ void DetailView::refresh() {
                 f5.s("valid: ").s(sig_valid_name(r.valid));
                 if (r.min_ms) f5.s(" run ").d(res.run_ms).s("ms"); /* min= rules: the longest run */
             }
-            line(6).s("?: energy at this frequency");
-            line(7).s("only; protocol not checked");
-            for (size_t i = 6; i < 8; i++) lines_[i].color = Theme::getInstance()->fg_medium->foreground;
+            if (r.verify) {
+                /* verify=: the park's evidence in words */
+                const VfyEntry* vx = main_.vfy_.find(e->why, chan < 0 ? kVfyOneFreq : static_cast<uint8_t>(chan));
+                Color col = Theme::getInstance()->fg_medium->foreground;
+                const bool now = vx && main_.phase_band_ == SignatureDetectView::kVfy && main_.vfy_cur_ == vx - main_.vfy_.e;
+                if (now) {
+                    line(6).s("Check: parked on it now");
+                } else if (!vx || vx->state == VS_NEW) {
+                    line(6).s("Check: modulated? not yet");
+                    line(7).s("one ~0.3 s park when listed");
+                } else if (vx->state == VS_PASS) {
+                    line(6).s("Checked: modulated, ").d(vx->snr_cdb / 100).s(" dB");
+                    line(7).s("not a bare line or a spur");
+                    col = Color::green();
+                    line(2).s("NB energy (sweep), checked");
+                } else if (vx->state == VS_FAIL) {
+                    col = Color::red();
+                    switch (vx->verdict) {
+                        case sigdet::vfy::V_PULSED:
+                            line(6).s("Check failed: a gated line");
+                            if (vx->period_ms10)
+                                line(7).s("bursts every ").d(vx->period_ms10 / 10).s(" ms");
+                            else
+                                line(7).s("a keyed line, short bursts");
+                            break;
+                        case sigdet::vfy::V_MAINS:
+                            line(6).s("Check failed: mains hum");
+                            line(7).d(vx->mains_n).s(" of 8 x").d((vx->flags & sigdet::vfy::F_MAINS50) ? 50 : 60).s(" Hz on a line");
+                            break;
+                        case sigdet::vfy::V_LINES:
+                            line(6).s("Check failed: several lines");
+                            line(7).s("steady carriers in width");
+                            break;
+                        case sigdet::vfy::V_IMPULSE:
+                            line(6).s("Check failed: clicks");
+                            line(7).s("short broadband impulses");
+                            break;
+                        default:
+                            line(6).s("Check failed: a bare line");
+                            line(7).s("spur, comb tooth, carrier");
+                            break;
+                    }
+                } else {
+                    line(6).s("Check: not on during ").d(vx->nosig).s(vx->nosig == 1 ? " park" : " parks");
+                    line(7).s(vx->nosig >= kVfyMaxNosig ? "not verified; no more parks" : "again at its next hit");
+                }
+                for (size_t i = 6; i < 8; i++) lines_[i].color = col;
+            } else {
+                line(6).s("?: energy at this frequency");
+                line(7).s("only; protocol not checked");
+                for (size_t i = 6; i < 8; i++) lines_[i].color = Theme::getInstance()->fg_medium->foreground;
+            }
         } else if (c && !nb && e->why < c->nble) {
             const BleRule& r = c->ble[e->why];
             Fmt f = line(3);
@@ -4365,6 +4455,153 @@ void SignatureDetectView::track_end() {
         return;
     }
     next_phase();
+}
+
+/* ---------------------------------------------------------------- verification parks */
+
+/* A listing hit of a verify= rule's row (chan -1: a one-frequency rule):
+ * its entry, and the mark its label gets ('?', none, '~'); hide: failed with
+ * vfail=drop, not listed while the verdict holds. */
+char SignatureDetectView::vfy_row(size_t rule, int chan, uint32_t f_khz, bool& hide) {
+    const NbRule& r = sig_mem_->cls.nb[rule];
+    const uint32_t now = now_s();
+    VfyEntry& x = vfy_.hit(static_cast<uint8_t>(rule), chan < 0 ? kVfyOneFreq : static_cast<uint8_t>(chan), f_khz, r.bw_khz, r.vfail, now);
+    const VfyShow show = VfyTable::show(x, now);
+    hide = show == VSH_HIDE;
+    return vfy_mark(show);
+}
+
+/* A row waits for its park and there is room for one: the class loaded, no
+ * Fox Hunt or map (they own the image and the RF), the budget, and the fox
+ * hunt image in this firmware. */
+bool SignatureDetectView::vfy_due_now() {
+    if (!sig_ready() || !sig_file_ || track_ || rf_paused_ || SigdetMapView::alive()) return false;
+    if (!vfy_budget_ok(uptime_ms(), vfy_end_ms_, vfy_len_ms_, vfy_any_)) return false;
+    if (!vfy_.pick(now_s())) return false;
+    return fox_image_ok();
+}
+
+/* The park: PSDM loaded (as for a Fox Hunt), 4 Msps at the row's frequency,
+ * MODE_VERIFY for kVfyParkMs over the rule's width; the frame handler ends it
+ * when the result is in (end_verify), or after kVfyTimeoutMs. The dwell
+ * before it has ended (next_phase). */
+void SignatureDetectView::start_verify() {
+    VfyEntry* x = vfy_.pick(now_s());
+    if (!x) return;
+    const NbRule& r = sig_mem_->cls.nb[x->rule];
+    vfy_cur_ = static_cast<int8_t>(x - vfy_.e);
+    vfy_tag_++;
+    vfy_done_ = false;
+    vfy_gain_ = gain_key();
+    phase_band_ = kVfy;
+    phase_t0_ = chTimeNow();
+    phase_dwell_ms_ = kVfyTimeoutMs;
+    receiver_model.set_sampling_rate(sampling_rate);
+    if (sweep_) sweep_->invalidate_rates();
+    switch_image(true);
+    receiver_model.set_target_frequency(static_cast<rf::Frequency>(x->f_khz) * 1000);
+    baseband::set_signature_detect_verify(vfy_tag_, static_cast<uint32_t>(r.bw_khz) * 1000u, kVfyParkMs);
+}
+
+/* The park's result (or none: cut short by a gain change or the timeout):
+ * the row's entry and label, a VFY row; then PSDT again and the cycle. */
+void SignatureDetectView::end_verify() {
+    switch_image(false);
+    const uint32_t ms = chTimeNow() - phase_t0_; /* both switches and the park */
+    vfy_end_ms_ = uptime_ms();
+    vfy_len_ms_ = ms;
+    vfy_any_ = true;
+    VfyEntry* x = vfy_cur_ >= 0 ? &vfy_.e[vfy_cur_] : nullptr;
+    if (x && x->used && sig_ready() && x->rule < sig_mem_->cls.nnb) {
+        const bool gains = gain_key() == vfy_gain_;
+        const VfyShow before = VfyTable::show(*x, now_s());
+        if (vfy_done_ && gains)
+            vfy_.result(*x, vfy_rep_, now_s(), ms);
+        else
+            vfy_.cut_short(*x, now_s(), ms);
+        const VfyShow after = VfyTable::show(*x, now_s());
+        vfy_log(*x, vfy_done_ && gains ? nullptr : (gains ? "timeout" : "gains"), ms, after == VSH_HIDE && before != VSH_HIDE);
+        vfy_apply(*x, after == VSH_HIDE && before != VSH_HIDE);
+    }
+    vfy_cur_ = -1;
+    vfy_done_ = false;
+    phase_t0_ = chTimeNow();
+    next_phase();
+}
+
+/* The row's label from its entry: the rule's label (and channel), the mark. */
+void SignatureDetectView::vfy_label(const VfyEntry& x, char* out, size_t cap) const {
+    const NbRule& r = sig_mem_->cls.nb[x.rule];
+    const char mark = vfy_mark(VfyTable::show(x, now_s()));
+    if (x.chan != kVfyOneFreq) {
+        nb_chan_label(out, cap, r, x.chan, mark);
+        return;
+    }
+    Fmt f{out, cap};
+    f.s(r.label);
+    if (mark) f.c(mark);
+}
+
+/* The outcome on the list: the label's mark at once; a row dropped (vfail=
+ * drop) goes as a grey row with DROP why=verify. */
+void SignatureDetectView::vfy_apply(const VfyEntry& x, bool dropped) {
+    uint8_t mac[6];
+    nb_key(x.rule, x.chan == kVfyOneFreq ? -1 : x.chan, mac);
+    const Entity* e = tracker_.find_addr(mac);
+    if (!e) return;
+    if (dropped) {
+        tracker_.drop_entity(mac, Tracker::DROP_VERIFY);
+    } else if (Entity* w = tracker_.find_key(e->id)) {
+        vfy_label(x, w->label, sizeof(w->label));
+    }
+    list_.set_dirty();
+    if (detail_) detail_->refresh();
+}
+
+/* The park's result from PSDM (its tag: a stale one is not this park's). */
+void SignatureDetectView::on_verify(const SignatureDetectVerifyMessage& message) {
+    if (phase_band_ != kVfy || message.tag != vfy_tag_) return;
+    vfy_rep_ = message.report;
+    vfy_cycles_ = message.cycles;
+    vfy_done_ = true;
+}
+
+/* VFY: one park, its verdict and what it decided on. id NB<rule>[@kHz],
+ * label (as the row now shows it), kind, freq_khz (parked there), bw_khz,
+ * level (dB over the floor in the width, 0.1 dB), detail: test, verdict,
+ * state, act (what the row got: pass, mark, drop, keep, none), the
+ * features (milli / centi units), park and total ms, the M4's load. */
+void SignatureDetectView::vfy_log(const VfyEntry& x, const char* cut, uint32_t ms, bool dropped) {
+    if (!log_on()) return;
+    const NbRule& r = sig_mem_->cls.nb[x.rule];
+    const sigdet::vfy::Report& p = vfy_rep_;
+    char label[kSigLabelLen + 12];
+    vfy_label(x, label, sizeof(label));
+    char row[360];
+    Fmt f{row, sizeof(row)};
+    row_begin(f, "VFY", "R");
+    f.s(",NB").d(x.rule);
+    if (x.chan != kVfyOneFreq) f.c('@').d(static_cast<int32_t>(nb_chan_khz(r, x.chan)));
+    f.c(',').s(label, Fmt::Esc::Csv).c(',').s(sig_kind_name(r.kind)).c(',').d(static_cast<int32_t>(x.f_khz)).c(',').d(r.bw_khz).c(',');
+    if (!cut) f.d(p.snr_band_cdb / 100);
+    f.s(",dB>floor,,,class=").s(sig_name_.c_str(), Fmt::Esc::Kv).s(";rule=").d(x.rule).s(";test=mod");
+    if (cut) {
+        f.s(";verdict=cut;why=").s(cut);
+    } else {
+        static constexpr const char* kAct[] = {"mark", "drop", "keep"};
+        const char* act = x.state == VS_PASS ? "pass" : (x.state == VS_FAIL ? (dropped || r.vfail == VFAIL_DROP ? "drop" : kAct[r.vfail < 3 ? r.vfail : 0]) : "none");
+        f.s(";verdict=").s(vfy_verdict_name(p.verdict)).s(";state=").s(vfy_state_name(x.state)).s(";act=").s(act);
+        f.s(";check1=").s(vfy_verdict_name(p.check1)).s(";snr_line_cdb=").d(p.snr_line_cdb).s(";c1=").d(p.c1_milli).s(";c1k=").d(p.c1k_milli);
+        f.s(";amcorr=").d(p.amcorr_milli).s(";lfsd=").d(p.lfsd_milli).s(";cv=").d(p.cv_milli).s(";wander_c=").d(p.wander_centi);
+        f.s(";fon=").d(p.fon_milli).s(";bon=").d(p.bon_milli).s(";bursts=").d(p.bursts).s(";burst_ms10=").d(p.burst_ms10);
+        f.s(";period_ms10=").d(p.period_ms10).s(";period_cv=").d(p.period_cv_milli).s(";mains=").d(p.mains_n);
+        f.s(";mains_hz=").d((p.flags & sigdet::vfy::F_MAINS50) ? 50 : 60).s(";kappa_c=").d(p.kappa_centi).s(";c3=").d(p.c3_milli);
+        f.s(";lines_cdb=").d(p.lines_cdb).s(";R=").d(p.r).s(";frames=").d(p.frames).s(";park_ms=").d(p.ms);
+        f.s(";m4_pct=").d(p.ms ? static_cast<int32_t>(vfy_cycles_ / (p.ms * 2000u)) : 0);
+    }
+    f.s(";total_ms=").d(static_cast<int32_t>(ms)).s(";parks=").d(x.parks).s(";nosig=").d(x.nosig);
+    put_pos_src(f);
+    log_line(row);
 }
 
 /* The mode Listen opens: the rule's (listen=; an interference scan finding:
@@ -4874,7 +5111,7 @@ bool SignatureDetectView::save_resume(sigdet::OpenApp app, uint8_t screen, Entit
     bool ok = !w->file.create(path).is_valid();
     if (ok) {
         ResumeFileSink sink{w->file};
-        ok = resume_write(sink, h, tracker_, survey, survey_bytes);
+        ok = resume_write(sink, h, tracker_, survey, survey_bytes, &vfy_, sizeof(vfy_));
         if (ok) ok = !w->file.sync().is_valid();
     }
     w->~Work(); /* closed */
@@ -4925,7 +5162,7 @@ void SignatureDetectView::resume_session(uint32_t token, bool has_fox, const Tra
             /* sig_mem_ is not there yet: the table size this build has */
             survey_bytes = static_cast<uint32_t>(sizeof(SigMemory) - offsetof(SigMemory, nb_last));
             static_assert(std::is_standard_layout<SigMemory>::value, "SigMemory: offsetof");
-            const ResumeExpect x{fw_hash(), token, now_s(), sig_name_.c_str(), survey_bytes};
+            const ResumeExpect x{fw_hash(), token, now_s(), sig_name_.c_str(), survey_bytes, sizeof(vfy_)};
             ResumeFileSource src{w->file};
             st = resume_verify(src, w->h, x, w->file.size());
         }
@@ -4987,7 +5224,7 @@ void SignatureDetectView::apply_resume() {
         Work* w = new (mem) Work{};
         uint32_t survey_bytes = 0;
         uint8_t* survey = survey_block(survey_bytes);
-        const ResumeExpect x{fw_hash(), resume_token_, now_s(), sig_name_.c_str(), survey_bytes};
+        const ResumeExpect x{fw_hash(), resume_token_, now_s(), sig_name_.c_str(), survey_bytes, sizeof(vfy_)};
         if (w->file.open(path).is_valid()) {
             st = RES_NO_FILE;
         } else {
@@ -4999,7 +5236,9 @@ void SignatureDetectView::apply_resume() {
             if (st == RES_OK) {
                 const uint32_t now = now_s();
                 const uint32_t gap = now - resume_saved_s_;
-                st = resume_apply(src, w->h, tracker_, now, gap, survey, survey_bytes, w->scratch, a);
+                st = resume_apply(src, w->h, tracker_, now, gap, survey, survey_bytes, w->scratch, a, &vfy_, sizeof(vfy_));
+                vfy_cur_ = -1;
+                if (a.extra && st != RES_OK) vfy_.clear(); /* half written: the checks start again */
                 if (st == RES_OK && (w->h.flags & RF_GAIN)) {
                     memcpy(gain, w->h.gain, sizeof(gain));
                     gain_saved = true;

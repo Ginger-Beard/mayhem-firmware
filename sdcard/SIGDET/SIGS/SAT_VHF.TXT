@@ -22,15 +22,15 @@ BAND,name=ORB,lo=137,hi=138,points=320,dwell=500
 # by a few kHz (137.6625 / .6685, 137.7125 / .7175), so the rules are groups
 # of neighbouring channels, not single channels.
 #   137.200 .225 .250
-NB,label=Orbcomm 137.2,kind=sat,f=137.225,bw=70,db=8,duty=30-100,valid=doc
+NB,label=Orbcomm 137.2,kind=sat,f=137.225,bw=70,db=8,duty=30-100,valid=doc,verify=mod,vfail=drop
 #   137.2875 (logged by SatNOGS; not in every list)
-NB,label=Orbcomm 137.29,kind=sat,f=137.288,bw=16,db=8,duty=30-100,valid=doc
+NB,label=Orbcomm 137.29,kind=sat,f=137.288,bw=16,db=8,duty=30-100,valid=doc,verify=mod,vfail=drop
 #   137.440 .460
-NB,label=Orbcomm 137.45,kind=sat,f=137.450,bw=40,db=8,duty=30-100,valid=doc
+NB,label=Orbcomm 137.45,kind=sat,f=137.450,bw=40,db=8,duty=30-100,valid=doc,verify=mod,vfail=drop
 #   137.6625 .6875 .7125 .7375 (and the .6685 / .7175 variants)
-NB,label=Orbcomm 137.7,kind=sat,f=137.700,bw=100,db=8,duty=30-100,valid=doc
+NB,label=Orbcomm 137.7,kind=sat,f=137.700,bw=100,db=8,duty=30-100,valid=doc,verify=mod,vfail=drop
 #   137.800
-NB,label=Orbcomm 137.8,kind=sat,f=137.800,bw=16,db=8,duty=30-100,valid=doc
+NB,label=Orbcomm 137.8,kind=sat,f=137.800,bw=16,db=8,duty=30-100,valid=doc,verify=mod,vfail=drop
 #
 # Meteor-M N2-3 / N2-4 LRPT: QPSK 72 kBd, 120-150 kHz wide, continuous during
 # a pass, on 137.9 or 137.1 MHz (the operator switches without notice).
@@ -39,5 +39,5 @@ NB,label=Orbcomm 137.8,kind=sat,f=137.800,bw=16,db=8,duty=30-100,valid=doc
 # hold db=6. A good pass on a proper antenna is; N2-3 (antenna fault) may not.
 # The NOAA APT satellites that used 137.1 / 137.62 / 137.9125 were switched
 # off in 2025.
-NB,label=LRPT 137.9 Meteor,kind=sat,f=137.900,bw=130,db=6,duty=50-100,valid=doc
-NB,label=LRPT 137.1 Meteor,kind=sat,f=137.100,bw=130,db=6,duty=50-100,valid=doc
+NB,label=LRPT 137.9 Meteor,kind=sat,f=137.900,bw=130,db=6,duty=50-100,valid=doc,verify=mod,vfail=drop
+NB,label=LRPT 137.1 Meteor,kind=sat,f=137.100,bw=130,db=6,duty=50-100,valid=doc,verify=mod,vfail=drop

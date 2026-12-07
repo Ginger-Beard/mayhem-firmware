@@ -14,12 +14,12 @@ NB,label=ADS-B 1090,kind=radio,f=1090.000,bw=2000,db=8,duty=1-60,valid=doc,open=
 # was a one-look blip (run 0-11 ms, duty 3-27 %), the same at every gain; a
 # comb of lines ~596 kHz apart runs through 119-137 MHz at this location.
 BAND,name=AIR,lo=118,hi=137,points=320,dwell=300
-NB,label=ACARS 131.550,kind=radio,f=131.550,bw=25,db=8,duty=1-60,min=50,valid=doc,listen=am
-NB,label=ACARS 130.025,kind=radio,f=130.025,bw=25,db=8,duty=1-60,min=50,valid=doc,listen=am
-NB,label=ACARS 129.125,kind=radio,f=129.125,bw=25,db=8,duty=1-60,min=50,valid=doc,listen=am
-NB,label=ACARS 131.725,kind=radio,f=131.725,bw=25,db=8,duty=1-60,min=50,valid=doc,listen=am
+NB,label=ACARS 131.550,kind=radio,f=131.550,bw=25,db=8,duty=1-60,min=50,valid=doc,listen=am,verify=mod,vfail=mark
+NB,label=ACARS 130.025,kind=radio,f=130.025,bw=25,db=8,duty=1-60,min=50,valid=doc,listen=am,verify=mod,vfail=mark
+NB,label=ACARS 129.125,kind=radio,f=129.125,bw=25,db=8,duty=1-60,min=50,valid=doc,listen=am,verify=mod,vfail=mark
+NB,label=ACARS 131.725,kind=radio,f=131.725,bw=25,db=8,duty=1-60,min=50,valid=doc,listen=am,verify=mod,vfail=mark
 # VDL mode 2 common signalling channel.
-NB,label=VDL2 136.975,kind=radio,f=136.975,bw=25,db=8,duty=1-60,valid=doc
+NB,label=VDL2 136.975,kind=radio,f=136.975,bw=25,db=8,duty=1-60,valid=doc,verify=mod,vfail=mark
 # Emergency / guard frequency (any carrier there: voice or a beacon).
 # Guard is AM voice or an ELT sweep tone, both long: min=50 (50 ms of
 # looks in a row). VDL2 / ADS-B bursts are short: no min=.

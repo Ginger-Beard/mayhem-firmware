@@ -58,6 +58,7 @@
 #include "sigdet_listen_app.hpp"
 #include "sigdet_open.hpp"
 #include "sigdet_resume.hpp"
+#include "sigdet_vfy_sched.hpp"
 
 #include <memory>
 #endif
@@ -278,6 +279,7 @@ class SignatureDetectView : public View {
     static constexpr uint8_t kZw = 0xF9;      /* phase_band_ of an FSK dwell (PSDT MODE_FSK; Z-Wave and the class's FSK rules) */
     static constexpr uint8_t kScan = 0xF8;    /* phase_band_ of an interference scan window (a class with SCAN lines) */
     static constexpr uint8_t kHum = 0xF7;     /* phase_band_ of a hum dwell of the interference scan (PSDT MODE_METER + FLAG_HUM) */
+    static constexpr uint8_t kVfy = 0xF6;     /* phase_band_ of a verification park (PSDM MODE_VERIFY: sigdet_vfy_sched.hpp) */
     static constexpr uint8_t kSetupBands = 6;
 
     struct BandStat {
@@ -514,7 +516,19 @@ class SignatureDetectView : public View {
      * frequency is open, PSDT (detection) otherwise. Switched from UI event
      * context only (switch_image). */
     bool fox_image_{false};
-    bool fox_back_{false};        /* the view closed: PSDT again on the next frame, then the cycle resumes */
+    bool fox_back_{false}; /* the view closed: PSDT again on the next frame, then the cycle resumes */
+    /* Verification parks (verify= rules, sigdet_vfy_sched.hpp): rows and their
+     * outcomes, the park in progress (its entry, tag, result), the budget. */
+    VfyTable vfy_{};
+    sigdet::vfy::Report vfy_rep_{};
+    uint32_t vfy_cycles_{0};
+    uint32_t vfy_gain_{0};        /* gain_key() at the park's start: a change voids it */
+    uint32_t vfy_end_ms_{0};      /* the last park's end, uptime ms */
+    uint32_t vfy_len_ms_{0};      /* ... and its length (switches included) */
+    uint8_t vfy_tag_{0};          /* the park's tag (its result must carry it) */
+    int8_t vfy_cur_{-1};          /* its entry in vfy_, -1: none */
+    bool vfy_done_{false};        /* its result is in */
+    bool vfy_any_{false};         /* a park ran this session (the budget) */
     bool scratch_cleared_{false}; /* the lent RAM zeroed once, when it was first reported */
     DebugView* debug_{nullptr};
     GeoMapView* map_{nullptr}; /* a SigdetMapView: in PSDT's lent RAM (ui_signature_detect.cpp) */
@@ -611,7 +625,7 @@ class SignatureDetectView : public View {
     uint8_t band_id(uint8_t setup_bit) const;
     uint8_t swept_bands() const; /* setup band bits swept (set = on), Drones class */
     uint8_t next_band(bool advance);
-    void next_phase();
+    void next_phase(bool may_park = false);
     void start_sweep(uint8_t band);
     void end_sweep();
     bool scan_memory(bool on, uint8_t why = Tracker::DROP_GONE);
@@ -756,6 +770,15 @@ class SignatureDetectView : public View {
     void capture_of_target(const TrackTarget& t, CaptureContext& c) const;
     void on_meter(const SignatureDetectMeterMessage& message);
     void on_morse(const SignatureDetectMorseMessage& message);
+    /* Verification parks. */
+    char vfy_row(size_t rule, int chan, uint32_t f_khz, bool& hide);
+    bool vfy_due_now();
+    void start_verify();
+    void end_verify();
+    void vfy_apply(const VfyEntry& x, bool dropped);
+    void vfy_label(const VfyEntry& x, char* out, size_t cap) const;
+    void on_verify(const SignatureDetectVerifyMessage& message);
+    void vfy_log(const VfyEntry& x, const char* cut, uint32_t ms, bool dropped);
     /* FSK rules (Z-Wave is one). */
     bool zw_on() const { return sig_ready() && sig_mem_->cls.nfskg && !rf_paused_; }
     void start_zw(bool rate_switch, bool keep);
@@ -827,6 +850,11 @@ class SignatureDetectView : public View {
         Message::ID::SignatureDetectMorse,
         [this](Message* const p) {
             this->on_morse(*static_cast<const SignatureDetectMorseMessage*>(p));
+        }};
+    MessageHandlerRegistration message_handler_verify{
+        Message::ID::SignatureDetectVerify,
+        [this](Message* const p) {
+            this->on_verify(*static_cast<const SignatureDetectVerifyMessage*>(p));
         }};
     MessageHandlerRegistration message_handler_gps{
         Message::ID::GPSPosData,

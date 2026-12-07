@@ -16,7 +16,7 @@
 # dwell; the one row of 2026-12-06 (amp on, 04:42 local, no sonde up) came
 # in runs of ~11 ms (README, NB min=).
 BAND,name=SND,lo=396,hi=410,points=320,dwell=300
-NB,label=400-406 carrier,kind=sensor,f=403.000,bw=5800,db=9,duty=60-100,min=200,valid=doc
+NB,label=400-406 carrier,kind=sensor,f=403.000,bw=5800,db=9,duty=60-100,min=200,valid=doc,verify=mod,vfail=drop
 #
 # Vaisala RS41: GFSK 4800 b/s, one frame a second; the first 48 bits of the
 # header as sent (08 6D 53 88 44 69).
