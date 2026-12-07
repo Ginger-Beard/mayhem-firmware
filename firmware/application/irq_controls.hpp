@@ -46,6 +46,8 @@ using EncoderPosition = uint32_t;
 void controls_init();
 uint8_t swizzled_switches();
 SwitchesState get_switches_state();
+SwitchesState switches_physical();
+uint32_t switches_injected();
 // Debounced physical state of the six keys (no auto-repeat pulses), for code that
 // needs to know whether a key is really still held. Cached by the timer ISR, so it
 // does not touch the I/O bus.

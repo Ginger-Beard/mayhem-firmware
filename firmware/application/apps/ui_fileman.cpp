@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include "ui_fileman.hpp"
+#include "shell_run_file.hpp"
 #include "ui_playlist.hpp"
 #include "ui_ss_viewer.hpp"
 #include "ui_bmp_file_viewer.hpp"
@@ -680,6 +681,8 @@ bool FileManagerView::handle_file_open() {
     if (path_iequal(txt_ext, ext)) {
         if (path_iequal(current_path, u"/" + waterfalls_dir)) {
             copy_waterfall(path);
+        } else if (path_iequal(current_path, u"/" + scripts_dir)) {
+            shell_run::open(nav_, path, 10);  // a script: its countdown, then the run (edit it in Notepad)
         } else {
             nav_.push<TextEditorView>(path);
         }

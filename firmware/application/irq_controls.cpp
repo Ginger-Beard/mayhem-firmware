@@ -125,6 +125,7 @@ static bool touch_update() {
 static uint8_t switches_raw = 0;
 static uint8_t injected_switch = 0;
 static uint8_t injected_encoder = 0;
+static volatile uint32_t injected_count = 0;
 
 /* The raw data is not packed in a way that makes looping over it easy.
  * One option would be an accessor helper (RawSwitch). Another option
@@ -270,6 +271,21 @@ SwitchesState get_switches_state() {
     return result;
 }
 
+/* The keys held on the device (debounced), for the script runner's "any key
+ * aborts": injected presses never reach the debouncers, and nothing here
+ * changes state. */
+SwitchesState switches_physical() {
+    SwitchesState result;
+    for (size_t i = 0; i < result.size(); i++)
+        result[i] = switch_debounce[i].state();
+    return result;
+}
+
+/* Key presses injected so far (the shell's "button", the script runner). */
+uint32_t switches_injected() {
+    return injected_count;
+}
+
 /* Gets the repeat enabled state for all the switches. */
 SwitchesState get_switches_repeat_config() {
     SwitchesState result;
@@ -323,6 +339,7 @@ uint8_t switches() {
 }
 
 void inject_switch(uint8_t button) {
+    injected_count = injected_count + 1;
     if (button <= 6)
         injected_switch = button;
     else if (button > 6)
