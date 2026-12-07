@@ -115,9 +115,11 @@ class EventDispatcher {
     void wait_finish_frame();
     void enter_shell_working_mode();
     void exit_shell_working_mode();
-    /* The UI thread is parked (enter_shell_working_mode) by thread t: it is
-     * between event handlers, so no file call of the UI thread is under way. */
-    bool parked_by(const Thread* t) const { return shellmode_active && shell_parker_ == t; }
+    /* Thread t holds the UI thread parked (enter_shell_working_mode returned
+     * to it, exit_shell_working_mode not called yet): the UI thread is between
+     * event handlers, so no file call of the UI thread is under way. Exact for
+     * t = the calling thread (it sets and clears this itself). */
+    bool parked_by(const Thread* t) const { return shell_parker_ == t; }
 
     ui::Widget* getTopWidget();
     ui::Widget* getFocusedWidget();
