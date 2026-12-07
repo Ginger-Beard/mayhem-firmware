@@ -66,7 +66,8 @@ int field_int(const char* s, size_t from, size_t n) {
     const size_t len = std::strlen(s);
     if (from >= len) return 0;
     if (from + n > len) n = len - from;
-    return static_cast<int>(parse_double(s + from, n));
+    const double v = parse_double(s + from, n);
+    return v >= -2.0e9 && v <= 2.0e9 ? static_cast<int>(v) : 0; /* out of range: 0, never an undefined cast */
 }
 
 }  // namespace
@@ -111,7 +112,7 @@ double parse_double(const char* s, size_t n) {
                 mant = mant * 10 + (c - '0');
                 digits += mant != 0;
                 if (dot) exp10--;
-            } else if (!dot) {
+            } else if (!dot && exp10 < 100000) {
                 exp10++;
             }
         } else if (c == '.' && !dot) {
@@ -125,9 +126,17 @@ double parse_double(const char* s, size_t n) {
         bool eneg = false;
         if (i < n && (s[i] == '-' || s[i] == '+')) eneg = s[i++] == '-';
         int e = 0;
-        while (i < n && s[i] >= '0' && s[i] <= '9') e = e * 10 + (s[i++] - '0');
+        while (i < n && s[i] >= '0' && s[i] <= '9') {
+            if (e < 100000) e = e * 10 + (s[i] - '0'); /* past this it is inf or 0 anyway: an int must not overflow */
+            i++;
+        }
         exp10 += eneg ? -e : e;
     }
+    if (mant == 0) return neg ? -0.0 : 0.0; /* 0e400 is 0, not 0 x inf = NaN */
+    /* |exp10| <= 400 covers every finite double; the loop below needs a >= 0
+     * (an exp10 of INT_MIN made it shift forever on the UI thread) */
+    if (exp10 > 400) exp10 = 400;
+    if (exp10 < -400) exp10 = -400;
     double v = static_cast<double>(mant);
     /* scale by 10^exp10 with exact powers where possible */
     double p = 1.0;
@@ -286,16 +295,30 @@ double geometric_range(const Orbit& o, const Vec3& rx, double t_rx, double* t_tx
     return rho;
 }
 
+/* Every field finite (a "9e399" in a file is inf, and inf / NaN compare
+ * false against every range check), so no such orbit is used or sent on. */
+static bool orbit_finite(const Orbit& o) {
+    const double d[] = {o.sqrt_a, o.e, o.i0, o.omega0, o.omega, o.m0, o.toe, o.toc};
+    const float f[] = {o.omega_dot, o.idot, o.dn, o.cuc, o.cus, o.crc, o.crs, o.cic, o.cis, o.af0, o.af1, o.af2, o.tgd};
+    for (const double x : d)
+        if (!std::isfinite(x)) return false;
+    for (const float x : f)
+        if (!std::isfinite(x)) return false;
+    return true;
+}
+
 bool YumaParser::line(const char* s, Orbit& out) {
     while (*s == ' ' || *s == '\t') s++;
     if (starts_with(s, "ID")) {
         cur_ = Orbit{};
         seen_ = 1;
-        cur_.prn = static_cast<uint8_t>(yuma_value(s));
+        const double id = yuma_value(s);
+        cur_.prn = (id >= 1.0 && id <= 32.0) ? static_cast<uint8_t>(id) : 0; /* ID 257 was PRN 1 on the M0 */
     } else if (!seen_) {
         return false;
     } else if (starts_with(s, "Health")) {
-        cur_.health = static_cast<uint8_t>(yuma_value(s));
+        const double hv = yuma_value(s);
+        cur_.health = (hv >= 0.0 && hv <= 255.0) ? static_cast<uint8_t>(hv) : 255;
     } else if (starts_with(s, "Eccentricity")) {
         cur_.e = yuma_value(s);
     } else if (starts_with(s, "Time of Applicability")) {
@@ -317,7 +340,13 @@ bool YumaParser::line(const char* s, Orbit& out) {
     } else if (starts_with(s, "Af1")) {
         cur_.af1 = static_cast<float>(yuma_value(s));
     } else if (starts_with(s, "week")) {
-        int32_t wk = static_cast<int32_t>(yuma_value(s));
+        const double wv = yuma_value(s);
+        int32_t wk = (wv >= 0.0 && wv <= 100000.0) ? static_cast<int32_t>(wv) : -1; /* a huge week overflowed wk - week_hint_ */
+        if (wk < 0) {
+            cur_.valid = false;
+            seen_ = 0;
+            return false;
+        }
         if (wk < 1024 && week_hint_ > 0) { /* 10-bit week: the full week nearest the hint */
             const int32_t base = week_hint_ - (week_hint_ % 1024);
             wk += base;
@@ -327,7 +356,7 @@ bool YumaParser::line(const char* s, Orbit& out) {
         cur_.toe = wk * kWeekS + toa_;
         cur_.toc = cur_.toe;
         cur_.ephemeris = 0;
-        cur_.valid = cur_.prn >= 1 && cur_.prn <= 32 && cur_.sqrt_a > 4000.0;
+        cur_.valid = cur_.prn >= 1 && cur_.prn <= 32 && cur_.sqrt_a > 4000.0 && orbit_finite(cur_);
         seen_ = 0;
         out = cur_;
         return out.valid;
@@ -361,7 +390,7 @@ void RinexNavParser::finish(Orbit& out) {
     o.tgd = static_cast<float>(v_[25]);
     o.ephemeris = 1;
     /* toc came from the epoch (calendar GPS time); keep toe's week frame */
-    o.valid = o.prn >= 1 && o.prn <= 32 && o.sqrt_a > 4000.0 && week > 0;
+    o.valid = o.prn >= 1 && o.prn <= 32 && o.sqrt_a > 4000.0 && week > 0 && orbit_finite(o);
     out = o;
 }
 
