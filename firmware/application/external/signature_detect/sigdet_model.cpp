@@ -152,7 +152,7 @@ void Tracker::clear() {
 }
 
 const char* Tracker::drop_why_name(uint8_t why) {
-    static constexpr const char* kNames[] = {"expired", "evicted", "class", "gone", "stop", "pivot"};
+    static constexpr const char* kNames[] = {"expired", "evicted", "class", "gone", "stop", "pivot", "verify"};
     return why < sizeof(kNames) / sizeof(kNames[0]) ? kNames[why] : "expired";
 }
 
@@ -507,6 +507,11 @@ Entity* Tracker::ingest_pattern(const uint8_t* mac, int8_t rssi, uint32_t now) {
 void Tracker::drop_pattern(const uint8_t* mac) {
     Entity* e = find_mac(mac);
     if (e) remove(static_cast<size_t>(e - items_), true, DROP_GONE, true);
+}
+
+void Tracker::drop_entity(const uint8_t* mac, DropWhy why) {
+    Entity* e = find_mac(mac);
+    if (e) remove(static_cast<size_t>(e - items_), true, why, true);
 }
 
 Entity* Tracker::ingest_vendor(const uint8_t* mac, int8_t rssi, uint8_t why, uint8_t pdu_type, const uint8_t* name, size_t name_len, uint32_t now) {

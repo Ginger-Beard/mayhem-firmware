@@ -263,9 +263,12 @@ class RfiHuntView : public View {
     Scratch* scratch() { return scr_; }
     uint32_t now_ms() const;
     uint32_t now_s() const { return now_ms() / 1000; }
-    /* Gain in force as the ladder sees it; dB re the compensation reference. */
+    /* Gain in force as the ladder sees it; dB re the compensation reference
+     * (both with the amp's gain at the target: amp_db). */
     GainState gains() const;
-    int32_t comp_cdb() const { return (gain_db(gains()) - comp_ref_db_) * 100; }
+    int32_t amp_here() const { return amp_db(static_cast<uint32_t>(target() / 1000)); }
+    int32_t gain_here(const GainState& g) const { return gain_db(g, kLna3, amp_here()); }
+    int32_t comp_cdb() const { return (gain_here(gains()) - gain_here(comp_ref_)) * 100; }
     void apply_gains(const GainState& g); /* ladder / Verify: to the radio and the fields */
     void set_ladder_paused(bool p) { ladder_paused_ = p; }
     void play(const Cue& c) { cues_.play(c, now_ms()); }
@@ -273,8 +276,7 @@ class RfiHuntView : public View {
     /* CSV log (format 2): one row; fields NUL-terminated or nullptr. freq_khz
      * / bw_khz: the row's own (an emission picked in Survey), 0 = the
      * target's and the meter channel's. */
-    void log_row(const char* event, const char* src, const char* id, const char* label, const char* kind, int32_t level_cdb, const char* unit, const char* detail,
-                 uint32_t freq_khz = 0, uint32_t bw_khz = 0);
+    void log_row(const char* event, const char* src, const char* id, const char* label, const char* kind, int32_t level_cdb, const char* unit, const char* detail, uint32_t freq_khz = 0, uint32_t bw_khz = 0);
     bool logging() const { return log_ != nullptr; }
     /* Position in the local frame for a bearing / mark: GPS (fresh fix), else
      * false. */
@@ -322,12 +324,12 @@ class RfiHuntView : public View {
         Scan, /* PRFI */
     };
     Image image_{Image::Fox};
-    bool radio_due_{false};               /* set_radio(radio_) once PSDM runs */
-    bool sweep_due_{false};               /* due_sweep_ once PRFI runs */
+    bool radio_due_{false}; /* set_radio(radio_) once PSDM runs */
+    bool sweep_due_{false}; /* due_sweep_ once PRFI runs */
     spec_an::Sweep::Params due_sweep_{};
     Screen* screen_{nullptr};
     rf::Frequency pending_freq_{0}; /* the shell's setfreq while a screen is open: applied on return */
-    int32_t comp_ref_db_{0};
+    GainState comp_ref_{};          /* the gains the level readout is referred to (set at the start) */
     GainLadder ladder_{};
     bool ladder_paused_{false};
     bool applying_{false};
@@ -566,9 +568,9 @@ class CharView : public View, public Screen {
     };
     CombStep comb_step_{CombStep::Idle};
     uint8_t comb_geom_{0};
-    uint8_t comb_skip_{0};  /* sweeps still to drop after a rate switch */
-    uint32_t comb_ms_{0};   /* the last sweep, or the start of the wait */
-    uint32_t comb_t0_{0};   /* the run's start */
+    uint8_t comb_skip_{0}; /* sweeps still to drop after a rate switch */
+    uint32_t comb_ms_{0};  /* the last sweep, or the start of the wait */
+    uint32_t comb_t0_{0};  /* the run's start */
     CombSnap comb_snap_[comb_tune::kGeoms]{};
     CombRun comb_run_{};
     CombResult comb_{};

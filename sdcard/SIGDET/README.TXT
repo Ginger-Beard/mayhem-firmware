@@ -135,6 +135,37 @@ NB   narrowband energy rule (up to 10 per class), from the energy sweep.
               bytes a channel in the RAM a map uses: opening a map starts
               the channels' counts again (listed ones stay and refresh at
               their next hit)
+     verify=  mod: check a listed row once (HackRF Pro). The app parks on the
+              row for 300 ms (the Fox Hunt's image; at most one park every
+              5 s and about 10 % of the time, the row heard most recently
+              first, within 10 s of its hit) and tests whether the energy is
+              modulated, or a bare line (a receiver spur, a comb tooth, an
+              idle carrier), a line gated on a fixed period (a comb keyed by
+              a Wi-Fi beacon), a line frequency-modulated by mains hum,
+              several steady lines, or clicks. Rows from comb lines and
+              spurs are what it removes; it says nothing about the protocol.
+              A rule wider than 25 kHz is parked on its strongest point.
+              The row shows: "LRPT 137.1?" not checked yet, or nothing was
+              on during its park (checked again at its next hit after 30 s,
+              then 2 min; after 3 such parks no more); "LRPT 137.1" checked,
+              modulated; "LRPT 137.1~" checked, failed (vfail=mark). The
+              detail view says what the park found ("Check failed: a bare
+              line", "Checked: modulated, 12 dB", "bursts every 102 ms",
+              "Check: not on during 2 parks"). A verdict holds 10 min, then
+              the next hit checks it again; a gain change during a park
+              voids it. Log: one VFY row per park (verdict, the features it
+              decided on, park and total ms, the M4's load) and vfy= on the
+              rule's SIG_NEW / SIG_DROP rows.
+     vfail=   what a failed check does: mark (default) the row stays, shown
+              "~"; drop the row goes (a grey row, DROP why=verify) and is not
+              listed again for 10 min; keep logged only (the row keeps its
+              "?"). AM voice and AM broadcast read as a bare carrier in most
+              parks (their sidebands carry a few % of the power), so a rule
+              with listen=am, am/6k, usb, lsb or cw never drops: drop is
+              taken as mark. Do not put verify= on voice channels (an idle
+              FM carrier between overs is a bare line), CW or FT8 (one tone
+              at a time is a line), or pulse trains such as ADS-B.
+              Example: NB,label=LRPT 137.1 Meteor,kind=sat,f=137.100,bw=130,db=6,duty=50-100,verify=mod,vfail=drop
      With a ZW line, an NB rule within 100 kHz (plus half its bw) of the ZW
      frequency is the Z-Wave energy fallback: it lists only while a Z-Wave
      network has been decoded in the last 10 min.

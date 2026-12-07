@@ -48,6 +48,7 @@
 #include "sigdet_fsk.hpp"
 #include "sigdet_hum.hpp"
 #include "rfi_fold.hpp"
+#include "sigdet_vfy.hpp"
 
 #include "utility.hpp"
 
@@ -75,6 +76,7 @@ class Message {
         SignatureDetectHum = 200,
         SignatureDetectMorse = 201,
         SignatureDetectResume = 202,
+        SignatureDetectVerify = 203,
         SignatureDetectFold = 208,
         GpsRxConfig = 212,
         GpsRxStatus = 213,
@@ -2334,6 +2336,7 @@ struct SignatureDetectConfigMessage : public Message {
     static constexpr uint8_t MODE_FSK = 8;           // 4 Msps narrowband FSK frame receiver (sigdet_fsk_rx.hpp) with the rules of *fsk (Z-Wave R1 is one), the M0 tunes target = the rules' f; channel: the app's tag
     static constexpr uint8_t MODE_METER = 7;         // 4 Msps meter (fox hunt image PSDM; in PSDT only with FLAG_HUM): gap-free power at the target, channel = log2 of the boxcar (2, 4, 6, 8)
     static constexpr uint8_t MODE_DRONEID = 6;       // 15.36 Msps DJI DroneID burst detector (presence only), LO on the DroneID centre (HackRF Pro only)
+    static constexpr uint8_t MODE_VERIFY = 9;        // 4 Msps verification park (PSDM only, sigdet_verify.hpp): verify=mod at the target over vfy_bw_hz for vfy_ms, one SignatureDetectVerifyMessage, then idle; channel: the app's tag
     static constexpr uint8_t FLAG_PASS_ALL = 0x01;   // BLE: forward every CRC valid advert, not only Remote ID (never in MODE_DSSS)
     static constexpr uint8_t FLAG_RESET_STATS = 0x02;
     static constexpr uint8_t FLAG_CONJUGATE = 0x04;    // bring-up aid: mirror the spectrum (I/Q swapped)
@@ -2377,6 +2380,9 @@ struct SignatureDetectConfigMessage : public Message {
     const sigdet::FskDwell* fsk{nullptr};
     /* MODE_METER with FLAG_FOLD only: the fold's period (the mains period, 16,666,667 ns for 60 Hz). */
     uint32_t fold_period_ns{0};
+    /* MODE_VERIFY only: the rule's width and the park's length. */
+    uint32_t vfy_bw_hz{0};
+    uint16_t vfy_ms{0};
 };
 
 // One Remote ID frame (or, with FLAG_PASS_ALL, any CRC valid BLE advert), by value. M4 -> M0.
@@ -2583,6 +2589,17 @@ struct SignatureDetectMorseMessage : public Message {
     int8_t spec[kSpec]{};      // peak held level of the bins -10..+10 (122 Hz each) over the noise, dB 0..60
     char chars[kChars]{};      // decoded characters ('*': not in the table; ' ': word space)
     uint8_t cflags[kChars]{};  // sigdet::cw::CharFlag per character
+};
+
+// Verification park (MODE_VERIFY): its verdict and the features it decided on, once at the park's end. M4 -> M0.
+struct SignatureDetectVerifyMessage : public Message {
+    constexpr SignatureDetectVerifyMessage()
+        : Message{ID::SignatureDetectVerify} {}
+
+    uint32_t t_ms{0};
+    uint32_t cycles{0};  // M4 cycles the park's work took (the mean load is cycles / (ms x 200 000))
+    uint8_t tag{0};      // the config's channel
+    sigdet::vfy::Report report{};
 };
 
 // Mains hum check (MODE_METER with FLAG_HUM): one ~1 s ladder window, every ~1 s. M4 -> M0.

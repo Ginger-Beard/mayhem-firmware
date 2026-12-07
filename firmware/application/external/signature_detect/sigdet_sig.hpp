@@ -78,6 +78,17 @@
  *              f +- bw, or the nearest points outside the width where the
  *              points are too coarse (a peak, not a wide hump or a
  *              neighbour's skirt)
+ *     verify=  mod: once listed, the app parks on the row for 300 ms (the fox
+ *              hunt image, PSDM MODE_VERIFY, sigdet_verify.hpp) and checks
+ *              that the energy is modulated, not a bare line, a gated line,
+ *              a mains-modulated line, several lines or clicks (the false rows
+ *              comb lines and receiver spurs give). Until then, and while the
+ *              signal was not on during the park, the row keeps its '?'
+ *     vfail=   mark (default): a row that failed stays, shown "~" instead of
+ *              "?"; drop: it goes (a grey row, DROP why=verify) and is not
+ *              listed again for 10 min; keep: logged only. A rule with
+ *              listen=am, am6, usb, lsb or cw never drops (an AM carrier reads as a bare
+ *              line in most parks): drop is taken as mark
  *     step=, to=  a channel plan (a "raster rule"): the rule holds at every
  *              channel f, f + step, ... up to to= (MHz, on the step), each
  *              channel tested on its own with the rule's keys and listed as
@@ -260,19 +271,31 @@ struct NbRule {
     uint16_t listen : 4;           /* listen=: the Audio app mode for Listen (sigdet::Listen), 0 = not set */
     uint8_t kind;
     uint8_t valid;
-    uint8_t dwells;    /* dwells with a hit (within kNbPairSeconds) before it is listed, default kNbDwellsDefault */
-    uint8_t min_ms;    /* shortest run of looks with energy, ms (min=), 0 = off */
-    uint8_t peak_db;   /* peak=: dB over the points at f +- bw in each look, 0 = off */
-    uint8_t open;      /* open=: the app the detection opens in (sigdet::OpenApp), 0 = not set (was the padding byte) */
-    uint16_t step_khz; /* raster rule: channel spacing (step=), 0 = one frequency */
-    uint16_t nchan;    /* raster rule: channels (f .. to=), 0 = one frequency */
-    uint16_t chan0;    /* raster rule: its first channel's index in the class's NbChan table (set when the class is finished) */
+    uint8_t dwells : 4;  /* dwells with a hit (within kNbPairSeconds) before it is listed, default kNbDwellsDefault (1..9) */
+    uint8_t verify : 4;  /* verify=: VfyTest, 0 = none */
+    uint8_t min_ms;      /* shortest run of looks with energy, ms (min=), 0 = off */
+    uint8_t peak_db : 6; /* peak=: dB over the points at f +- bw in each look, 0 = off (3..40) */
+    uint8_t vfail : 2;   /* vfail=: VfyFail (mark, drop, keep) */
+    uint8_t open;        /* open=: the app the detection opens in (sigdet::OpenApp), 0 = not set (was the padding byte) */
+    uint16_t step_khz;   /* raster rule: channel spacing (step=), 0 = one frequency */
+    uint16_t nchan;      /* raster rule: channels (f .. to=), 0 = one frequency */
+    uint16_t chan0;      /* raster rule: its first channel's index in the class's NbChan table (set when the class is finished) */
     char label[kSigLabelLen];
 };
 /* kSigMaxNb of these in SigClass (the lent RAM: SigMemory's static_assert
  * holds the total). */
 static_assert(sizeof(NbRule) == 32 + kSigLabelLen, "NbRule: 32 bytes and the label");
 constexpr uint8_t kNbPeakMax = 40;
+/* NbRule::verify (verify=) and NbRule::vfail (vfail=). */
+enum VfyTest : uint8_t {
+    VFY_NONE = 0,
+    VFY_MOD = 1, /* modulated, not a bare / gated / mains-modulated line, several lines or clicks */
+};
+enum VfyFail : uint8_t {
+    VFAIL_MARK = 0, /* stays listed, marked failed ("~") */
+    VFAIL_DROP = 1, /* goes (a grey row) and is held back while the verdict holds */
+    VFAIL_KEEP = 2, /* logged only */
+};
 constexpr uint16_t kNbStepMax = 10000; /* kHz */
 constexpr uint16_t kNbMaxChan = 256;   /* raster channels a rule and a class (NbChan table; a channel index fits a byte) */
 constexpr size_t kNbChanListMax = 10;  /* a raster channel not yet listed joins only while fewer live entries are listed */
@@ -471,6 +494,7 @@ struct NbState {
     uint16_t xl, xr; /* the points at f - bw and f + bw (peak=) */
     uint16_t n, on;  /* looks of the dwell (bits and on: the first kLooks only), looks with energy */
     int16_t max_cdb; /* strongest point over floor seen */
+    uint16_t max_x;  /* ... and its point (a wide rule's verification park goes there) */
     uint8_t bits[kLooks / 8];
     bool active;
 };

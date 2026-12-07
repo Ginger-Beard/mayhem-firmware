@@ -65,14 +65,14 @@ namespace ui::external_app::rfi_hunt {
 
 namespace comb_tune {
 constexpr size_t kPoints = 320;
-constexpr size_t kLooks = 6;      /* sweeps averaged per geometry and snapshot */
-constexpr size_t kGeoms = 2;      /* fine, coarse */
+constexpr size_t kLooks = 6; /* sweeps averaged per geometry and snapshot */
+constexpr size_t kGeoms = 2; /* fine, coarse */
 constexpr uint32_t kSpanHz[kGeoms] = {400000, 2000000};
-constexpr uint16_t kAvg = 4;      /* FFTs power averaged per sweep */
-constexpr uint8_t kSnaps = 8;     /* snapshots in a run */
-constexpr uint32_t kSnapMs = 1250; /* one snapshot started every 1.25 s: a run spans ~9 s */
-constexpr uint8_t kSameTolPct = 5; /* a snapshot within 5 % of the last accepted spacing: the same comb */
-constexpr uint8_t kStableMin = 3;  /* tooth followed in 3 snapshots before "stable" can be said */
+constexpr uint16_t kAvg = 4;            /* FFTs power averaged per sweep */
+constexpr uint8_t kSnaps = 8;           /* snapshots in a run */
+constexpr uint32_t kSnapMs = 1250;      /* one snapshot started every 1.25 s: a run spans ~9 s */
+constexpr uint8_t kSameTolPct = 5;      /* a snapshot within 5 % of the last accepted spacing: the same comb */
+constexpr uint8_t kStableMin = 3;       /* tooth followed in 3 snapshots before "stable" can be said */
 constexpr int32_t kU8OffsetCdb = 12800; /* 0.5 dB steps, 0 = -128 dBFS (as Signature Detect's scan) */
 constexpr uint8_t kPieces = 8;          /* floor: lower quartile of each eighth ... */
 constexpr uint8_t kFloorCap = 8;        /* ... at most 4 dB over the second lowest */

@@ -90,9 +90,9 @@ struct Observed {
     bool pulse_known;
     uint32_t period_us, width_us;
     uint32_t f_khz;
-    bool comb_known;    /* a Comb run finished */
-    uint32_t comb_hz;   /* its spacing, 0: no comb found */
-    uint8_t comb_conf;  /* its confidence 0..100 (rfi_comb.hpp) */
+    bool comb_known;   /* a Comb run finished */
+    uint32_t comb_hz;  /* its spacing, 0: no comb found */
+    uint8_t comb_conf; /* its confidence 0..100 (rfi_comb.hpp) */
     bool comb_drift_known;
     bool comb_drifting;
 };

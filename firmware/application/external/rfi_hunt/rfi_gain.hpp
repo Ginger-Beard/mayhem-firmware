@@ -26,7 +26,7 @@
  * Each meter report (every ~50 ms) brings the clip count (raw samples at
  * |x| >= 120 of 127) and the strongest 256 us block. Clipping (>= clip_limit
  * in a report) or a block within hot_cdb of full scale steps the gain down,
- * in this order: RF amp off (~11 dB), LNA down one real step to 0, VGA down
+ * in this order: RF amp off (amp_db), LNA down one real step to 0, VGA down
  * 6 dB to its floor. After a step it waits hold_ms for the front end to settle before it
  * judges again. With up enabled, a level more than quiet_cdb under full scale
  * for quiet_ms steps it back up, in the reverse order and never past the
@@ -65,7 +65,32 @@ constexpr bool kLna3 = true;
 constexpr bool kLna3 = false;
 #endif
 
+/* The RF amp's gain, dB. HackRF One: 11 everywhere (the nominal figure,
+ * not measured here). HackRF Pro: measured on the device 2026-12-06 (Fox
+ * Hunt (SD) meter, amp off against on at the same LNA / VGA, steady signals
+ * on the whip, no clipping, corrected for the floor): ~13 dB at 92-162 MHz
+ * (and at 0.7-1.1 MHz), ~16 at 539-557 MHz, ~18-21 at 617-731 MHz,
+ * ~16 at 871 MHz (one weak signal). No steady signal above 900 MHz was
+ * usable (none at 1-2.3 GHz with the whip indoors; 2.4 GHz Wi-Fi is bursty
+ * and compressed), so above 1 GHz the nominal 11 stays. */
 constexpr int32_t kAmpDb = 11;
+struct AmpStep {
+    uint32_t below_khz; /* this figure up to (not including) this frequency */
+    uint8_t db;
+};
+constexpr AmpStep kAmpPro[] = {
+    {300000, 13},
+    {590000, 16},
+    {800000, 20},
+    {1000000, 16},
+};
+/* The amp's gain at f_khz on this board (pro: the HackRF Pro's table). */
+constexpr int32_t amp_db(uint32_t f_khz, bool pro = kLna3) {
+    if (pro)
+        for (const AmpStep& a : kAmpPro)
+            if (f_khz < a.below_khz) return a.db;
+    return kAmpDb;
+}
 /* The LNA's gain, dB, for a field value. */
 constexpr int32_t lna_db(uint8_t lna, bool lna3 = kLna3) {
     return lna3 ? (lna >= 32 ? 33 : (lna >= 16 ? 17 : 0)) : lna;
@@ -82,8 +107,9 @@ constexpr uint8_t lna_above(uint8_t lna, uint8_t step, bool lna3 = kLna3) {
  * field's maximum on the Pro (as Signature Detect's 32), 24 on the One. */
 constexpr uint8_t kDefaultLna = kLna3 ? 32 : 24;
 
-constexpr int32_t gain_db(const GainState& g, bool lna3 = kLna3) {
-    return (g.amp ? kAmpDb : 0) + lna_db(g.lna, lna3) + g.vga;
+/* amp: the amp's gain where the radio is tuned (amp_db). */
+constexpr int32_t gain_db(const GainState& g, bool lna3 = kLna3, int32_t amp = kAmpDb) {
+    return (g.amp ? amp : 0) + lna_db(g.lna, lna3) + g.vga;
 }
 constexpr bool operator==(const GainState& a, const GainState& b) {
     return a.amp == b.amp && a.lna == b.lna && a.vga == b.vga;
@@ -107,7 +133,8 @@ class GainLadder {
         uint8_t lna_step{8};      /* the HackRF One's; the Pro steps between its real settings */
         uint8_t vga_step{6};
         uint8_t vga_floor{0};
-        bool lna3{kLna3}; /* the LNA has three settings (HackRF Pro) */
+        bool lna3{kLna3};       /* the LNA has three settings (HackRF Pro) */
+        int32_t amp_db{kAmpDb}; /* the amp's gain where the radio is tuned (amp_db()) */
     };
 
     void configure(const Config& c) { cfg_ = c; }
@@ -159,7 +186,7 @@ class GainLadder {
 
     /* Gain removed below the ceiling, in ~8 dB ranges, 0..9. */
     uint8_t range(const GainState& g) const {
-        const int32_t d = gain_db(ceil_, cfg_.lna3) - gain_db(g, cfg_.lna3);
+        const int32_t d = gain_db(ceil_, cfg_.lna3, cfg_.amp_db) - gain_db(g, cfg_.lna3, cfg_.amp_db);
         const int32_t r = d <= 0 ? 0 : (d + 4) / 8;
         return static_cast<uint8_t>(r > 9 ? 9 : r);
     }

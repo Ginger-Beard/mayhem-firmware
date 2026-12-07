@@ -363,7 +363,7 @@ RfiHuntView::RfiHuntView(NavigationView& nav)
     level_.squelch = squelch_ * 100;
 
     t0_ms_ = chTimeNow();
-    comp_ref_db_ = gain_db(gains());
+    comp_ref_ = gains();
     ladder_.set_ceiling(gains(), now_ms());
     audio(true);
     radio::set_fast_retune(true); /* every sweep slice retunes */
@@ -610,6 +610,11 @@ void RfiHuntView::on_meter(const SignatureDetectMeterMessage& m) {
     pulse_.feed(m.t_ms, m.pulses, m.period_us, m.last_period_us, m.width_us, m.log2d);
     meter_ms_ = now;
     if (m.clip >= ladder_.config().clip_limit) clip_ms_ = now;
+    if (ladder_.config().amp_db != amp_here()) { /* the amp's gain where the target is (range digit) */
+        GainLadder::Config c = ladder_.config();
+        c.amp_db = amp_here();
+        ladder_.configure(c);
+    }
     if (auto_ && !ladder_paused_ && radio_ != Radio::Sweep) {
         GainState g = gains();
         const auto ev = ladder_.on_report(m.clip, m.peak_cdb, now, g);
@@ -736,7 +741,7 @@ void RfiHuntView::second(uint32_t now) {
     if (log_ && sec_max_ != kNoLevel) {
         const GainState g = gains();
         char d[48];
-        Fmt{d, sizeof(d)}.s("gain=").d(gain_db(g)).s(";range=").d(ladder_.range(g)).s(";trend=").d(st).s(";m4=").d(stats_.cpu_pct);
+        Fmt{d, sizeof(d)}.s("gain=").d(gain_here(g)).s(";range=").d(ladder_.range(g)).s(";trend=").d(st).s(";m4=").d(stats_.cpu_pct);
         log_row("LVL", "M", nullptr, nullptr, det_ ? "mean" : "peak", sec_max_, "dB", d);
     }
     if (log_ && log_dirty_ && now - log_sync_ms_ >= kLogSyncMs) {
@@ -843,7 +848,7 @@ void RfiHuntView::refresh_lines() {
         Fmt f{l.text, sizeof(l.text)};
         const GainState g = gains();
         if (now - clip_ms_ < 2000) {
-            f.s("CLIP! gain ").d(gain_db(g)).s(auto_ ? " (stepping)" : " lower it");
+            f.s("CLIP! gain ").d(gain_here(g)).s(auto_ ? " (stepping)" : " lower it");
             l.color = Color::red();
         } else if (sat_s_ && now_s() - sat_s_ < 4) {
             f.s("OVERLOAD: add attenuation");
@@ -854,14 +859,14 @@ void RfiHuntView::refresh_lines() {
         } else if (const auto* seg = target() < sigdet::hfband::kMaxHz ? band_plan_.find(static_cast<uint32_t>(target())) : nullptr) {
             /* Below 30 MHz: the HF band plan label first (a hint about the
              * band segment, not about the source), the M4 load left out. */
-            f.s(seg->label).s(" g").d(gain_db(g)).s(" ref").d(comp_ref_db_);
+            f.s(seg->label).s(" g").d(gain_here(g)).s(" ref").d(gain_here(comp_ref_));
             if (now - meter_ms_ > 1500 && radio_ != Radio::Sweep)
                 f.s(" no meter");
             else if (log_)
                 f.s(" LOG");
             l.color = Color::cyan();
         } else {
-            f.s("M4 ").d(stats_.cpu_pct).s("% g").d(gain_db(g)).s(" ref").d(comp_ref_db_);
+            f.s("M4 ").d(stats_.cpu_pct).s("% g").d(gain_here(g)).s(" ref").d(gain_here(comp_ref_));
             if (log_) f.s(" LOG");
             if (now - meter_ms_ > 1500 && radio_ != Radio::Sweep) f.s(" no meter");
             l.color = Color::white();
@@ -960,7 +965,7 @@ void RfiHuntView::open_log() {
     f.s("?");
 #endif
     f.s(";build=").s(__DATE__ " " __TIME__, Fmt::Esc::Kv);
-    f.s(";gain=").d(gain_db(gains())).s(";ref_gain=").d(comp_ref_db_).s(";region=").d(region_).s(";det=").s(det_ ? "mean" : "peak").c(';');
+    f.s(";gain=").d(gain_here(gains())).s(";ref_gain=").d(gain_here(comp_ref_)).s(";region=").d(region_).s(";det=").s(det_ ? "mean" : "peak").c(';');
     addon_logged_ = addon_state(now_ms());
     char a[48];
     addon_text(a, sizeof(a), addon_logged_);
@@ -1031,8 +1036,7 @@ void RfiHuntView::write_line(const char* line) {
     log_dirty_ = true;
 }
 
-void RfiHuntView::log_row(const char* event, const char* src, const char* id, const char* label, const char* kind, int32_t level_cdb, const char* unit, const char* detail,
-                          uint32_t freq_khz, uint32_t bw) {
+void RfiHuntView::log_row(const char* event, const char* src, const char* id, const char* label, const char* kind, int32_t level_cdb, const char* unit, const char* detail, uint32_t freq_khz, uint32_t bw) {
     if (!log_) return;
     const uint32_t now = now_ms();
     Fmt f{row_, sizeof(row_)};
