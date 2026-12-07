@@ -26,6 +26,7 @@
 #include "event_m0.hpp"
 #include "file_path.hpp"
 #include "i2cdevmanager.hpp"
+#include "i2cdev_max17055.hpp"
 #include "irq_controls.hpp"
 #include "performance_counter.hpp"
 #include "portapack.hpp"
@@ -47,8 +48,18 @@ namespace shell_run {
 
 namespace {
 
-constexpr size_t kOut = 128;          /* result file write buffer */
-constexpr size_t kWa = 3 * 1024;      /* the runner thread's stack: the USB shell's */
+constexpr size_t kOut = 128; /* result file write buffer */
+/* The runner thread's stack: the USB shell's 3 KB plus a guard zone. Its
+ * frames stay shallow (the helpers below are not inlined into runner()), and
+ * the deep UI work, starting an app and going home (views built and
+ * destroyed, settings files read and written: about 3 KB for Sig Detect),
+ * runs on the UI thread's own 4 KB stack (EventDispatcher::run_on_ui), as
+ * when the user starts an app from the menu. After every line the untouched
+ * fill pattern above the thread's structure is measured: reaching the guard
+ * zone stops the run and says so (stat: stack_free, #end: stack_min_free). */
+constexpr size_t kGuard = 256;
+constexpr size_t kWa = 3 * 1024 + kGuard;
+#define RUN_NOINLINE __attribute__((noinline))
 constexpr uint32_t kPollMs = 50;      /* key check while waiting */
 constexpr uint32_t kWaitPollMs = 500; /* "wait": screen polls */
 constexpr int kSetMaxClicks = 64;
@@ -77,6 +88,8 @@ struct Ctx {
     bool skipping{false}; /* after a failed line, up to the next "home" */
     uint32_t injected{0}; /* injected key presses that were the runner's own */
     uint16_t lines{0}, ok{0}, fail{0}, refused{0}, skip{0};
+    Thread* self{nullptr}; /* the runner thread (its stack is measured) */
+    size_t stack_min{0xFFFF};
 
     void flush() {
         if (n) out.write(buf, n);
@@ -314,7 +327,7 @@ struct Result {
     const char* why;
 };
 
-Result sleep_cmd(Ctx& c, const char* arg) {
+RUN_NOINLINE Result sleep_cmd(Ctx& c, const char* arg) {
     char* end = nullptr;
     const long whole = strtol(arg, &end, 10);
     long ms = whole * 1000;
@@ -344,7 +357,7 @@ bool screen_has(const std::string& want) {
     return walk(evtd()->getTopWidget(), f);
 }
 
-Result wait_cmd(Ctx& c, int argc, char* argv[]) {
+RUN_NOINLINE Result wait_cmd(Ctx& c, int argc, char* argv[]) {
     if (argc < 3) return {REFUSED, "usage: wait <s> <text>"};
     const long s = strtol(argv[1], nullptr, 10);
     if (s < 0 || s > 3600) return {REFUSED, "0..3600 s"};
@@ -390,7 +403,7 @@ bool find_centre(const std::string& want, ui::Point& at, bool checkbox, bool& st
     return hit;
 }
 
-Result tap_cmd(Ctx& c, int argc, char* argv[]) {
+RUN_NOINLINE Result tap_cmd(Ctx& c, int argc, char* argv[]) {
     if (argc < 2) return {REFUSED, "usage: tap <text>"};
     const std::string want = joined(argc, argv, 1);
     if (bias_text(want)) return {REFUSED, "antenna power is the owner's"};
@@ -401,7 +414,7 @@ Result tap_cmd(Ctx& c, int argc, char* argv[]) {
     return touch(c, at.x(), at.y()) ? Result{OK, ""} : Result{FAIL, "touch"};
 }
 
-Result check_cmd(Ctx& c, int argc, char* argv[]) {
+RUN_NOINLINE Result check_cmd(Ctx& c, int argc, char* argv[]) {
     if (argc < 3 || (strcmp(argv[1], "on") != 0 && strcmp(argv[1], "off") != 0)) return {REFUSED, "usage: check on|off <label>"};
     const bool want = strcmp(argv[1], "on") == 0;
     const std::string label = joined(argc, argv, 2);
@@ -431,7 +444,7 @@ bool to_long(const std::string& s, long& v) {
     return *end == 0;
 }
 
-Result set_cmd(Ctx& c, int argc, char* argv[]) {
+RUN_NOINLINE Result set_cmd(Ctx& c, int argc, char* argv[]) {
     if (argc < 4) return {REFUSED, "usage: set <x> <y> <value>"};
     const int x = atoi(argv[1]), y = atoi(argv[2]);
     if (y < 16 && x >= 96) return {REFUSED, "status bar"};
@@ -451,7 +464,7 @@ Result set_cmd(Ctx& c, int argc, char* argv[]) {
     return {FAIL, "value not reached"};
 }
 
-Result read_cmd(Ctx& c, int argc, char* argv[]) {
+RUN_NOINLINE Result read_cmd(Ctx& c, int argc, char* argv[]) {
     if (argc != 2) return {REFUSED, "usage: read <type>"};
     Park p;
     std::string t, name;
@@ -470,22 +483,48 @@ Result read_cmd(Ctx& c, int argc, char* argv[]) {
     return {OK, ""};
 }
 
+/* Bytes of the runner's stack never touched (the fill pattern from the
+ * thread's structure up). */
+size_t stack_free(const Thread* self) {
+    const uint8_t* p = reinterpret_cast<const uint8_t*>(self) + sizeof(Thread);
+    const uint8_t* end = reinterpret_cast<const uint8_t*>(self) + THD_WA_SIZE(kWa);
+    size_t n = 0;
+    while (p + n < end && p[n] == CH_STACK_FILL_VALUE) n++;
+    return n;
+}
+
+/* UI work on the UI thread (run_on_ui): an app started, home, the end's
+ * message, the countdown view. */
+struct StartReq {
+    const char* id;
+    bool rx; /* an app of the RX menu (the only ones a script may start) */
+    bool ok;
+};
+void ui_start(void* arg) {
+    auto& r = *static_cast<StartReq*>(arg);
+    r.rx = is_rx_app(r.id); /* reads every .ppma header: ~1 KB of stack */
+    auto* n = nav();
+    r.ok = r.rx && n && (n->StartAppByName(r.id) || ui::ExternalItemsMenuLoader::run_external_app(*n, r.id));
+}
+void ui_home(void*) {
+    if (auto* n = nav()) n->home(false);
+}
+void ui_modal(void* arg) {
+    if (auto* n = nav()) n->display_modal("Script", *static_cast<const std::string*>(arg));
+}
+
 void go_home() {
-    {
-        Park p;
-        auto* n = nav();
-        if (n) n->home(false);
-    }
+    evtd()->run_on_ui(ui_home, nullptr);
     frames(2);
 }
 
-void put_time(Ctx& c) {
+RUN_NOINLINE void put_time(Ctx& c) {
     rtc::RTC dt;
     rtc_time::now(dt);
     c.puts(to_string_datetime(dt, YMDHMS).c_str());
 }
 
-void stat_cmd(Ctx& c) {
+RUN_NOINLINE void stat_cmd(Ctx& c) {
     size_t heap_free = 0;
     chHeapStatus(nullptr, &heap_free);
     c.puts("uptime_ms=");
@@ -500,6 +539,8 @@ void stat_cmd(Ctx& c) {
     c.putd(shared_memory.m4_performance_counter);
     c.puts(" m4_miss=");
     c.putd(shared_memory.m4_buffer_missed);
+    c.puts(" stack_free=");
+    c.putd(c.self ? stack_free(c.self) : 0);
     c.put('\n');
     uint8_t valid = 0, pct = 0;
     uint16_t mv = 0;
@@ -517,13 +558,31 @@ void stat_cmd(Ctx& c) {
     c.putd(mv);
     c.puts(" ma=");
     c.putd(ma);
+    /* The MAX17055's own registers (the H4M's gauge): VCell mV, Current and
+     * AvgCurrent 0.1 mA (positive: charging), RepSOC 0.01 %, Temp 0.1 C. */
+    if (auto* g = static_cast<i2cdev::I2cDev_MAX17055*>(i2cdev::I2CDevManager::get_dev_by_model(I2CDEVMDL_MAX17055))) {
+        float v[5];
+        {
+            Park p;
+            static constexpr const char* kReg[5] = {"VCell", "Current", "AvgCurrent", "RepSOC", "Temp"};
+            for (size_t i = 0; i < 5; i++) v[i] = g->getValue(kReg[i]);
+        }
+        static constexpr const char* kKey[5] = {" vcell_mv=", " cur_ma10=", " avg_ma10=", " soc_c=", " temp_c10="};
+        static constexpr float kMul[5] = {1000.0f, 10.0f, 10.0f, 100.0f, 10.0f};
+        c.puts("\ngauge");
+        for (size_t i = 0; i < 5; i++) {
+            c.puts(kKey[i]);
+            const float x = v[i] * kMul[i];
+            c.putd(static_cast<int64_t>(x < 0 ? x - 0.5f : x + 0.5f));
+        }
+    }
     c.puts("\ntime=");
     put_time(c);
     c.put('\n');
 }
 
 /* The shell commands a file may run, with their own checks. */
-Result shell_cmd(Ctx& c, int argc, char* argv[]) {
+RUN_NOINLINE Result shell_cmd(Ctx& c, int argc, char* argv[]) {
     static constexpr const char* kAllowed[] = {"appstart", "button", "touch", "keyboard", "setfreq", "screenshot",
                                                "ui_tree", "accessibility_readall", "accessibility_readcurr", "rtcget"};
     bool allowed = false;
@@ -533,7 +592,14 @@ Result shell_cmd(Ctx& c, int argc, char* argv[]) {
     const bool key = strcmp(argv[0], "button") == 0 || strcmp(argv[0], "touch") == 0 || strcmp(argv[0], "keyboard") == 0;
     if (key && at_home()) return {REFUSED, "home screen"};
     if (strcmp(argv[0], "appstart") == 0) {
-        if (argc != 2 || !is_rx_app(argv[1])) return {REFUSED, "not an RX app"};
+        if (argc != 2) return {REFUSED, "usage: appstart <id>"};
+        /* on the UI thread, as from the menu (the app's constructor and its
+         * settings file need the UI thread's stack) */
+        StartReq r{argv[1], false, false};
+        evtd()->run_on_ui(ui_start, &r);
+        if (!r.rx) return {REFUSED, "not an RX app"};
+        c.puts(r.ok ? "ok\n" : "error\n");
+        return r.ok ? Result{OK, ""} : Result{FAIL, "error"};
     } else if (strcmp(argv[0], "button") == 0) {
         const long b = argc == 2 ? strtol(argv[1], nullptr, 10) : 0;
         if (b < 1 || b > 8 || b == 6) return {REFUSED, "key not allowed"};
@@ -548,7 +614,7 @@ Result shell_cmd(Ctx& c, int argc, char* argv[]) {
     return shell(c, argc, argv) ? Result{OK, ""} : Result{FAIL, "error"};
 }
 
-Result exec(Ctx& c, char* line) {
+RUN_NOINLINE Result exec(Ctx& c, char* line) {
     char* argv[SHELL_MAX_ARGUMENTS + 2];
     const int argc = shellSplit(line, argv);
     if (argc < 0) return {REFUSED, "too many arguments"};
@@ -582,7 +648,7 @@ Result exec(Ctx& c, char* line) {
 
 /* The next line of the script (CR / LF stripped); false at its end. A line
  * over SHELL_MAX_LINE_LENGTH - 1 characters comes back as "!" (refused). */
-bool next_line(Ctx& c, char* line) {
+RUN_NOINLINE bool next_line(Ctx& c, char* line) {
     File f;
     if (f.open(c.script)) return false;
     if (c.offset && f.seek(c.offset).is_error()) return false;
@@ -614,7 +680,7 @@ bool next_line(Ctx& c, char* line) {
     return any;
 }
 
-void outcome(Ctx& c, const Result& r, systime_t t0) {
+RUN_NOINLINE void outcome(Ctx& c, const Result& r, systime_t t0) {
     switch (r.o) {
         case OK:
             c.ok++;
@@ -657,7 +723,8 @@ msg_t runner(void* arg) {
     keep_awake();
     go_home();
     char line[SHELL_MAX_LINE_LENGTH];
-    bool abort_written = false;
+    bool abort_written = false, guard = false;
+    c.self = chThdSelf();
     while (!abort_req_ && next_line(c, line)) {
         if (line[0] == 0) continue;
         if (line[0] == '#') {
@@ -686,8 +753,17 @@ msg_t runner(void* arg) {
                 break;
             }
         }
+        const size_t fr = stack_free(c.self);
+        if (fr < c.stack_min) c.stack_min = fr;
+        if (fr < kGuard) {
+            c.puts("#stack guard: ");
+            c.putd(fr);
+            c.puts(" bytes of the runner's stack left; the run stops\n");
+            guard = true;
+        }
         c.flush();
         c.out.sync();
+        if (guard) break;
     }
     const bool was_aborted = abort_req_;
     if (was_aborted && !abort_written) c.puts("= aborted key\n");
@@ -704,6 +780,9 @@ msg_t runner(void* arg) {
     c.putd(c.skip);
     c.puts(" aborted=");
     c.putd(was_aborted ? 1 : 0);
+    c.puts(" stack_min_free=");
+    c.putd(c.stack_min == 0xFFFF ? stack_free(c.self) : c.stack_min);
+    if (guard) c.puts(" stopped=stack");
     c.puts(" up_ms=");
     c.putd(chTimeNow());
     c.puts(" end=");
@@ -711,7 +790,7 @@ msg_t runner(void* arg) {
     c.put('\n');
     c.flush();
     c.out.sync();
-    std::string msg = std::string{was_aborted ? "Aborted (key).\n" : "Finished.\n"} + c.result_s + "\nok " + to_string_dec_uint(c.ok) +
+    std::string msg = std::string{guard ? "Stopped (stack).\n" : (was_aborted ? "Aborted (key).\n" : "Finished.\n")} + c.result_s + "\nok " + to_string_dec_uint(c.ok) +
                       "  fail " + to_string_dec_uint(c.fail) + "  refused " + to_string_dec_uint(c.refused);
     chSysLock();
     last_ok_ = c.ok;
@@ -725,11 +804,7 @@ msg_t runner(void* arg) {
     delete &c; /* closes the result file */
     /* A key still held (the one that aborted) would close the message at once. */
     while (switches_physical().any()) chThdSleepMilliseconds(kPollMs);
-    {
-        Park p;
-        auto* n = nav();
-        if (n) n->display_modal("Script", msg);
-    }
+    evtd()->run_on_ui(ui_modal, &msg);
     abort_req_ = false;
     state_ = DONE;
     return 0;
@@ -806,13 +881,21 @@ void shell_command(BaseSequentialStream* chp, int argc, char* argv[]) {
         return;
     }
     const long s = argc > 1 ? strtol(argv[1], nullptr, 10) : 10;
-    auto* n = nav();
-    if (!n) return;
-    {
-        Park p;
-        n->home(false);
-        open(*n, script, static_cast<uint8_t>(s < 3 ? 3 : (s > 60 ? 60 : s)));
-    }
+    if (!nav()) return;
+    struct Req {
+        const std::filesystem::path* script;
+        uint8_t s;
+    } req{&script, static_cast<uint8_t>(s < 3 ? 3 : (s > 60 ? 60 : s))};
+    /* home and the countdown on the UI thread (home destroys the open app) */
+    evtd()->run_on_ui(
+        [](void* a) {
+            const auto& r = *static_cast<Req*>(a);
+            if (auto* n = nav()) {
+                n->home(false);
+                open(*n, *r.script, r.s);
+            }
+        },
+        &req);
     chprintf(chp, "ok\r\n");
 }
 

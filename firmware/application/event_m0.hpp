@@ -101,6 +101,13 @@ class EventDispatcher {
 
     void emulateTouch(ui::TouchEvent event);
     void emulateKeyboard(ui::KeyboardEvent event);
+    /* Runs fn(arg) on the UI thread, at the point where injected touch and
+     * keyboard events are handled, and returns when it has run. For UI work
+     * another thread asks for that needs the UI thread's stack (starting an
+     * app, going home: views are built and destroyed, settings files read
+     * and written). Never from the UI thread, nor while it is parked
+     * (enter_shell_working_mode). */
+    void run_on_ui(void (*fn)(void*), void* arg);
 
     void wait_finish_frame();
     void enter_shell_working_mode();
@@ -128,6 +135,8 @@ class EventDispatcher {
     volatile bool shellmode_active = false;
     ui::TouchEvent* volatile injected_touch_event = nullptr;
     ui::KeyboardEvent* volatile injected_keyboard_event = nullptr;
+    void (*volatile ui_call_)(void*) = nullptr;
+    void* volatile ui_call_arg_ = nullptr;
 
     eventmask_t wait();
     void dispatch(const eventmask_t events);

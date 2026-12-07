@@ -25,7 +25,8 @@
  * A script is a .TXT file in /SCRIPTS, started from the File Manager (select
  * it) or with the shell's "run" command. A countdown comes first (any key
  * aborts); the run starts at the home screen, ends there, and says on screen
- * that it finished and where the result is: /SCRIPTS/RESULTS/<NAME>_nnnn.TXT.
+ * that it finished and where the result is: /SCRIPTS/RESULTS/<NAME>_nnnn.TXT
+ * (nnnn from 0000).
  *
  * One command per line, as typed at the shell (at most 63 characters and 6
  * arguments); '#' starts a comment (copied to the result). Only these shell
@@ -41,12 +42,17 @@
  *   set <x> <y> <value>       touch (x, y), turn the wheel until the field shows <value>
  *   read <type>               the text of every visible widget of that type
  *   home                      back to the home screen (ends a failed block)
- *   stat                      uptime, heap, loads, battery, I2C faults, time
+ *   stat                      uptime, heap, loads, the runner's free stack, battery
+ *                             (and the MAX17055's VCell, Current, AvgCurrent, RepSOC,
+ *                             Temp when the H4M has one), time
  *   note <text>               a line in the result
  * Key presses (button, touch, keyboard, tap, check, set) are refused while
  * the home screen is up. A failed appstart / wait / tap / check / set skips the
  * lines up to the next "home". Any key pressed on the device (or a "button"
- * sent from the USB shell) aborts the run. */
+ * sent from the USB shell) aborts the run. appstart, home and the end's
+ * message run on the UI thread (EventDispatcher::run_on_ui); the runner's
+ * own stack is measured after every line and a run that reaches its guard
+ * zone stops ("Stopped (stack)"). */
 
 #ifndef __SHELL_RUN_FILE_H__
 #define __SHELL_RUN_FILE_H__
