@@ -817,6 +817,13 @@ void NavigationView::update_view() {
     const auto& top = view_stack.back();
     auto top_view = top.view.get();
 
+    // home(true) on the home screen (Left+Down chord, the shell's pmemreset and
+    // settingsreset, a script's "home") calls this with the top view still
+    // attached and focused: set_parent_rect() below lets a BtnGridView delete and
+    // remake its buttons, the focused one among them, and focus() would then
+    // blur that freed button (a virtual call and a set_dirty() write into freed
+    // memory). Let go of the focus first, as free_view() does on push and pop.
+    this->blur();
     add_child(top_view);
     auto newSize = (is_top()) ? Size{size().width(), size().height() - 16} : size();  // if top(), then there is the info bar at the bottom, so leave space for it
     top_view->set_parent_rect({{0, 0}, newSize});
