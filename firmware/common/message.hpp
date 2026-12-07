@@ -74,6 +74,7 @@ class Message {
         SignatureDetectHum = 200,
         SignatureDetectMorse = 201,
         SignatureDetectResume = 202,
+        SignatureDetectVerify = 203,
         SignatureDetectFold = 208,
         GpsRxConfig = 212,
         GpsRxStatus = 213,
