@@ -914,11 +914,11 @@ void SignatureDetectView::stop_row(const char* why) {
     }
     drop_stop_ = false;
     survey_flush();
-    char row[128];
+    char row[200]; /* 128 could cut it with large counts */
     Fmt f{row, sizeof(row)};
     row_begin(f, "STOP", "");
     f.s(",,").s(sig_name_.c_str(), Fmt::Esc::Csv).s(",,,,,,,,rows=").d(log_rows_ + 1).s(";lost=").d(log_lost_).s(";why=").s(why);
-    f.s(";evictions=").d(tracker_.evictions()).s(";requeues=").d(tracker_.requeues());
+    f.s(";evictions=").d(tracker_.evictions()).s(";requeues=").d(tracker_.requeues()).s(";cut=").d(log_cut_);
     log_line(row);
 }
 
@@ -4577,7 +4577,7 @@ void SignatureDetectView::vfy_log(const VfyEntry& x, const char* cut, uint32_t m
     const sigdet::vfy::Report& p = vfy_rep_;
     char label[kSigLabelLen + 12];
     vfy_label(x, label, sizeof(label));
-    char row[360];
+    char row[512]; /* a full row runs to about 420 (360 cut park_ms, m4_pct, total_ms and the position) */
     Fmt f{row, sizeof(row)};
     row_begin(f, "VFY", "R");
     f.s(",NB").d(x.rule);

@@ -20,6 +20,7 @@
 #ifndef __UI_SIGNATURE_DETECT_H__
 #define __UI_SIGNATURE_DETECT_H__
 
+#include <cstring>
 #include "ui.hpp"
 #include "ui_widget.hpp"
 #include "ui_navigation.hpp"
@@ -656,6 +657,18 @@ class SignatureDetectView : public View {
     uint32_t usb_dropped_{0};
     void stat_line();
     void log_line(const char* line);
+    /* A row built in a char array by Fmt (which stops at the array's end): a
+     * row that filled it was cut, so its end says so (";cut") and the STOP
+     * row counts them (cut=). Every row builder's call binds here. */
+    template <size_t N>
+    void log_line(char (&row)[N]) {
+        if (strlen(row) >= N - 1 && N > 8) {
+            memcpy(row + N - 5, ";cut", 5);
+            log_cut_++;
+        }
+        log_line(static_cast<const char*>(row));
+    }
+    uint32_t log_cut_{0}; /* rows cut at their buffer's end */
     void open_log();
     void close_log();
     void stop_row(const char* why);
