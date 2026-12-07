@@ -74,6 +74,7 @@ void shellExit(msg_t msg);
 Thread* shellCreate(const ShellConfig* scp, size_t size, tprio_t prio);
 Thread* shellCreateStatic(const ShellConfig* scp, void* wsp, size_t size, tprio_t prio);
 bool_t shellGetLine(BaseSequentialStream* chp, char* line, unsigned size);
+int shellSplit(char* line, char* args[]);
 #ifdef __cplusplus
 }
 #endif

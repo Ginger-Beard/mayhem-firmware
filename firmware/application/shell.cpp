@@ -58,6 +58,23 @@ static char* _strtok(char* str, const char* delim, char** saveptr) {
     return *token ? token : NULL;
 }
 
+/* Splits a command line in place at spaces and tabs, as the shell does:
+ * args[0] the command, then its arguments. Returns the number of words, or
+ * -1 when there are more arguments than SHELL_MAX_ARGUMENTS. */
+int shellSplit(char* line, char* args[]) {
+    char* tokp;
+    char* lp = _strtok(line, " \t", &tokp);
+    if (lp == NULL) return 0;
+    args[0] = lp;
+    int n = 1;
+    while ((lp = _strtok(NULL, " \t", &tokp)) != NULL) {
+        if (n > SHELL_MAX_ARGUMENTS) return -1;
+        args[n++] = lp;
+    }
+    args[n] = NULL;
+    return n;
+}
+
 static void usage(BaseSequentialStream* chp, char* p) {
     chprintf(chp, "Usage: %s\r\n", p);
 }
@@ -231,8 +248,9 @@ static msg_t shell_thread(void* p) {
     int n;
     BaseSequentialStream* chp = ((ShellConfig*)p)->sc_channel;
     const ShellCommand* scp = ((ShellConfig*)p)->sc_commands;
-    char *lp, *cmd, *tokp, line[SHELL_MAX_LINE_LENGTH];
-    char* args[SHELL_MAX_ARGUMENTS + 1];
+    char *cmd, line[SHELL_MAX_LINE_LENGTH];
+    char* words[SHELL_MAX_ARGUMENTS + 2];
+    char** args = words + 1;
 
     chRegSetThreadName("shell");
     chprintf(chp, "\r\nChibiOS/RT Shell\r\n");
@@ -242,18 +260,10 @@ static msg_t shell_thread(void* p) {
             chprintf(chp, "\r\nlogout");
             break;
         }
-        lp = _strtok(line, " \t", &tokp);
-        cmd = lp;
-        n = 0;
-        while ((lp = _strtok(NULL, " \t", &tokp)) != NULL) {
-            if (n >= SHELL_MAX_ARGUMENTS) {
-                chprintf(chp, "too many arguments\r\n");
-                cmd = NULL;
-                break;
-            }
-            args[n++] = lp;
-        }
-        args[n] = NULL;
+        n = shellSplit(line, words);
+        cmd = n > 0 ? words[0] : NULL;
+        if (n < 0) chprintf(chp, "too many arguments\r\n");
+        n = n > 0 ? n - 1 : 0;
         if (cmd != NULL) {
             if (strcmp(cmd, "exit") == 0) {
                 if (n > 0) {
