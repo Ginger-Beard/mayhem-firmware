@@ -38,6 +38,7 @@
  *   n_live + n_ghost Entity, each followed by its RidRecord when
  *     ResumeHeader::rec has its bit
  *   survey_bytes of the lent RAM tables (SigMemory from nb_last on)
+ *   extra_bytes of the app's own tables (the verification parks' VfyTable)
  *   uint32_t CRC-32 (IEEE, reflected) of everything before it
  * At most kResumeMaxBytes. Valid only when every check holds (resume_verify):
  * magic, version, the struct sizes, the firmware build (fw_hash), the token
@@ -62,7 +63,7 @@
 
 namespace ui::external_app::signature_detect {
 
-constexpr uint16_t kResumeVersion = 2;
+constexpr uint16_t kResumeVersion = 3;
 constexpr uint32_t kResumeMaxBytes = 16384;
 /* A pivot older than this is history, not the picture of a moment ago: not
  * restored (a fresh session). */
@@ -81,6 +82,7 @@ enum : uint8_t {
     RF_LOG = 0x01,    /* the log was open: the same file goes on */
     RF_SURVEY = 0x02, /* the lent RAM tables follow the entities */
     RF_GAIN = 0x04,   /* a class's GAIN line was in force: gain[] are the gains then (its values, or a change by hand within the class) */
+    RF_EXTRA = 0x08,  /* the app's own tables follow the lent RAM tables (extra_bytes) */
 };
 
 struct ResumeHeader {
@@ -94,6 +96,7 @@ struct ResumeHeader {
     uint32_t saved_s{};   /* s since boot (the Tracker's time base) */
     uint32_t class_crc{}; /* CRC-32 of the class file as loaded, 0: the built-in Drones class */
     uint32_t survey_bytes{};
+    uint32_t extra_bytes{};
     uint32_t next_key{}; /* the Tracker's next key: new entries never take a restored one's */
     uint32_t list_key{}; /* the list's cursor */
     uint32_t view_key{}; /* the Detection view's entry (RS_DETAIL) */
@@ -155,8 +158,9 @@ struct ResumeExpect {
     uint32_t fw_hash;
     uint32_t token;
     uint32_t now_s;
-    const char* cls;       /* the class in force (by name) */
-    uint32_t survey_bytes; /* the size of the lent RAM tables in this build */
+    const char* cls;         /* the class in force (by name) */
+    uint32_t survey_bytes;   /* the size of the lent RAM tables in this build */
+    uint32_t extra_bytes{0}; /* ... and of the app's own tables (0: none expected) */
 };
 
 /* The size a file with this header must have. */
@@ -164,7 +168,7 @@ inline uint64_t resume_file_bytes(const ResumeHeader& h) {
     uint32_t recs = 0;
     for (size_t i = 0; i < 16; i++) recs += (h.rec >> i) & 1u;
     return sizeof(ResumeHeader) + static_cast<uint64_t>(h.n_live + h.n_ghost) * sizeof(Entity) + recs * static_cast<uint64_t>(sizeof(RidRecord)) +
-           ((h.flags & RF_SURVEY) ? h.survey_bytes : 0) + sizeof(uint32_t);
+           ((h.flags & RF_SURVEY) ? h.survey_bytes : 0) + ((h.flags & RF_EXTRA) ? h.extra_bytes : 0) + sizeof(uint32_t);
 }
 
 inline bool resume_str_ok(const char* s, size_t cap) {
@@ -186,7 +190,7 @@ inline ResumeStatus resume_check_header(const ResumeHeader& h, const ResumeExpec
     if (!resume_str_ok(h.cls, sizeof(h.cls)) || !x.cls || strcmp(h.cls, x.cls) != 0) return RES_CLASS;
     if (h.n_live > Tracker::kMaxEntities || h.n_live + h.n_ghost > Tracker::kSlots || h.screen > RS_FOX ||
         (h.rec >> (h.n_live + h.n_ghost)) != 0 || !resume_str_ok(h.log_name, sizeof(h.log_name)) ||
-        ((h.flags & RF_SURVEY) && h.survey_bytes != x.survey_bytes))
+        ((h.flags & RF_SURVEY) && h.survey_bytes != x.survey_bytes) || ((h.flags & RF_EXTRA) && h.extra_bytes != x.extra_bytes))
         return RES_COUNTS;
     if (resume_file_bytes(h) != file_bytes) return RES_SIZE;
     return RES_OK;
@@ -227,7 +231,7 @@ struct ResumeOut {
  * the lent RAM tables (nullptr / 0: none). False: a write failed (the caller
  * deletes what was written). */
 template <class Sink>
-bool resume_write(Sink& sink, ResumeHeader& h, const Tracker& t, const void* survey, uint32_t survey_bytes) {
+bool resume_write(Sink& sink, ResumeHeader& h, const Tracker& t, const void* survey, uint32_t survey_bytes, const void* extra = nullptr, uint32_t extra_bytes = 0) {
     memcpy(h.magic, kResumeMagic, sizeof(kResumeMagic));
     h.version = kResumeVersion;
     h.header_bytes = sizeof(ResumeHeader);
@@ -249,6 +253,11 @@ bool resume_write(Sink& sink, ResumeHeader& h, const Tracker& t, const void* sur
         h.flags |= RF_SURVEY;
     else
         h.flags &= static_cast<uint8_t>(~RF_SURVEY);
+    h.extra_bytes = extra ? extra_bytes : 0;
+    if (extra && extra_bytes)
+        h.flags |= RF_EXTRA;
+    else
+        h.flags &= static_cast<uint8_t>(~RF_EXTRA);
     ResumeOut<Sink> out{sink};
     out.put(&h, sizeof(h));
     for (const Entity* e = t.all_begin(); e != t.all_end(); e++) {
@@ -256,6 +265,7 @@ bool resume_write(Sink& sink, ResumeHeader& h, const Tracker& t, const void* sur
         if (e->rid) out.put(e->rid, sizeof(RidRecord));
     }
     if (h.flags & RF_SURVEY) out.put(survey, survey_bytes);
+    if (h.flags & RF_EXTRA) out.put(extra, extra_bytes);
     const uint32_t crc = out.crc;
     out.put(&crc, sizeof(crc));
     return out.ok;
@@ -288,6 +298,7 @@ struct ResumeApplied {
     uint8_t live, ghosts, recs;
     uint8_t skipped; /* entries already listed again (heard since the start), or past the table */
     bool survey;
+    bool extra;
 };
 
 /* Scratch for pass 2 (the caller's: no Entity / RidRecord on the stack). */
@@ -308,7 +319,7 @@ struct ResumeScratch {
  * is cleared (the caller resets the tables when out.survey is set) and the
  * failure returned. gap_s: seconds the app was away. */
 template <class Source>
-ResumeStatus resume_apply(Source& src, const ResumeHeader& h, Tracker& t, uint32_t now, uint32_t gap_s, void* survey, uint32_t survey_cap, ResumeScratch& w, ResumeApplied& out) {
+ResumeStatus resume_apply(Source& src, const ResumeHeader& h, Tracker& t, uint32_t now, uint32_t gap_s, void* survey, uint32_t survey_cap, ResumeScratch& w, ResumeApplied& out, void* extra = nullptr, uint32_t extra_cap = 0) {
     out = ResumeApplied{};
     ResumeHeader skip;
     if (!src.read(&skip, sizeof(skip))) return RES_IO;
@@ -353,6 +364,14 @@ ResumeStatus resume_apply(Source& src, const ResumeHeader& h, Tracker& t, uint32
         } else {
             out.survey = true; /* written into from here on */
             if (!src.read(survey, h.survey_bytes)) s = RES_IO;
+        }
+    }
+    if (s == RES_OK && (h.flags & RF_EXTRA)) {
+        if (!extra || extra_cap != h.extra_bytes) {
+            s = RES_COUNTS;
+        } else {
+            out.extra = true; /* written into from here on */
+            if (!src.read(extra, h.extra_bytes)) s = RES_IO;
         }
     }
     if (s != RES_OK) {

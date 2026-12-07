@@ -191,6 +191,7 @@ class Tracker {
         DROP_GONE,     // its source said so (pattern scan, interference scan)
         DROP_STOP,     // the log stopped while it was listed (not removed; the app's own rows)
         DROP_PIVOT,    // the app handed over to another one and its source cannot carry on after (interference scan finding)
+        DROP_VERIFY,   // its verification park found a line, not the modulated signal its rule claims (vfail=drop)
     };
     static const char* drop_why_name(uint8_t why);
     DropWhy drop_why() const { return drop_why_; }
@@ -240,6 +241,8 @@ class Tracker {
         if (!e.confirmed) confirm(e, now);
     }
     void drop_pattern(const uint8_t* mac);
+    /* Any live entity by address, with EV_DROPPED (why), into a ghost. */
+    void drop_entity(const uint8_t* mac, DropWhy why);
     /* A drone maker BLE advert (not Remote ID): created confirmed (EV_CONFIRMED),
      * dropped by tick() after kExpireSeconds like any other (EV_DROPPED). */
     Entity* ingest_vendor(const uint8_t* mac, int8_t rssi, uint8_t why, uint8_t pdu_type, const uint8_t* name, size_t name_len, uint32_t now);

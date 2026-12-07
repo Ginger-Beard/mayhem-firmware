@@ -107,8 +107,9 @@ class BandPlan {
  * settings saved), the view below shows again, then `back` runs to reopen
  * the caller. Not when the navigation goes home (NavigationView::home() pops
  * without showing the views below, so the navigation has no child then):
- * Home from the Audio app goes home. */
-inline void listen_handoff(ui::NavigationView& nav, uint64_t f_hz, Listen l, std::function<void(ui::NavigationView&)> back) {
+ * Home from the Audio app goes home. `gone` (optional) runs on both, once the
+ * Audio view is destroyed. */
+inline void listen_handoff(ui::NavigationView& nav, uint64_t f_hz, Listen l, std::function<void(ui::NavigationView&)> back, void (*gone)() = nullptr) {
     const ListenPlan& p = listen_plan(l);
     auto s = portapack::receiver_model.settings();
     s.frequency_app_override = static_cast<rf::Frequency>(listen_dial_hz(f_hz, l));
@@ -118,9 +119,10 @@ inline void listen_handoff(ui::NavigationView& nav, uint64_t f_hz, Listen l, std
     const uint8_t option = p.option;
     auto* audio = nav.replace<ui::AnalogAudioView>(s);
     audio->set_mode_option(option);
-    if (back) {
-        nav.set_on_pop([&nav, back]() {
-            if (!nav.children().empty()) back(nav);
+    if (back || gone) {
+        nav.set_on_pop([&nav, back, gone]() {
+            if (gone) gone(); /* Back or Home: the Audio view is destroyed, its settings saved */
+            if (back && !nav.children().empty()) back(nav);
         });
     }
 }

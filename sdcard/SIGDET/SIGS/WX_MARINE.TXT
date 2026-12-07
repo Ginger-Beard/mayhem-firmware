@@ -27,4 +27,4 @@ BAND,name=MAR,lo=156,hi=157,points=320,dwell=300
 # The DSC rows of 2026-12-05 and 2026-12-06 (every gain tried) were one-look
 # spikes (run 0 ms, duty 4-6 %).
 NB,label=Marine ch16,kind=radio,f=156.800,bw=16,db=8,min=50,valid=doc,listen=nfm
-NB,label=Marine DSC ch70,kind=radio,f=156.525,bw=16,db=8,duty=1-60,min=50,valid=doc,listen=nfm
+NB,label=Marine DSC ch70,kind=radio,f=156.525,bw=16,db=8,duty=1-60,min=50,valid=doc,listen=nfm,verify=mod,vfail=mark

@@ -21,10 +21,10 @@
 # meter, 2026-12-06).
 GAIN,amp=0,lna=16,vga=20
 BAND,name=H5,lo=4,hi=6,points=320,dwell=300
-NB,label=WWV 5.000,kind=radio,f=5.000,bw=10,db=8,duty=80-100,min=200,valid=doc,listen=am
+NB,label=WWV 5.000,kind=radio,f=5.000,bw=10,db=8,duty=80-100,min=200,valid=doc,listen=am,verify=mod,vfail=mark
 BAND,name=H15,lo=14,hi=16,points=320,dwell=300
-NB,label=WWV 15.000,kind=radio,f=15.000,bw=10,db=8,duty=80-100,min=200,valid=doc,listen=am
-NB,label=CHU 14.670,kind=radio,f=14.670,bw=10,db=8,duty=80-100,valid=doc
+NB,label=WWV 15.000,kind=radio,f=15.000,bw=10,db=8,duty=80-100,min=200,valid=doc,listen=am,verify=mod,vfail=mark
+NB,label=CHU 14.670,kind=radio,f=14.670,bw=10,db=8,duty=80-100,valid=doc,verify=mod,vfail=mark
 # The 20 m FT8 frequency (14.074 MHz dial, signals up to 3 kHz above): busy
 # whenever the band is open.
 NB,label=FT8 20m 14.074,kind=radio,f=14.076,bw=4,db=8,duty=30-100,min=200,valid=doc,listen=usb
