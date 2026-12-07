@@ -49,10 +49,14 @@
  * Key presses (button, touch, keyboard, tap, check, set) are refused while
  * the home screen is up. A failed appstart / wait / tap / check / set skips the
  * lines up to the next "home". Any key pressed on the device (or a "button"
- * sent from the USB shell) aborts the run. appstart, home and the end's
- * message run on the UI thread (EventDispatcher::run_on_ui); the runner's
- * own stack is measured after every line and a run that reaches its guard
- * zone stops ("Stopped (stack)"). */
+ * sent from the USB shell) aborts the run. appstart, home, screenshot, the
+ * end's message and all of the runner's SD card work (the script read ahead
+ * in 128 byte pieces, the result written after every line) run on the UI
+ * thread (EventDispatcher::run_on_ui), between event handlers, so they never
+ * overlap an app's own file calls; the result is also written while the
+ * runner holds the UI thread parked (read, ui_tree). #end counts failed
+ * result writes (werr=). The runner's own stack is measured after every
+ * line and a run that reaches its guard zone stops ("Stopped (stack)"). */
 
 #ifndef __SHELL_RUN_FILE_H__
 #define __SHELL_RUN_FILE_H__

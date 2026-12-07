@@ -105,13 +105,19 @@ class EventDispatcher {
      * keyboard events are handled, and returns when it has run. For UI work
      * another thread asks for that needs the UI thread's stack (starting an
      * app, going home: views are built and destroyed, settings files read
-     * and written). Never from the UI thread, nor while it is parked
-     * (enter_shell_working_mode). */
+     * and written), and SD card work that must not overlap the app's own
+     * (the UI thread is between event handlers there: no app file call is
+     * in progress). Callers take turns; on the UI thread fn runs at once.
+     * Never while the caller holds the UI thread parked
+     * (enter_shell_working_mode): it would wait forever. */
     void run_on_ui(void (*fn)(void*), void* arg);
 
     void wait_finish_frame();
     void enter_shell_working_mode();
     void exit_shell_working_mode();
+    /* The UI thread is parked (enter_shell_working_mode) by thread t: it is
+     * between event handlers, so no file call of the UI thread is under way. */
+    bool parked_by(const Thread* t) const { return shellmode_active && shell_parker_ == t; }
 
     ui::Widget* getTopWidget();
     ui::Widget* getFocusedWidget();
@@ -137,6 +143,7 @@ class EventDispatcher {
     ui::KeyboardEvent* volatile injected_keyboard_event = nullptr;
     void (*volatile ui_call_)(void*) = nullptr;
     void* volatile ui_call_arg_ = nullptr;
+    Thread* volatile shell_parker_ = nullptr;
 
     eventmask_t wait();
     void dispatch(const eventmask_t events);

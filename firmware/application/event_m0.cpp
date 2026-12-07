@@ -509,12 +509,22 @@ void EventDispatcher::emulateTouch(ui::TouchEvent event) {
     injected_touch_event = nullptr;  // to clean event_mo.cpp, compile warning error : "storing the address of local variable 'event' in 'this_4(D)->injected_touch_event' [-Wdangling-pointer=]"
 }
 
+/* One request at a time (the slot is a pointer pair); on the UI thread
+ * itself the function runs at once (waiting for the slot would never end). */
+static MUTEX_DECL(ui_call_mtx);
+
 void EventDispatcher::run_on_ui(void (*fn)(void*), void* arg) {
+    if (chThdSelf() == thread_event_loop) {
+        fn(arg);
+        return;
+    }
+    chMtxLock(&ui_call_mtx);
     ui_call_arg_ = arg;
     ui_call_ = fn;
     while (ui_call_ != nullptr) {
         chThdSleepMilliseconds(5);
     }
+    chMtxUnlock();
 }
 
 void EventDispatcher::emulateKeyboard(ui::KeyboardEvent event) {
@@ -588,9 +598,11 @@ void EventDispatcher::enter_shell_working_mode() {
     while (waiting_for_shellmode) {
         chThdSleepMilliseconds(5);
     }
+    shell_parker_ = chThdSelf();
 }
 
 void EventDispatcher::exit_shell_working_mode() {
+    shell_parker_ = nullptr;
     shellmode_active = false;
 }
 

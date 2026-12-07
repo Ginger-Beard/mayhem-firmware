@@ -48,15 +48,29 @@ namespace shell_run {
 
 namespace {
 
-constexpr size_t kOut = 128; /* result file write buffer */
-/* The runner thread's stack: the USB shell's 3 KB plus a guard zone. Its
- * frames stay shallow (the helpers below are not inlined into runner()), and
- * the deep UI work, starting an app and going home (views built and
- * destroyed, settings files read and written: about 3 KB for Sig Detect),
- * runs on the UI thread's own 4 KB stack (EventDispatcher::run_on_ui), as
- * when the user starts an app from the menu. After every line the untouched
- * fill pattern above the thread's structure is measured: reaching the guard
- * zone stops the run and says so (stat: stack_free, #end: stack_min_free). */
+constexpr size_t kOut = 128; /* result bytes not written yet */
+constexpr size_t kScr = 128; /* script bytes read ahead */
+/* The runner's SD card calls never overlap the app's. FatFs is thread safe,
+ * but only through a volume lock that a caller waits at most a second for
+ * (then FR_TIMEOUT, nothing done), and every call with a file name takes a
+ * 1,120 byte buffer from the heap: an app starting on the UI thread (Sig
+ * Detect lists its class files and creates its log on its first frames)
+ * and a runner writing its result on its own thread at the same moment made
+ * calls on either side fail, silently (build 30: the class list missing,
+ * result lines lost). So the script is read ahead and the result written on
+ * the UI thread (run_on_ui: between event handlers, no app file call under
+ * way), or on the runner's thread only while it holds the UI thread parked
+ * (read, the shell's ui_tree: the same point of the UI thread).
+ *
+ * The runner thread's stack (3 KB, as the USB shell's, and a guard zone):
+ * its frames stay shallow (the helpers below are not inlined into
+ * runner()), and the deep work, starting an app and going home (views built
+ * and destroyed, settings files read and written: about 3 KB for Sig
+ * Detect), reading the script and a screenshot, runs on the UI thread's own
+ * 4 KB stack, as when the user starts an app from the menu. After every
+ * line the untouched fill pattern above the thread's structure is measured:
+ * reaching the guard zone stops the run and says so (stat: stack_free, #end:
+ * stack_min_free). */
 constexpr size_t kGuard = 256;
 constexpr size_t kWa = 3 * 1024 + kGuard;
 #define RUN_NOINLINE __attribute__((noinline))
@@ -73,27 +87,46 @@ struct OutStream {
     Ctx* ctx;
 };
 
+EventDispatcher* evtd() {
+    return i2cdev::I2CDevManager::get_event_dispatcher();
+}
+
+void ui_flush(void* arg);
+
 struct Ctx {
     OutStream stream{nullptr, nullptr};
-    File out{};
+    File out{}; /* the result file: opened, written and closed on the UI thread only */
     std::filesystem::path script{};
     std::filesystem::path result{};
     char result_s[64]{}; /* the same, for the shell's "run" */
-    uint32_t offset{0};  /* of the next script line */
-    char buf[kOut]{};    /* result bytes not written yet */
+    uint32_t offset{0};  /* script file offset of the byte after scr */
+    char buf[kOut]{};
     size_t n{0};
-    char head[8]{}; /* the start of the line being printed */
+    char scr[kScr]{}; /* the script, read ahead on the UI thread */
+    uint16_t scr_len{0}, scr_pos{0};
+    bool scr_err{false}; /* the script could not be read on */
+    bool sync{false};    /* ui_flush: sync the file after writing */
+    char head[8]{};      /* the start of the line being printed */
     size_t head_n{0};
     bool err{false};      /* a printed line said error / usage / failed */
     bool skipping{false}; /* after a failed line, up to the next "home" */
     uint32_t injected{0}; /* injected key presses that were the runner's own */
     uint16_t lines{0}, ok{0}, fail{0}, refused{0}, skip{0};
+    uint16_t werr{0};      /* result writes that failed (bytes lost) */
     Thread* self{nullptr}; /* the runner thread (its stack is measured) */
     size_t stack_min{0xFFFF};
 
-    void flush() {
-        if (n) out.write(buf, n);
-        n = 0;
+    /* The buffered bytes to the file (and the file synced) on the UI
+     * thread, or on this one while it holds the UI thread parked (read, the
+     * shell's ui_tree): either way the UI thread is between event handlers,
+     * so no file call of the app's is under way. */
+    void flush(bool and_sync = false) {
+        if (!n && !and_sync) return;
+        sync = and_sync;
+        if (evtd()->parked_by(chThdSelf()))
+            ui_flush(this);
+        else
+            evtd()->run_on_ui(ui_flush, this);
     }
     void judge_head() {
         static constexpr const char* kBad[] = {"error", "usage", "Usage", "Failed", "file n"};
@@ -142,10 +175,6 @@ uint16_t last_ok_{0}, last_fail_{0}, last_refused_{0}, last_skip_{0};
 bool last_aborted_{false};
 char last_result_[64]{};
 
-EventDispatcher* evtd() {
-    return i2cdev::I2CDevManager::get_event_dispatcher();
-}
-
 ui::NavigationView* nav() {
     auto* e = evtd();
     if (!e || !e->getTopWidget()) return nullptr;
@@ -153,17 +182,57 @@ ui::NavigationView* nav() {
 }
 
 /* The UI thread waits at a safe point while the runner reads the widget
- * tree or moves the navigation stack (as the shell's ui_tree and appstart). */
+ * tree (as the shell's ui_tree). */
 struct Park {
     Park() { evtd()->enter_shell_working_mode(); }
     ~Park() { evtd()->exit_shell_working_mode(); }
 };
 
+/* From the shell's thread and the UI thread: whoever sees the ended thread
+ * first takes it. */
 void reap() {
-    if (thread_ && chThdTerminated(thread_)) {
-        chThdWait(thread_); /* frees its working area */
+    Thread* t = nullptr;
+    chSysLock();
+    if (thread_ && thread_->p_state == THD_STATE_FINAL) {
+        t = thread_;
         thread_ = nullptr;
     }
+    chSysUnlock();
+    if (t) chThdWait(t); /* frees its working area */
+}
+
+/* The SD card work, on the UI thread (run_on_ui). */
+void ui_flush(void* arg) {
+    auto& c = *static_cast<Ctx*>(arg);
+    if (c.n) {
+        const auto r = c.out.write(c.buf, c.n);
+        if (r.is_error() || r.value() != c.n) c.werr++;
+        c.n = 0;
+    }
+    if (c.sync && c.out.sync()) c.werr++;
+}
+
+/* The next piece of the script into c.scr (scr_len 0: its end, or an error). */
+void ui_read_ahead(void* arg) {
+    auto& c = *static_cast<Ctx*>(arg);
+    c.scr_len = c.scr_pos = 0;
+    File f;
+    if (f.open(c.script) || (c.offset && f.seek(c.offset).is_error())) {
+        c.scr_err = true;
+        return;
+    }
+    const auto r = f.read(c.scr, sizeof(c.scr));
+    if (r.is_error()) {
+        c.scr_err = true;
+        return;
+    }
+    c.scr_len = static_cast<uint16_t>(r.value());
+    c.offset += c.scr_len;
+}
+
+/* The run's state goes (the result file is closed). */
+void ui_free(void* arg) {
+    delete static_cast<Ctx*>(arg);
 }
 
 /* Any key on the device (the debounced keys, which injected presses never
@@ -296,6 +365,23 @@ bool shell(Ctx& c, int argc, char* argv[]) {
     c.judge_head();
     if (strcmp(argv[0], "button") == 0) c.injected = switches_injected(); /* the runner's own key press */
     return known && !c.err;
+}
+
+/* A command that writes to the SD card (screenshot) runs on the UI thread,
+ * which paints nothing meanwhile (its frame is read back intact). */
+struct ShellReq {
+    Ctx* c;
+    int argc;
+    char** argv;
+    bool ok;
+};
+void ui_shell(void* arg) {
+    auto& r = *static_cast<ShellReq*>(arg);
+    r.ok = shell(*r.c, r.argc, r.argv);
+}
+
+bool on_screen(int x, int y) {
+    return x >= 0 && y >= 0 && x < screen_width && y < screen_height;
 }
 
 bool touch(Ctx& c, int x, int y) {
@@ -447,6 +533,7 @@ bool to_long(const std::string& s, long& v) {
 RUN_NOINLINE Result set_cmd(Ctx& c, int argc, char* argv[]) {
     if (argc < 4) return {REFUSED, "usage: set <x> <y> <value>"};
     const int x = atoi(argv[1]), y = atoi(argv[2]);
+    if (!on_screen(x, y)) return {REFUSED, "off the screen"};
     if (y < 16 && x >= 96) return {REFUSED, "status bar"};
     if (bias_at(x, y)) return {REFUSED, "antenna power is the owner's"};
     const std::string want = field_value(joined(argc, argv, 3));
@@ -507,7 +594,7 @@ void ui_start(void* arg) {
     r.ok = r.rx && n && (n->StartAppByName(r.id) || ui::ExternalItemsMenuLoader::run_external_app(*n, r.id));
 }
 void ui_home(void*) {
-    if (auto* n = nav()) n->home(false);
+    if (auto* n = nav()) n->home(true); /* the home view shown again, as the Home key does */
 }
 void ui_modal(void* arg) {
     if (auto* n = nav()) n->display_modal("Script", *static_cast<const std::string*>(arg));
@@ -607,8 +694,13 @@ RUN_NOINLINE Result shell_cmd(Ctx& c, int argc, char* argv[]) {
     } else if (strcmp(argv[0], "touch") == 0) {
         if (argc != 3) return {REFUSED, "usage: touch <x> <y>"};
         const int x = atoi(argv[1]), y = atoi(argv[2]);
+        if (!on_screen(x, y)) return {REFUSED, "off the screen"};
         if (y < 16 && x >= 96) return {REFUSED, "status bar"};
         if (bias_at(x, y)) return {REFUSED, "antenna power is the owner's"};
+    } else if (strcmp(argv[0], "screenshot") == 0) {
+        ShellReq r{&c, argc, argv, false};
+        evtd()->run_on_ui(ui_shell, &r);
+        return r.ok ? Result{OK, ""} : Result{FAIL, "error"};
     }
     if (key) wake();
     return shell(c, argc, argv) ? Result{OK, ""} : Result{FAIL, "error"};
@@ -617,7 +709,7 @@ RUN_NOINLINE Result shell_cmd(Ctx& c, int argc, char* argv[]) {
 RUN_NOINLINE Result exec(Ctx& c, char* line) {
     char* argv[SHELL_MAX_ARGUMENTS + 2];
     const int argc = shellSplit(line, argv);
-    if (argc < 0) return {REFUSED, "too many arguments"};
+    if (argc <= 0) return {REFUSED, argc ? "too many arguments" : "no command"};
     const char* cmd = argv[0];
     if (strcmp(cmd, "sleep") == 0) return argc == 2 ? sleep_cmd(c, argv[1]) : Result{REFUSED, "usage: sleep <s>"};
     if (strcmp(cmd, "wait") == 0) return wait_cmd(c, argc, argv);
@@ -646,35 +738,27 @@ RUN_NOINLINE Result exec(Ctx& c, char* line) {
     return shell_cmd(c, argc, argv);
 }
 
-/* The next line of the script (CR / LF stripped); false at its end. A line
- * over SHELL_MAX_LINE_LENGTH - 1 characters comes back as "!" (refused). */
+/* The next line of the script (CR / LF and trailing blanks stripped);
+ * false at its end. A line over SHELL_MAX_LINE_LENGTH - 1 characters comes
+ * back as "!" (refused). The script is read ahead in pieces on the UI thread. */
 RUN_NOINLINE bool next_line(Ctx& c, char* line) {
-    File f;
-    if (f.open(c.script)) return false;
-    if (c.offset && f.seek(c.offset).is_error()) return false;
     size_t len = 0;
     bool any = false, too_long = false;
-    char chunk[32];
     while (true) {
-        const auto r = f.read(chunk, sizeof(chunk));
-        if (r.is_error() || r.value() == 0) break;
+        if (c.scr_pos == c.scr_len) {
+            evtd()->run_on_ui(ui_read_ahead, &c);
+            if (!c.scr_len) break;
+        }
         any = true;
-        size_t i = 0;
-        for (; i < r.value(); i++) {
-            const char ch = chunk[i];
-            if (ch == '\n') break;
-            if (ch == '\r') continue;
-            if (len < SHELL_MAX_LINE_LENGTH - 1)
-                line[len++] = ch;
-            else
-                too_long = true;
-        }
-        if (i < r.value()) {
-            c.offset += i + 1;
-            break;
-        }
-        c.offset += r.value();
+        const char ch = c.scr[c.scr_pos++];
+        if (ch == '\n') break;
+        if (ch == '\r') continue;
+        if (len < SHELL_MAX_LINE_LENGTH - 1)
+            line[len++] = ch;
+        else
+            too_long = true;
     }
+    while (len && (line[len - 1] == ' ' || line[len - 1] == '\t')) len--;
     line[len] = 0;
     if (too_long) strcpy(line, "!");
     return any;
@@ -761,12 +845,12 @@ msg_t runner(void* arg) {
             c.puts(" bytes of the runner's stack left; the run stops\n");
             guard = true;
         }
-        c.flush();
-        c.out.sync();
+        c.flush(true);
         if (guard) break;
     }
     const bool was_aborted = abort_req_;
     if (was_aborted && !abort_written) c.puts("= aborted key\n");
+    if (c.scr_err) c.puts("#script read error: the run stops\n");
     go_home();
     c.puts("#end lines=");
     c.putd(c.lines);
@@ -783,13 +867,14 @@ msg_t runner(void* arg) {
     c.puts(" stack_min_free=");
     c.putd(c.stack_min == 0xFFFF ? stack_free(c.self) : c.stack_min);
     if (guard) c.puts(" stopped=stack");
+    c.puts(" werr=");
+    c.putd(c.werr);
     c.puts(" up_ms=");
     c.putd(chTimeNow());
     c.puts(" end=");
     put_time(c);
     c.put('\n');
-    c.flush();
-    c.out.sync();
+    c.flush(true);
     std::string msg = std::string{guard ? "Stopped (stack).\n" : (was_aborted ? "Aborted (key).\n" : "Finished.\n")} + c.result_s + "\nok " + to_string_dec_uint(c.ok) +
                       "  fail " + to_string_dec_uint(c.fail) + "  refused " + to_string_dec_uint(c.refused);
     chSysLock();
@@ -801,7 +886,7 @@ msg_t runner(void* arg) {
     memcpy(last_result_, c.result_s, sizeof(last_result_));
     run_ = nullptr;
     chSysUnlock();
-    delete &c; /* closes the result file */
+    evtd()->run_on_ui(ui_free, &c); /* the result file closed on the UI thread */
     /* A key still held (the one that aborted) would close the message at once. */
     while (switches_physical().any()) chThdSleepMilliseconds(kPollMs);
     evtd()->run_on_ui(ui_modal, &msg);
@@ -944,7 +1029,10 @@ void ScriptRunView::tick() {
         text_count_.set("Starts in " + to_string_dec_uint(left_) + " s");
         return;
     }
-    rtc_time::signal_tick_second -= tick_token_;
+    /* Still subscribed: this runs inside the signal's emit, whose loop
+     * steps to the next entry after it, so this entry must not go (and be
+     * freed, and its memory reused by start()'s allocations) under it. The
+     * destructor unsubscribes; left_ is 0 from here on. */
     if (!shell_run::start(script_)) {
         shell_run::state_ = shell_run::IDLE;
         text_count_.set("Could not start (memory or SD).");
