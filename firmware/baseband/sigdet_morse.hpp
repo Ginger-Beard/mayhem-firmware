@@ -409,6 +409,12 @@ class MorseRx {
         return true;
     }
 
+    /* The window and twiddles (the verifier of PSDM MODE_VERIFY uses them too:
+     * sigdet_verify.hpp). */
+    const float* hann() const { return hann_; }
+    const float* twr() const { return twr_; }
+    const float* twi() const { return twi_; }
+
     /* For the host tests. */
     uint8_t verdict() const { return verdict_; }
     uint8_t why() const { return why_; }

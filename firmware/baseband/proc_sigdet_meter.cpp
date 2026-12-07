@@ -62,6 +62,19 @@ void SigdetMeterProcessor::execute(const buffer_c8_t& buffer) {
                 if (meter_.take(r)) send_meter(r);
             }
         }
+    } else if (mode_ == SignatureDetectConfigMessage::MODE_VERIFY) {
+        if (settle_left_) {
+            settle_left_--;
+            hop_skips_++;
+        } else {
+            meter_.feed(reinterpret_cast<const int8_t*>(buffer.p), buffer.count, verifier_);
+            verifier_.cic();
+            vfy_cycles_ += DWT->CYCCNT - start;
+            if (verifier_.done()) {
+                send_verify(); /* the end decision runs here, once: ~1 ms */
+                mode_ = SignatureDetectConfigMessage::MODE_IDLE;
+            }
+        }
     }
 
     const uint32_t cycles = DWT->CYCCNT - start;
@@ -77,6 +90,15 @@ void SigdetMeterProcessor::apply_config() {
     meter_.set_hum(nullptr);
     hum_on_ = false;
     morse_on_ = false;
+    if (req_mode_ == SignatureDetectConfigMessage::MODE_VERIFY) {
+        meter_.configure(2); /* any boxcar: only the 4-sums are used */
+        verifier_.begin(req_bw_hz_, req_ms_ ? req_ms_ : sigdet::vfy::kDefaultMs, {morse_.hann(), morse_.twr(), morse_.twi()});
+        vfy_tag_ = req_channel_;
+        vfy_cycles_ = 0;
+        settle_left_ = settle_buffers;
+        mode_ = SignatureDetectConfigMessage::MODE_VERIFY;
+        return;
+    }
     if (req_mode_ != SignatureDetectConfigMessage::MODE_METER) {
         mode_ = SignatureDetectConfigMessage::MODE_IDLE;
         return;
@@ -143,6 +165,18 @@ void SigdetMeterProcessor::send_morse(const sigdet::cw::Report& r) {
     push(m);
 }
 
+/* The park's verdict and features to the M0. */
+void SigdetMeterProcessor::send_verify() {
+    const uint32_t start = DWT->CYCCNT;
+    SignatureDetectVerifyMessage m{};
+    verifier_.finish(m.report);
+    vfy_cycles_ += DWT->CYCCNT - start;
+    m.t_ms = t_ms_;
+    m.tag = vfy_tag_;
+    m.cycles = vfy_cycles_;
+    push(m);
+}
+
 void SigdetMeterProcessor::keep_time() {
     const uint32_t now = DWT->CYCCNT;
     const uint32_t delta = now - last_cycles_;
@@ -206,6 +240,8 @@ void SigdetMeterProcessor::on_message(const Message* const message) {
             req_mode_ = m.mode;
             req_channel_ = m.channel;
             req_flags_ = m.flags;
+            req_bw_hz_ = m.vfy_bw_hz;
+            req_ms_ = m.vfy_ms;
             __asm__ volatile("" ::: "memory"); /* every req_ field written before the flag */
             config_pending_ = true;
             break;
