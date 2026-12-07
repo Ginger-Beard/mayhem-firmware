@@ -432,6 +432,8 @@ Result begin(Ctx& c, int argc, char* argv[]) {
         if (argc != 2) return {REFUSED, "usage: sleep <s>"};
         char* end = nullptr;
         const long whole = strtol(argv[1], &end, 10);
+        /* the range first: whole * 1000 overflows a 32-bit long past 2147483 */
+        if (argv[1][0] == '-' || whole < 0 || whole > 86400) return {REFUSED, "0..86400 s"};
         long ms = whole * 1000;
         if (*end == '.') {
             long scale = 100;
@@ -439,7 +441,6 @@ Result begin(Ctx& c, int argc, char* argv[]) {
         } else if (*end) {
             return {REFUSED, "bad number"};
         }
-        if (whole < 0 || whole > 86400) return {REFUSED, "0..86400 s"};
         c.until = now + ms;
         c.phase = SLEEP;
         return {OK, nullptr};
@@ -516,6 +517,8 @@ Result begin(Ctx& c, int argc, char* argv[]) {
         return {OK, nullptr};
     }
     if (keyboard) {
+        /* a key typed into a focused antenna power checkbox toggles it (Checkbox::on_keyboard) */
+        if (bias_text(focused_text())) return {REFUSED, "antenna power is the owner's"};
         const size_t len = argc == 2 ? strlen(argv[1]) : 0;
         if (!len || len % 2) return {REFUSED, "usage: keyboard XX.."};
         for (size_t i = 0; i < len; i++) {
@@ -579,11 +582,14 @@ bool next_line(Ctx& c) {
             File f;
             if (f.open(c.script) || (c.offset && f.seek(c.offset).is_error())) {
                 c.scr_err = true;
-                break;
+                return false; /* not the part of a line read so far: "sleep 600" must not run as "sleep 6" */
             }
             const auto r = f.read(c.scr, sizeof(c.scr));
-            if (r.is_error()) c.scr_err = true;
-            if (r.is_error() || r.value() == 0) break;
+            if (r.is_error()) {
+                c.scr_err = true;
+                return false;
+            }
+            if (r.value() == 0) break;
             c.scr_len = static_cast<uint16_t>(r.value());
             c.offset += c.scr_len;
         }
@@ -681,6 +687,7 @@ void run_lines(Ctx& c) {
         c.puts(c.line);
         c.put('\n');
         c.t0 = chTimeNow();
+        if (!c.t0) c.t0 = 1; /* 0 means "no line under way" */
         if (c.line[0] == '!') {
             finish(c, {REFUSED, "line too long"});
             continue;
@@ -779,6 +786,11 @@ void run_step(Ctx& c) {
                 finish(c, {FAIL, "value not reached"});
                 return;
             }
+            if (bias_text(focused_text())) {
+                /* the touch put the focus on an antenna power control: no wheel on it */
+                finish(c, {FAIL, "antenna power is the owner's"});
+                return;
+            }
             long a = 0, b = 0;
             wheel(c, to_long(cur, a) && to_long(c.want, b) ? b > a : true);
             c.frames = 2;
@@ -793,10 +805,14 @@ void run_step(Ctx& c) {
 /* After every frame sync, on the UI thread. */
 void step() {
     if (req_) {
+        /* copied before req_ is let go: the shell's next "run" may write
+         * req_path_ (on its own thread) as soon as req_ is false */
+        const std::filesystem::path path = req_path_;
+        const uint8_t s = req_s_;
         req_ = false;
         if (auto* n = nav()) {
             n->home(false);
-            open(*n, req_path_, req_s_);
+            open(*n, path, s);
         }
         return;
     }
@@ -833,8 +849,7 @@ bool start(const std::filesystem::path& script) {
     c->puts(" up_ms=");
     c->putd(chTimeNow());
     c->put('\n');
-    abort_req_ = false;
-    line_ = 0;
+    line_ = 0; /* abort_req_ is cleared when the countdown opens: a "run stop" during it stops the run */
     keep_awake();
     run_ = c;
     state_ = RUNNING;
@@ -882,7 +897,9 @@ void shell_command(BaseSequentialStream* chp, int argc, char* argv[]) {
     req_path_ = script;
     req_s_ = static_cast<uint8_t>(s < 3 ? 3 : (s > 60 ? 60 : s));
     EventDispatcher::frame_step = step;
+    chSysLock(); /* also a compiler barrier: req_path_ is written before req_ */
     req_ = true;
+    chSysUnlock();
     chprintf(chp, "ok\r\n");
 }
 
@@ -904,6 +921,7 @@ ScriptRunView::ScriptRunView(NavigationView& nav, const std::filesystem::path& s
         text_count_.set("A script is running.");
     } else {
         shell_run::state_ = shell_run::COUNTDOWN;
+        shell_run::abort_req_ = false;
         text_count_.set("Starts in " + to_string_dec_uint(left_) + " s");
         tick_token_ = rtc_time::signal_tick_second += [this]() { tick(); };
     }
@@ -927,6 +945,15 @@ bool ScriptRunView::on_key(const KeyEvent) {
 
 void ScriptRunView::tick() {
     if (!left_) return;
+    if (shell_run::abort_req_) {
+        /* "run stop" during the countdown. Not popped here: this runs inside
+         * the tick signal's emit (see below) */
+        left_ = 0;
+        shell_run::abort_req_ = false;
+        shell_run::state_ = shell_run::IDLE;
+        text_count_.set("Stopped (run stop).");
+        return;
+    }
     if (--left_) {
         text_count_.set("Starts in " + to_string_dec_uint(left_) + " s");
         return;
