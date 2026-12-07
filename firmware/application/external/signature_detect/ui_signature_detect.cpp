@@ -914,11 +914,11 @@ void SignatureDetectView::stop_row(const char* why) {
     }
     drop_stop_ = false;
     survey_flush();
-    char row[128];
+    char row[200]; /* 128 could cut it with large counts */
     Fmt f{row, sizeof(row)};
     row_begin(f, "STOP", "");
     f.s(",,").s(sig_name_.c_str(), Fmt::Esc::Csv).s(",,,,,,,,rows=").d(log_rows_ + 1).s(";lost=").d(log_lost_).s(";why=").s(why);
-    f.s(";evictions=").d(tracker_.evictions()).s(";requeues=").d(tracker_.requeues());
+    f.s(";evictions=").d(tracker_.evictions()).s(";requeues=").d(tracker_.requeues()).s(";cut=").d(log_cut_);
     log_line(row);
 }
 
