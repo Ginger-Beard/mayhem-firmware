@@ -31,8 +31,9 @@
  * One command per line, as typed at the shell (at most 63 characters and 6
  * arguments); '#' starts a comment (copied to the result). Only these shell
  * commands run from a file: appstart (RX apps only), button (not the DFU
- * key), touch, keyboard, setfreq, screenshot, ui_tree, accessibility_readall,
- * accessibility_readcurr, rtcget. Anything else is refused and the run goes
+ * key), touch, keyboard, setfreq, screenshot, accessibility_readall,
+ * accessibility_readcurr, rtcget (not ui_tree: it parks the UI thread the
+ * runner runs on; read gives widget texts). Anything else is refused and the run goes
  * on. Nothing that transmits, flashes, writes /SETTINGS or deletes a file can
  * run. The runner's own steps:
  *   sleep <s>                 wait (no screen or SD activity), decimals allowed
@@ -42,21 +43,20 @@
  *   set <x> <y> <value>       touch (x, y), turn the wheel until the field shows <value>
  *   read <type>               the text of every visible widget of that type
  *   home                      back to the home screen (ends a failed block)
- *   stat                      uptime, heap, loads, the runner's free stack, battery
+ *   stat                      uptime, heap, loads, battery
  *                             (and the MAX17055's VCell, Current, AvgCurrent, RepSOC,
  *                             Temp when the H4M has one), time
  *   note <text>               a line in the result
  * Key presses (button, touch, keyboard, tap, check, set) are refused while
  * the home screen is up. A failed appstart / wait / tap / check / set skips the
  * lines up to the next "home". Any key pressed on the device (or a "button"
- * sent from the USB shell) aborts the run. appstart, home, screenshot, the
- * end's message and all of the runner's SD card work (the script read ahead
- * in 128 byte pieces, the result written after every line) run on the UI
- * thread (EventDispatcher::run_on_ui), between event handlers, so they never
- * overlap an app's own file calls; the result is also written while the
- * runner holds the UI thread parked (read, ui_tree). #end counts failed
- * result writes (werr=). The runner's own stack is measured after every
- * line and a run that reaches its guard zone stops ("Stopped (stack)"). */
+ * sent from the USB shell) aborts the run. The runner has no thread: it is
+ * stepped on the UI thread after every frame sync (EventDispatcher::
+ * frame_step), between event handlers, a little per step; sleep, wait and
+ * the frames after a key press are times and counts looked at on later
+ * steps. It never waits for the UI thread or holds it, and its SD card
+ * calls, app starts and widget reads happen where an app's own do. #end
+ * counts failed result writes (werr=). */
 
 #ifndef __SHELL_RUN_FILE_H__
 #define __SHELL_RUN_FILE_H__
