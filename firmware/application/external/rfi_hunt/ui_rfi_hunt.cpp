@@ -539,7 +539,7 @@ void RfiHuntView::start_sweep(uint64_t start, uint64_t span, uint16_t points, bo
     /* a range within one tune repeats its capture every DMA buffer: paced */
     p.frame_paced = span < 12000000;
     if (image_ != Image::Scan) {
-        /* image_step() loads PRFI on the next frame and starts it */
+        /* image_step() loads PSDT on the next frame and starts it */
         if (scr_->sweep.sweeping()) scr_->sweep.stop();
         due_sweep_ = p;
         sweep_due_ = true;
@@ -550,11 +550,11 @@ void RfiHuntView::start_sweep(uint64_t start, uint64_t span, uint16_t points, bo
     scr_->sweep.start(p);
 }
 
-/* The image the radio needs, from the frame handler: PSDM <-> PRFI, then the
+/* The image the radio needs, from the frame handler: PSDM <-> PSDT, then the
  * radio change that waited for it. The radio stays on; the lent RAM (Scratch,
  * the sweep in it) is the same block in both images and stays; the new
  * image's counters start at 0. A stopped sweep (Comb between snapshots)
- * leaves PRFI running. */
+ * leaves PSDT running (idle: no SignatureDetectConfig comes from this app). */
 void RfiHuntView::image_step() {
     Image want = image_;
     if (sweep_due_)
@@ -565,7 +565,7 @@ void RfiHuntView::image_step() {
     if (want != image_) {
         if (scr_ && scr_->sweep.sweeping()) scr_->sweep.stop();
         baseband::shutdown();
-        baseband::run_image(want == Image::Scan ? spi_flash::image_tag_rfi_scan : spi_flash::image_tag_sigdet_meter);
+        baseband::run_image(want == Image::Scan ? spi_flash::image_tag_signature_detect : spi_flash::image_tag_sigdet_meter);
         image_ = want;
         if (scr_) scr_->sweep.invalidate_rates();
     }

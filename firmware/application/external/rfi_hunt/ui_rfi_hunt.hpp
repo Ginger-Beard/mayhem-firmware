@@ -35,11 +35,12 @@
  *     a least squares fix;
  *   Log: CSV log status, event marks, KML / GPX export, setup.
  *
- * HackRF Pro only: two baseband images, switched by the app on the next
- * frame after the radio changes (image_step): the fox hunt image of
- * Signature Detect (PSDM: the meter, its hum ladder and fold) for Hunt,
- * Characterise and Bearings, and its own sweep image (PRFI: the spectrum
- * sweep) for Survey and Characterise's comb and Verify sweeps. The big
+ * HackRF Pro only: two baseband images of Signature Detect, switched by the
+ * app on the next frame after the radio changes (image_step): the fox hunt
+ * image (PSDM: the meter, its hum ladder and fold) for Hunt, Characterise and
+ * Bearings, and the detection image (PSDT: its sweep mode, SpecAnConfig as
+ * spec_an::Sweep drives it, stats, beeps) for Survey and Characterise's comb
+ * and Verify sweeps (until build 36 a copy of that sweep, PRFI). The big
  * tables live in the M4 RAM both images lend the app at the same place and
  * keep across the switch (Scratch below, sigdet_keep.hpp), not on the M0
  * heap. Elsewhere the app is a stub.
@@ -156,8 +157,8 @@ struct MarkRec {
 
 /* Big tables, in the M4 RAM the images lend the app (SignatureDetectStats-
  * Message::scratch, from the first stats message on; the same block in PSDM
- * and PRFI, kept across a switch): never on the M0 heap. The spec_an::Sweep
- * must be there anyway (PRFI's engine writes its points). */
+ * and PSDT, kept across a switch): never on the M0 heap. The spec_an::Sweep
+ * must be there anyway (PSDT's sweep engine writes its points). */
 struct Scratch {
     spec_an::Sweep sweep{};
     SurveyTraces survey{};
@@ -314,18 +315,18 @@ class RfiHuntView : public View {
     Scratch* scr_{nullptr};
     SignatureDetectStatsMessage stats_{};
     Radio radio_{Radio::Meter};
-    /* Baseband image running: PSDM for the meter, PRFI for sweeps. A radio
+    /* Baseband image running: PSDM for the meter, PSDT for sweeps. A radio
      * change that needs the other one is applied by image_step() on the next
      * frame (baseband::shutdown() resets the application queue, so never
      * from a baseband message's handler, where set_radio / start_sweep are
      * also called). */
     enum class Image : uint8_t {
         Fox,  /* PSDM */
-        Scan, /* PRFI */
+        Scan, /* PSDT (its sweep mode) */
     };
     Image image_{Image::Fox};
     bool radio_due_{false}; /* set_radio(radio_) once PSDM runs */
-    bool sweep_due_{false}; /* due_sweep_ once PRFI runs */
+    bool sweep_due_{false}; /* due_sweep_ once PSDT runs */
     spec_an::Sweep::Params due_sweep_{};
     Screen* screen_{nullptr};
     rf::Frequency pending_freq_{0}; /* the shell's setfreq while a screen is open: applied on return */
