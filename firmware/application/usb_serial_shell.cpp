@@ -800,32 +800,51 @@ static void cmd_ui_tree(BaseSequentialStream* chp, int argc, char* argv[]) {
     chprintf(chp, "#end n=%u\r\nok\r\n", t.count);
 }
 
+/* appstart's work, on the UI thread (EventDispatcher::call_on_ui). */
+static bool appstart_on_ui(const char* id) {
+    auto evtd = getEventDispatcherInstance();
+    auto top_widget = evtd ? evtd->getTopWidget() : nullptr;
+    auto nav = top_widget ? static_cast<ui::SystemView*>(top_widget)->get_navigation_view() : nullptr;
+    return nav && (nav->StartAppByName(id) || ui::ExternalItemsMenuLoader::run_external_app(*nav, id));
+}
+
+/* The app is started by the UI thread, at the top of its next dispatch, as a tap in the menu would
+ * start it: on the UI thread's stack, never preempting a paint pass. Building it here, on this
+ * thread's ~3 KB stack, left Sig Detect and GPS 150-220 bytes to spare. The reply waits for the
+ * start to finish, at most kAppStartTimeoutMs (ppdrive waits 15 s): "ok" started, "error" no such
+ * app, "error: busy" an earlier appstart that timed out still runs, "error: timeout, not started"
+ * the UI thread did not take it in time (taken back: it will not start later), "error: timeout,
+ * still starting" the start is under way and finishes on the UI thread. This thread never holds
+ * the UI thread; the UI thread never waits for this one. */
+static constexpr uint32_t kAppStartTimeoutMs = 10000;
+
 static void cmd_appstart(BaseSequentialStream* chp, int argc, char* argv[]) {
-    (void)argc;
-    (void)argv;
     if (argc != 1) {
-        chprintf(chp, "Usage: appstart APPCALLNAME");
+        chprintf(chp, "Usage: appstart APPCALLNAME\r\n");
         return;
     }
-    auto evtd = getEventDispatcherInstance();
-    if (!evtd) return;
-    auto top_widget = evtd->getTopWidget();
-    if (!top_widget) return;
-    auto nav = static_cast<ui::SystemView*>(top_widget)->get_navigation_view();
-    if (!nav) return;
-    // Start the app with the UI thread parked at a safe point, as ui_tree and screenframe do. This
-    // shell thread runs at a higher priority than the UI thread, so without this the push can land
-    // while the UI thread is preempted in the middle of a paint pass: it then paints the home view
-    // that was just detached, and has_focus() on one of its buttons stops the firmware with
-    // "parent_ is null". The new view's message handlers also stay quiet until it is fully built.
-    evtd->enter_shell_working_mode();
-    const bool ret = nav->StartAppByName(argv[0]) || ui::ExternalItemsMenuLoader::run_external_app(*nav, argv[0]);
-    evtd->exit_shell_working_mode();
-    if (!ret) {
+    if (!getEventDispatcherInstance()) {
         chprintf(chp, "error\r\n");
         return;
     }
-    chprintf(chp, "ok\r\n");
+    bool started = false;
+    switch (EventDispatcher::call_on_ui(appstart_on_ui, argv[0], kAppStartTimeoutMs, &started)) {
+        case ShellUiRequest::DONE:
+            chprintf(chp, started ? "ok\r\n" : "error\r\n");
+            break;
+        case ShellUiRequest::BUSY:
+            chprintf(chp, "error: busy\r\n");
+            break;
+        case ShellUiRequest::NOT_TAKEN:
+            chprintf(chp, "error: timeout, not started\r\n");
+            break;
+        case ShellUiRequest::STILL_RUNNING:
+            chprintf(chp, "error: timeout, still starting\r\n");
+            break;
+        default: /* TOO_LONG (no app id is that long), NO_UI */
+            chprintf(chp, "error\r\n");
+            break;
+    }
 }
 
 static void printAppInfo(BaseSequentialStream* chp, ui::AppInfoConsole& element) {

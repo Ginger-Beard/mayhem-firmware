@@ -34,6 +34,8 @@
 
 #include "touch.hpp"
 
+#include "shell_ui_request.hpp"
+
 #include "ch.h"
 
 #include <cstdint>
@@ -46,6 +48,7 @@ constexpr auto EVT_MASK_TOUCH = EVENT_MASK(5);
 constexpr auto EVT_MASK_APPLICATION = EVENT_MASK(6);
 constexpr auto EVT_MASK_LOCAL = EVENT_MASK(7);
 constexpr auto EVT_MASK_USB = EVENT_MASK(8);
+constexpr auto EVT_MASK_SHELL = EVENT_MASK(9); /* a request of the USB shell is waiting (call_on_ui) */
 
 class EventDispatcher {
    public:
@@ -112,6 +115,12 @@ class EventDispatcher {
     void wait_finish_frame();
     void enter_shell_working_mode();
     void exit_shell_working_mode();
+
+    /* From the USB shell's thread: fn(arg) runs on the UI thread at the top of its next dispatch
+     * (shell_ui_request.hpp); the caller waits at most timeout_ms for it, the UI thread never
+     * waits for the caller. The shell's appstart builds the app this way, on the UI thread's
+     * stack, as a tap in the menu does. */
+    static ShellUiRequest::Outcome call_on_ui(ShellUiRequest::Fn fn, const char* arg, uint32_t timeout_ms, bool* result);
 
     ui::Widget* getTopWidget();
     ui::Widget* getFocusedWidget();
