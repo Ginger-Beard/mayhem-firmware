@@ -239,7 +239,6 @@ set(CPPSRC
 	portapack.cpp
 	usb_serial_shell.cpp
 	usb_serial_shell_filesystem.cpp
-	shell_run_file.cpp
 	usb_serial_event.cpp
 	usb_serial_thread.cpp
 	usb_serial.cpp
@@ -349,6 +348,19 @@ set(CPPSRC
 	ui_external_items_menu_loader.cpp
 	view_factory_base.cpp
 )
+
+# The script runner (shell_run_file.cpp: scripts of shell commands from /SCRIPTS, the shell's "run")
+# is built for the HackRF Pro only by default: it is a measurement aid, and the HackRF One's flash
+# has no room for it. -DSHELL_RUN_FILE=ON / OFF overrides that.
+if(BOARD STREQUAL "PRALINE")
+	option(SHELL_RUN_FILE "Script runner (shell_run_file.cpp)" ON)
+else()
+	option(SHELL_RUN_FILE "Script runner (shell_run_file.cpp)" OFF)
+endif()
+if(SHELL_RUN_FILE)
+	list(APPEND CPPSRC shell_run_file.cpp)
+	add_compile_definitions(SHELL_RUN_FILE=1)
+endif()
 
 set_source_files_properties(${CPPSRC} PROPERTIES COMPILE_FLAGS -flto) # Add lto flag to the non-external sources only
 

@@ -53,8 +53,10 @@ using namespace gpio_control;
 #include "usb_serial_shell_filesystem.hpp"
 
 #include "portapack_persistent_memory.hpp"
+#if SHELL_RUN_FILE
 #include "shell_run_file.hpp"
 #include "i2cdevmanager.hpp"
+#endif
 
 #include <string>
 #include <cstring>
@@ -1701,6 +1703,7 @@ static void cmd_notification(BaseSequentialStream* chp, int argc, char* argv[]) 
     chprintf(chp, "ok\r\n");
 }
 
+#if SHELL_RUN_FILE
 static void cmd_run(BaseSequentialStream* chp, int argc, char* argv[]) {
     if (argc > 2) {
         chprintf(chp, "usage: run [stop | <script> [countdown s]]\r\n");
@@ -1708,6 +1711,7 @@ static void cmd_run(BaseSequentialStream* chp, int argc, char* argv[]) {
     }
     shell_run::shell_command(chp, argc, argv);
 }
+#endif
 
 static const ShellCommand commands[] = {
     {"reboot", cmd_reboot},
@@ -1750,9 +1754,12 @@ static const ShellCommand commands[] = {
     {"getflash", cmd_getflash},
     {"getdevtype", cmd_getdevtype},
     {"notif", cmd_notification},
+#if SHELL_RUN_FILE
     {"run", cmd_run},
+#endif
     {NULL, NULL}};
 
+#if SHELL_RUN_FILE
 /* The script runner (shell_run_file.cpp) runs a script's lines through this
  * table, printing into its result file; it runs without USB, before any
  * shell exists. argv[0] is the command. False: no such command. */
@@ -1766,6 +1773,7 @@ bool shell_run_command(BaseSequentialStream* chp, int argc, char* argv[]) {
     }
     return false;
 }
+#endif
 
 static const ShellConfig shell_cfg1 = {
     (BaseSequentialStream*)&SUSBD1,

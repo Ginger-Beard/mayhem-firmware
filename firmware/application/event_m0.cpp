@@ -123,7 +123,9 @@ class MessageHandlerMap {
 static MessageHandlerMap message_map;
 Thread* EventDispatcher::thread_event_loop = nullptr;
 bool EventDispatcher::is_running = false;
+#if SHELL_RUN_FILE
 void (*EventDispatcher::frame_step)() = nullptr;
+#endif
 bool EventDispatcher::display_sleep = false;
 uint8_t EventDispatcher::chords_suppressed = 0;
 
@@ -399,7 +401,9 @@ void EventDispatcher::dispatch(const eventmask_t events) {
         }*/
     if (events & EVT_MASK_LCD_FRAME_SYNC) {
         handle_lcd_frame_sync(!EventDispatcher::display_sleep);
+#if SHELL_RUN_FILE
         if (frame_step) frame_step();
+#endif
     }
     if (!EventDispatcher::display_sleep) {
         if (events & EVT_MASK_ENCODER) {

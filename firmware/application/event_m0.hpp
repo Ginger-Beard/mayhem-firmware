@@ -108,9 +108,11 @@ class EventDispatcher {
      * the event handled at once. */
     void touch_now(const ui::TouchEvent event) { on_touch_event(event); }
     void key_now(const ui::KeyboardEvent event) { on_keyboard_event(event); }
+#if SHELL_RUN_FILE
     /* Called on the UI thread after every frame sync is handled, between
      * event handlers (no app handler under way): the script runner's step. */
     static void (*frame_step)();
+#endif
 
     void wait_finish_frame();
     void enter_shell_working_mode();
