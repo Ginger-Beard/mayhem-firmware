@@ -49,11 +49,15 @@
 # filter may not pass 1616-1627 MHz. Indoors expect nothing, or only the
 # strongest satellites by a window.
 #
-# --- How the sweep sees an 8 ms burst (measured on the device, build 22:
-# this band takes ~8.3 ms a look, 12 looks per 100 ms, frame paced; 20 Msps,
-# one tune, 1024 point FFTs, 34.5 kHz points; each look is a snapshot of
-# ~0.2 ms of samples, so a look sees a burst only if it falls inside it). A
-# 500 ms dwell holds ~59 looks. Simulated on that look timing (host test):
+# --- How the sweep sees an 8 ms burst (20 Msps, one tune, 1024 point FFTs,
+# 34.5 kHz points; each look is a snapshot of ~0.2 ms of samples, so a look
+# sees a burst only if it falls inside it). The sweep is frame paced: its
+# look rate is what the M0 leaves free in each display frame. Measured on
+# the device: build 28, nothing polling it, 14-15 looks per 100 ms (~7 ms a
+# look, ~70 looks in a 500 ms dwell); 9-12 while the USB shell reads the
+# screen several times a second (build 22 measured 12, ~8.3 ms a look).
+# Simulated on the slower build 22 timing, ~59 looks a dwell (host test), so
+# the figures here are what the device does at least:
 # one channel bursting every 90 ms frame (a call or data session) is seen
 # in 2 or more looks in every dwell, duty ~10 %; every second frame ~90 %
 # of dwells; every fourth frame ~40 % of dwells. A single burst on its own
