@@ -20,6 +20,7 @@
 #ifndef __UI_SIGNATURE_DETECT_H__
 #define __UI_SIGNATURE_DETECT_H__
 
+#include <cstring>
 #include "ui.hpp"
 #include "ui_widget.hpp"
 #include "ui_navigation.hpp"
@@ -306,7 +307,7 @@ class SignatureDetectView : public View {
 
     Tracker tracker_{};
     EspFeed esp_{};
-#if SIGDET_FULL
+#if SIGDET_DEBUG
     DemoDrones demo_{};
     /* The Demo's own second count (its frame schedule): now_s() comes from
      * the system tick, the second tick from the RTC; where their seconds
@@ -409,9 +410,15 @@ class SignatureDetectView : public View {
     uint8_t wifi_cursor_{0};                    /* tune::kWifiChannels entry of the current / last dwell */
     uint8_t wifi_upper_{0};                     /* bit n: channel entry n's next dwell takes the upper (+2 MHz) half */
     int8_t wifi_slice_{-2};                     /* of the current / last dwell */
+#if SIGDET_DEBUG
     uint8_t wifi_mask_{tune::kWifiChannelMask}; /* channel entries scanned (debug key w), not saved */
     bool wifi_legacy_{false};                   /* French / legacy DJI IEs forwarded (debug key l), not saved */
     uint8_t wifi_search_{0};                    /* DSSS search phases - 1 (debug key k: 4, 3, 2), 0 = the image's default; not saved */
+#else
+    static constexpr uint8_t wifi_mask_{tune::kWifiChannelMask};
+    static constexpr bool wifi_legacy_{false};
+    static constexpr uint8_t wifi_search_{0};
+#endif
     uint32_t wifi_rx_{0};                       /* SignatureDetectWifiMessages received */
     uint32_t wifi_odid_{0};                     /* ... with an ODID message pack that the Tracker took */
     uint32_t wifi_rid_s_{0};                    /* when on-board Wi-Fi last brought Remote ID */
@@ -481,6 +488,7 @@ class SignatureDetectView : public View {
     bool rf_paused_{false};
     RfEngine rf_{};
 
+#if SIGDET_DEBUG
     /* Sweep dump (debug view), not saved. */
     uint8_t dump_band_{kBle};
     bool dump_raw_{false}; /* DDLK: every look of the dumped band(s) */
@@ -490,17 +498,28 @@ class SignatureDetectView : public View {
     bool pace_{tune::kFramePaced};
     uint16_t settle_us_{tune::kSweepSettleUs};
     uint8_t avg_{0}; /* 0: per band (tune::kSweepAvgPeak / kSweepAvgMean) */
-#if SIGDET_FULL
     bool dump_sd_{false};
     std::unique_ptr<LogFile> dump_log_{};
-#endif
 
     /* Bring-up switches (debug view), not saved. */
     bool pass_all_{false};
     bool conjugate_{false};
     bool raw_usb_{false};
-    bool reset_pending_{false}; /* FLAG_RESET_STATS for the next BLE dwell */
     bool demo_on_{false};
+#else
+    /* A release build (no Debug view): the defaults, for good. */
+    static constexpr uint8_t dump_band_{kBle};
+    static constexpr bool dump_raw_{false};
+    static constexpr bool stat_usb_{false};
+    static constexpr bool pace_{tune::kFramePaced};
+    static constexpr uint16_t settle_us_{tune::kSweepSettleUs};
+    static constexpr uint8_t avg_{0};
+    static constexpr bool pass_all_{false};
+    static constexpr bool conjugate_{false};
+    static constexpr bool raw_usb_{false};
+    static constexpr bool demo_on_{false};
+#endif
+    bool reset_pending_{false}; /* FLAG_RESET_STATS for the next BLE dwell */
     SignatureDetectStatsMessage stats_{}; /* the latest, as sent */
     /* The M4's 16-bit drop / queue counters as 32-bit totals (sigdet_log.hpp
      * Wide16), for the heartbeat: the message keeps them 16-bit (PSDT is
@@ -530,7 +549,9 @@ class SignatureDetectView : public View {
     bool vfy_done_{false};        /* its result is in */
     bool vfy_any_{false};         /* a park ran this session (the budget) */
     bool scratch_cleared_{false}; /* the lent RAM zeroed once, when it was first reported */
+#if SIGDET_DEBUG
     DebugView* debug_{nullptr};
+#endif
     GeoMapView* map_{nullptr}; /* a SigdetMapView: in PSDT's lent RAM (ui_signature_detect.cpp) */
     Entity::Key map_key_{Entity::invalid_key};
 
@@ -579,18 +600,22 @@ class SignatureDetectView : public View {
          {"Dist", 4}, /* list format: 999m 9.9k 999k */
          {"Age", 3}}};
     DetectionList list_{tracker_, columns_};
+    /* Map, Target, Setup (and Debug in a debug build) across the bottom. */
+    static constexpr int kButtons = SIGDET_DEBUG ? 4 : 3;
     Button button_map_{
-        {UI_POS_X_TABLE(4, 0), UI_POS_Y_BOTTOM(3), UI_POS_WIDTH_PERCENT(25), UI_POS_HEIGHT(2)},
+        {UI_POS_X_TABLE(kButtons, 0), UI_POS_Y_BOTTOM(3), UI_POS_WIDTH_PERCENT(100 / kButtons), UI_POS_HEIGHT(2)},
         "Map"};
     Button button_track_{
-        {UI_POS_X_TABLE(4, 1), UI_POS_Y_BOTTOM(3), UI_POS_WIDTH_PERCENT(25), UI_POS_HEIGHT(2)},
+        {UI_POS_X_TABLE(kButtons, 1), UI_POS_Y_BOTTOM(3), UI_POS_WIDTH_PERCENT(100 / kButtons), UI_POS_HEIGHT(2)},
         "Target"};
     Button button_setup_{
-        {UI_POS_X_TABLE(4, 2), UI_POS_Y_BOTTOM(3), UI_POS_WIDTH_PERCENT(25), UI_POS_HEIGHT(2)},
+        {UI_POS_X_TABLE(kButtons, 2), UI_POS_Y_BOTTOM(3), UI_POS_WIDTH_PERCENT(100 / kButtons), UI_POS_HEIGHT(2)},
         "Setup"};
+#if SIGDET_DEBUG
     Button button_debug_{
-        {UI_POS_X_TABLE(4, 3), UI_POS_Y_BOTTOM(3), UI_POS_WIDTH_PERCENT(25), UI_POS_HEIGHT(2)},
+        {UI_POS_X_TABLE(kButtons, 3), UI_POS_Y_BOTTOM(3), UI_POS_WIDTH_PERCENT(100 / kButtons), UI_POS_HEIGHT(2)},
         "Debug"};
+#endif
 
     uint32_t now_s() const;
     static uint32_t gain_key(); /* LNA, VGA and amp in one number (RfEngine::set_gains) */
@@ -614,7 +639,9 @@ class SignatureDetectView : public View {
     bool droneid_due() const;
     void start_droneid();
     void on_droneid(const SignatureDetectDroneIdMessage& message);
+#if SIGDET_DEBUG
     void wifi_raw_line(const SignatureDetectWifiMessage& message, bool odid);
+#endif
     bool sweeping() const { return phase_band_ < BAND_COUNT || phase_band_ == kScan; }
     void start_ble(bool from_sweep);
     void start_pattern(bool from_sweep);
@@ -654,8 +681,22 @@ class SignatureDetectView : public View {
     std::unique_ptr<UsbLineQueue> usbq_{}; /* 2 KB of M0 heap, only once a USB output is used, not while a map is open */
     bool usbq_sent_{false};                /* a transfer was started from usbq_ */
     uint32_t usb_dropped_{0};
+#if SIGDET_DEBUG
     void stat_line();
+#endif
     void log_line(const char* line);
+    /* A row built in a char array by Fmt (which stops at the array's end): a
+     * row that filled it was cut, so its end says so (";cut") and the STOP
+     * row counts them (cut=). Every row builder's call binds here. */
+    template <size_t N>
+    void log_line(char (&row)[N]) {
+        if (strlen(row) >= N - 1 && N > 8) {
+            memcpy(row + N - 5, ";cut", 5);
+            log_cut_++;
+        }
+        log_line(static_cast<const char*>(row));
+    }
+    uint32_t log_cut_{0}; /* rows cut at their buffer's end */
     void open_log();
     void close_log();
     void stop_row(const char* why);
@@ -790,14 +831,18 @@ class SignatureDetectView : public View {
     void update_async_tx();
     bool rf_memory(bool on);
     void pause_rf(bool on);
+#if SIGDET_DEBUG
     void set_demo(bool on);
+#endif
     void open_map(Entity::Key key);
     void refresh_map();
     void refresh_status();
     void beep();
     void report(Tracker::Event ev, const Entity& e);
     void report_rid(Tracker::Event ev, const Entity& e);
+#if SIGDET_DEBUG
     void raw_line(const SignatureDetectRidMessage& message, bool odid);
+#endif
     static void on_tracker_event(void* ctx, Tracker::Event ev, const Entity& e);
 
     void on_frame_sync();
@@ -1391,16 +1436,14 @@ class SettingsView : public View {
         {UI_POS_X(0), UI_POS_Y(2)},
         17,
         "Beep on detection"};
-#if SIGDET_FULL
     /* Also the low confidence finds: RF classes below MED, DJI BLE adverts
      * without a name, DroneID, and a class file's FSK / Z-Wave frames. */
     Checkbox check_beep_low_{
         {UI_POS_X(0), UI_POS_Y(4)},
         23,
         "Beep low confidence too"};
-#endif
     Checkbox check_json_{
-        {UI_POS_X(0), UI_POS_Y(SIGDET_FULL ? 6 : 4)},
+        {UI_POS_X(0), UI_POS_Y(6)},
         14,
         "USB JSON lines"};
     /* Source and age of the manual position ("Map 2h", "HackRF GPS 3d"). */
@@ -1451,13 +1494,9 @@ class DronesSetupView : public View {
         {{UI_POS_X(0), UI_POS_Y(5)}, "RF bands:", Theme::getInstance()->fg_light->foreground},
         {{UI_POS_X(0), UI_POS_Y(12)}, "Class files choose their own.", Theme::getInstance()->fg_light->foreground},
         {{UI_POS_X(0), UI_POS_Y(13)}, "Also used there: ESP32 feed", Theme::getInstance()->fg_light->foreground},
-#if SIGDET_FULL
         { {UI_POS_X(0), UI_POS_Y(14)},
           "(RX,rid), 2.4G hop (RX,rfcls)",
           Theme::getInstance()->fg_light->foreground }};
-#else
-        {{UI_POS_X(0), UI_POS_Y(14)}, "(with RX,rid)", Theme::getInstance()->fg_light->foreground}};
-#endif
     Checkbox check_rid_{{UI_POS_X(0), UI_POS_Y(1)}, 7, "BLE RID", true};
     /* Wi-Fi Remote ID on the HackRF itself: 802.11b 1 Mb/s beacons / NAN. */
     Checkbox check_wifi_{{UI_POS_X(12), UI_POS_Y(1)}, 14, "Wi-Fi RID (1M)", true};
@@ -1466,22 +1505,16 @@ class DronesSetupView : public View {
     /* Pattern scan (sigdet_pattern.hpp): built-in RC toy + /SIGDET/PATTERNS.TXT. */
     Checkbox check_pat_{{UI_POS_X(12), UI_POS_Y(2)}, 12, "Pattern scan", true};
     Checkbox check_rf_{{UI_POS_X(0), UI_POS_Y(3)}, 8, "RF sweep", true};
-#if SIGDET_FULL
     /* 2.4 GHz hopper / toy verdicts: off by default (household Bluetooth and
      * Wi-Fi look the same to an energy sweep). */
     Checkbox check_hop24_{{UI_POS_X(12), UI_POS_Y(3)}, 8, "2.4G hop", true};
-#endif
     /* In frequency order, three a row (a small checkbox with 3 characters is
      * 40 px wide). */
     Checkbox check_b4_{{UI_POS_X(0), UI_POS_Y(6)}, 3, "900", true};
-#if SIGDET_FULL
     Checkbox check_b3_{{UI_POS_X(6), UI_POS_Y(6)}, 3, "1.2", true};
-#endif
     Checkbox check_b0_{{UI_POS_X(12), UI_POS_Y(6)}, 3, "2.4", true};
     Checkbox check_b5_{{UI_POS_X(0), UI_POS_Y(7)}, 3, "5.1", true};
-#if SIGDET_FULL
     Checkbox check_b2_{{UI_POS_X(6), UI_POS_Y(7)}, 3, "5.3", true};
-#endif
     Checkbox check_b1_{{UI_POS_X(12), UI_POS_Y(7)}, 3, "5.8", true};
     /* The 900 MHz band: EU 860-872 instead of US 902-928. */
     Checkbox check_eu_{{UI_POS_X(0), UI_POS_Y(8)}, 18, "EU 868, not US 915", true};
@@ -1489,7 +1522,9 @@ class DronesSetupView : public View {
     Checkbox check_esp_{{UI_POS_X(0), UI_POS_Y(10)}, 22, "ESP32 feed (Remote ID)", true};
 };
 
-/* Bring-up tools: demo drones, raw advert console, demodulator switches. */
+#if SIGDET_DEBUG
+/* Bring-up tools: demo drones, raw advert console, demodulator switches
+ * (debug builds only: SIGDET_DEBUG). */
 class DebugView : public View {
    public:
     DebugView(NavigationView& nav, SignatureDetectView& main);
@@ -1499,9 +1534,7 @@ class DebugView : public View {
     std::string title() const override { return "SigDet debug"; };
 
     void show_stats();
-#if SIGDET_FULL
     void write(const char* line); /* raw frame console */
-#endif
     /* Bring-up keys (USB shell "keyboard XX", XX = ASCII hex), so captures
      * can be scripted: o dump off, a dump all bands, 0-6 dump one band (RfBand),
      * r raw looks, s DDSTAT lines, p frame pacing, t settle 100/50/0 us,
@@ -1514,23 +1547,19 @@ class DebugView : public View {
     static constexpr uint8_t kBle = SignatureDetectView::kBle;
     SignatureDetectView& main_;
 
-#if SIGDET_FULL
     Checkbox check_demo_{
         {UI_POS_X(0), UI_POS_Y(0)},
         4,
         "Demo"};
-#endif
     Checkbox check_pass_all_{
         {UI_POS_X(15), UI_POS_Y(0)},
         8,
         "Pass all"};
-#if SIGDET_FULL
     /* Demodulate the mirrored spectrum, should I/Q be swapped. */
     Checkbox check_conjugate_{
         {UI_POS_X(0), UI_POS_Y(2)},
         3,
         "Inv"};
-#endif
     Checkbox check_usb_{
         {UI_POS_X(15), UI_POS_Y(2)},
         7,
@@ -1543,19 +1572,15 @@ class DebugView : public View {
          {"2.4", BAND_24},
          {"5.1", BAND_51},
          {"5.8", BAND_58},
-#if SIGDET_FULL
          {"5.3", BAND_53},
          {"1.2", BAND_12},
-#endif
          {"915", BAND_915},
          {"868", BAND_868}}};
-#if SIGDET_FULL
     Checkbox check_sd_{
         {UI_POS_X(10), UI_POS_Y(4)},
         12,
         "+SD SIGDET",
         true};
-#endif
     /* Baseband counters and sweep rates, lines of at most 30 characters. */
     static constexpr size_t kRows = 13;
     Line lines_[kRows]{};
@@ -1565,14 +1590,13 @@ class DebugView : public View {
         kRows};
     Labels labels_{
         {{UI_POS_X(0), UI_POS_Y(4)}, "Dump", Theme::getInstance()->fg_light->foreground}};
-#if SIGDET_FULL
     Console console_{
         { UI_POS_X(0),
           UI_POS_Y(18),
           UI_POS_MAXWIDTH,
           UI_POS_HEIGHT_REMAINING(19) }};
-#endif
 };
+#endif /* SIGDET_DEBUG */
 
 #else
 
