@@ -874,6 +874,18 @@ placed around our own position when one is known (GPS or manual: a screenshot
 of the list or map then shows where you are), else around 1.0000000 N,
 2.0000000 W, open sea in the Gulf of Guinea.
 
+Debug view (test builds only), "Meas": a preview of the measure park. After each
+verification park (verify=) a second park at the same frequency over the rule's
+width (600 ms, baseband image PSDX, test builds only) measures what is there
+(widths and shape, family, tones and shift, symbol rate, bursts) and logs it:
+a MEAS row (id, label, kind, freq_khz, bw_khz, SNR; detail: fv version, groups,
+flags, family and shape numbers, mod mask, snr_cdb, centre_hz, fs_w, obw3,
+obw20, obw99 Hz, flat_m, line_m, line_cdb, kappa_m, dkurt_m, dev Hz, tones,
+shift_chz, baud_chz (up to 3, /), bursts, duty_m, period_us, burst_us, R, clip,
+park_ms, m4_pct, total_ms) and two MEASFV rows (fv1=, fv2=: the whole feature
+vector, firmware/common/sigdet_feature.hpp, as hex). Nothing is named from it
+yet; the rows are for comparing with the VFY row before them.
+
 /SETTINGS/position.ini is meant for every Mayhem app (the GPS receiver app's
 "Save pos" writes it with source 2, "HackRF GPS"). Same format as the apps'
 .ini files, one key=value per line, all integers:

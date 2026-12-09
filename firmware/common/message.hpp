@@ -49,6 +49,7 @@
 #include "sigdet_hum.hpp"
 #include "rfi_fold.hpp"
 #include "sigdet_vfy.hpp"
+#include "sigdet_feature.hpp"
 
 #include "utility.hpp"
 
@@ -77,6 +78,7 @@ class Message {
         SignatureDetectMorse = 201,
         SignatureDetectResume = 202,
         SignatureDetectVerify = 203,
+        SignatureDetectMeasure = 204,
         SignatureDetectFold = 208,
         GpsRxConfig = 212,
         GpsRxStatus = 213,
@@ -2337,6 +2339,7 @@ struct SignatureDetectConfigMessage : public Message {
     static constexpr uint8_t MODE_METER = 7;         // 4 Msps meter (fox hunt image PSDM; in PSDT only with FLAG_HUM): gap-free power at the target, channel = log2 of the boxcar (2, 4, 6, 8)
     static constexpr uint8_t MODE_DRONEID = 6;       // 15.36 Msps DJI DroneID burst detector (presence only), LO on the DroneID centre (HackRF Pro only)
     static constexpr uint8_t MODE_VERIFY = 9;        // 4 Msps verification park (PSDM only, sigdet_verify.hpp): verify=mod at the target over vfy_bw_hz for vfy_ms, one SignatureDetectVerifyMessage, then idle; channel: the app's tag
+    static constexpr uint8_t MODE_MEASURE = 10;      // 4 Msps measure park (PSDX, test builds only: sigdet_measure.hpp): meas, the request, copied while the M4 handles this message; one SignatureDetectMeasureMessage, then idle; channel: unused (the request's tag)
     static constexpr uint8_t FLAG_PASS_ALL = 0x01;   // BLE: forward every CRC valid advert, not only Remote ID (never in MODE_DSSS)
     static constexpr uint8_t FLAG_RESET_STATS = 0x02;
     static constexpr uint8_t FLAG_CONJUGATE = 0x04;    // bring-up aid: mirror the spectrum (I/Q swapped)
@@ -2383,6 +2386,9 @@ struct SignatureDetectConfigMessage : public Message {
     /* MODE_VERIFY only: the rule's width and the park's length. */
     uint32_t vfy_bw_hz{0};
     uint16_t vfy_ms{0};
+    /* MODE_MEASURE only: the park's request (width, length, confirm list), copied by the M4 while it handles this
+     * message (the M0 waits for it): no lifetime beyond the call. */
+    const sigdet::fv::MeasureRequest* meas{nullptr};
 };
 
 // One Remote ID frame (or, with FLAG_PASS_ALL, any CRC valid BLE advert), by value. M4 -> M0.
@@ -2601,6 +2607,21 @@ struct SignatureDetectVerifyMessage : public Message {
     uint8_t tag{0};      // the config's channel
     sigdet::vfy::Report report{};
 };
+
+// Measure park (MODE_MEASURE, PSDX): the feature vector, once at the park's end. M4 -> M0.
+struct SignatureDetectMeasureMessage : public Message {
+    constexpr SignatureDetectMeasureMessage()
+        : Message{ID::SignatureDetectMeasure} {}
+
+    uint32_t t_ms{0};
+    uint32_t cycles{0};    // M4 cycles of the park's work (CIC, engine, end analysis): load = cycles / (ms x 200 000)
+    uint16_t ms{0};        // the park's length as run
+    uint8_t r{0};          // CIC decimation of the 1 Msps 4-sums
+    uint8_t settle{0};     // DMA buffers skipped after the retune
+    uint32_t clip{0};      // raw I / Q samples at |x| >= 120 during the park
+    sigdet::fv::FeatureVector fv{};
+};
+static_assert(sizeof(SignatureDetectMeasureMessage) <= Message::MAX_SIZE, "SignatureDetectMeasureMessage");
 
 // Mains hum check (MODE_METER with FLAG_HUM): one ~1 s ladder window, every ~1 s. M4 -> M0.
 struct SignatureDetectHumMessage : public Message {

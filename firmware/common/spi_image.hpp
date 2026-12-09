@@ -146,6 +146,8 @@ constexpr image_tag_t image_tag_subghz_chat{'P', 'C', 'H', 'T'};
 constexpr image_tag_t image_tag_signature_detect{'P', 'S', 'D', 'T'};
 /* Signature Detect's fox hunt image (meter, mains hum check): HackRF Pro only. */
 constexpr image_tag_t image_tag_sigdet_meter{'P', 'S', 'D', 'M'};
+/* Signature Detect's measure park (sigdet_measure.hpp): HackRF Pro test builds (EXTAPP_DEBUG) only, for now. */
+constexpr image_tag_t image_tag_sigdet_measure{'P', 'S', 'D', 'X'};
 
 constexpr image_tag_t image_tag_noop{'P', 'N', 'O', 'P'};
 

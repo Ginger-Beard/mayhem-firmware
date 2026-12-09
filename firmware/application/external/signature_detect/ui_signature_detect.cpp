@@ -2172,6 +2172,10 @@ void SignatureDetectView::on_frame_sync() {
         }
     } else if (phase_band_ == kVfy) {
         if (vfy_done_ || now - phase_t0_ >= phase_dwell_ms_) end_verify();
+#if SIGDET_DEBUG
+    } else if (phase_band_ == kMeas) {
+        if (meas_done_ || now - phase_t0_ >= phase_dwell_ms_) end_measure();
+#endif
     } else if (now - phase_t0_ >= phase_dwell_ms_ || rf_full_) {
         next_phase(true); /* a verification park may come first (UI context: the image switch) */
     }
@@ -3458,6 +3462,8 @@ void SignatureDetectView::refresh_status() {
         f.s("HUM").d(static_cast<int32_t>(hum_khz_ / 1000)).c('w').d(hum_win_); /* centre MHz, windows so far */
     else if (phase_band_ == kVfy)
         f.s("VFY").d(vfy_cur_ >= 0 ? static_cast<int32_t>(vfy_.e[vfy_cur_].f_khz / 1000) : 0);
+    else if (phase_band_ == kMeas)
+        f.s("MEAS").d(static_cast<int32_t>(meas_f_khz_ / 1000));
     else
         f.s(kBands[phase_band_].name);
     f.s(" RID ").d(tracker_.active_rid()).c(' ');
@@ -4406,6 +4412,12 @@ bool SignatureDetectView::fox_image_ok() const {
  * caller configures the new image (the fox hunt view's retune, or the
  * cycle's next dwell). */
 void SignatureDetectView::switch_image(bool fox) {
+#if SIGDET_DEBUG
+    if (meas_image_) { /* PSDX is loaded: whichever image is asked for loads */
+        meas_image_ = false;
+        fox_image_ = !fox;
+    }
+#endif
     if (fox == fox_image_) return;
     baseband::shutdown();
     baseband::run_image(fox ? spi_flash::image_tag_sigdet_meter : spi_flash::image_tag_signature_detect);
@@ -4530,9 +4542,20 @@ void SignatureDetectView::end_verify() {
         vfy_log(*x, vfy_done_ && gains ? nullptr : (gains ? "timeout" : "gains"), ms, after == VSH_HIDE && before != VSH_HIDE);
         vfy_apply(*x, after == VSH_HIDE && before != VSH_HIDE);
     }
+#if SIGDET_DEBUG
+    const bool meas = meas_on_ && x && x->used && sig_ready() && x->rule < sig_mem_->cls.nnb;
+    const uint32_t meas_f = meas ? x->f_khz : 0;
+    const uint8_t meas_rule = meas ? x->rule : 0;
+#endif
     vfy_cur_ = -1;
     vfy_done_ = false;
     phase_t0_ = chTimeNow();
+#if SIGDET_DEBUG
+    if (meas) {
+        start_measure(meas_f, meas_rule); /* the same row, frequency and width: VFY and MEAS side by side */
+        return;
+    }
+#endif
     next_phase();
 }
 
@@ -4572,6 +4595,127 @@ void SignatureDetectView::on_verify(const SignatureDetectVerifyMessage& message)
     vfy_cycles_ = message.cycles;
     vfy_done_ = true;
 }
+
+#if SIGDET_DEBUG
+/* ---------------------------------------------------------------- measure park preview (debug)
+ * After a verification park, with the debug Meas box ticked: PSDX loaded, 4 Msps at the row's
+ * frequency, MODE_MEASURE for kMeasParkMs over the rule's width (sigdet_measure.hpp); the frame
+ * handler ends it when the vector is in (end_measure) or after kMeasParkMs + 1 s. */
+
+bool SignatureDetectView::measure_image_ok() const {
+    const auto* chunk = reinterpret_cast<const spi_flash::chunk_t*>(spi_flash::images.base());
+    while (chunk->tag) {
+        if (chunk->tag == spi_flash::image_tag_sigdet_measure) return true;
+        chunk = chunk->next();
+    }
+    return false;
+}
+
+/* As switch_image(), from UI event context only. */
+void SignatureDetectView::switch_measure_image() {
+    baseband::shutdown();
+    baseband::run_image(spi_flash::image_tag_sigdet_measure);
+    meas_image_ = true;
+    restart_counters();
+}
+
+void SignatureDetectView::start_measure(uint32_t f_khz, uint8_t rule) {
+    const NbRule& r = sig_mem_->cls.nb[rule];
+    meas_tag_++;
+    meas_done_ = false;
+    meas_f_khz_ = f_khz;
+    meas_rule_ = rule;
+    phase_band_ = kMeas;
+    phase_t0_ = chTimeNow();
+    phase_dwell_ms_ = kMeasParkMs + 1000;
+    receiver_model.set_sampling_rate(sampling_rate);
+    if (sweep_) sweep_->invalidate_rates();
+    switch_measure_image();
+    receiver_model.set_target_frequency(static_cast<rf::Frequency>(f_khz) * 1000);
+    meas_req_ = sigdet::fv::MeasureRequest{};
+    meas_req_.bw_hz = static_cast<uint32_t>(r.bw_khz) * 1000u;
+    meas_req_.park_ms = kMeasParkMs;
+    meas_req_.tag = meas_tag_;
+    baseband::set_signature_detect_measure(meas_req_);
+    refresh_status();
+}
+
+void SignatureDetectView::on_measure(const SignatureDetectMeasureMessage& message) {
+    if (phase_band_ != kMeas || message.fv.tag != meas_tag_) return;
+    meas_fv_ = message.fv;
+    meas_cycles_ = message.cycles;
+    meas_ms_ = message.ms;
+    meas_r_ = message.r;
+    meas_clip_ = message.clip;
+    meas_done_ = true;
+}
+
+void SignatureDetectView::end_measure() {
+    switch_image(false);
+    const uint32_t ms = chTimeNow() - phase_t0_; /* both switches and the park */
+    meas_log(meas_done_ ? nullptr : "timeout", ms);
+    meas_done_ = false;
+    phase_t0_ = chTimeNow();
+    next_phase();
+}
+
+/* MEAS: one measure park, the main values of its feature vector (sigdet_feature.hpp: Hz, Bd and ms
+ * decoded to integers, ratios in milli, dB in centi), the same id, label, frequency and width as
+ * the VFY row before it. MEASFV (two rows, fv1= and fv2=): the whole vector as hex (244 bytes), for
+ * the PC tools. */
+void SignatureDetectView::meas_log(const char* cut, uint32_t ms) {
+    if (!log_on() || !sig_ready() || meas_rule_ >= sig_mem_->cls.nnb) return;
+    namespace fv = sigdet::fv;
+    const NbRule& r = sig_mem_->cls.nb[meas_rule_];
+    const fv::FeatureVector& v = meas_fv_;
+    auto hz = [](uint16_t c) { return static_cast<int32_t>(fv::lf16_value(c) + 0.5f); };
+    char row[512];
+    {
+        Fmt f{row, sizeof(row)};
+        row_begin(f, "MEAS", "R");
+        f.s(",NB").d(meas_rule_).c(',').s(r.label, Fmt::Esc::Csv).c(',').s(sig_kind_name(r.kind)).c(',');
+        f.d(static_cast<int32_t>(meas_f_khz_)).c(',').d(r.bw_khz).c(',');
+        if (!cut) f.d(v.snr_cdb / 100);
+        f.s(",dB>floor,,,class=").s(sig_name_.c_str(), Fmt::Esc::Kv).s(";rule=").d(meas_rule_);
+        if (cut) {
+            f.s(";verdict=cut;why=").s(cut);
+        } else {
+            f.s(";fv=").d(v.version).s(";groups=").d(v.groups).s(";flags=").d(v.flags).s(";family=").d(v.family);
+            f.s(";shape=").d(v.shape).s(";mod=").d(static_cast<int32_t>(v.mod_mask)).s(";snr_cdb=").d(v.snr_cdb);
+            f.s(";centre_hz=").d(v.centre_hz).s(";fs_w=").d(static_cast<int32_t>(v.fs_w_hz));
+            f.s(";obw3=").d(hz(v.obw3)).s(";obw20=").d(hz(v.obw20)).s(";obw99=").d(hz(v.obw99));
+            f.s(";flat_m=").d(v.flat_milli).s(";line_m=").d(v.line_frac_milli).s(";line_cdb=").d(v.line_cdb);
+            f.s(";kappa_m=").d(v.kappa_milli).s(";dkurt_m=").d(v.dkurt_milli).s(";dev=").d(hz(v.dev));
+            f.s(";tones=").d(v.ntones).s(";shift_chz=").d(static_cast<int32_t>(100.0f * fv::lf16_value(v.shift) + 0.5f));
+            f.s(";baud_chz=");
+            for (int i = 0; i < v.nbaud && i < 3; i++) {
+                if (i) f.c('/');
+                f.d(static_cast<int32_t>(100.0f * fv::lf16_value(v.baud[i]) + 0.5f));
+            }
+            f.s(";bursts=").d(v.nbursts).s(";duty_m=").d(v.duty_milli);
+            f.s(";period_us=").d(static_cast<int32_t>(1000.0f * fv::lf16_value(v.period) + 0.5f));
+            f.s(";burst_us=").d(static_cast<int32_t>(1000.0f * fv::lf16_value(v.burst) + 0.5f));
+            f.s(";R=").d(meas_r_).s(";clip=").d(static_cast<int32_t>(meas_clip_)).s(";park_ms=").d(meas_ms_);
+            f.s(";m4_pct=").d(meas_ms_ ? static_cast<int32_t>(meas_cycles_ / (meas_ms_ * 2000u)) : 0);
+        }
+        f.s(";total_ms=").d(static_cast<int32_t>(ms));
+        put_pos_src(f);
+        log_line(row);
+    }
+    if (cut) return;
+    /* two rows of half the vector each (a whole one is ~550 characters with the row's head) */
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    const uint8_t* b = reinterpret_cast<const uint8_t*>(&v);
+    constexpr size_t kHalf = sizeof(v) / 2;
+    for (size_t part = 0; part < 2; part++) {
+        Fmt f{row, sizeof(row)};
+        row_begin(f, "MEASFV", "R");
+        f.s(",NB").d(meas_rule_).s(",,,").d(static_cast<int32_t>(meas_f_khz_)).s(",,,,,fv").d(static_cast<int32_t>(part + 1)).c('=');
+        for (size_t i = part * kHalf; i < (part + 1) * kHalf; i++) f.c(kHex[b[i] >> 4]).c(kHex[b[i] & 15]);
+        log_line(row);
+    }
+}
+#endif
 
 /* VFY: one park, its verdict and what it decided on. id NB<rule>[@kHz],
  * label (as the row now shows it), kind, freq_khz (parked there), bw_khz,
@@ -6944,7 +7088,12 @@ DebugView::DebugView(NavigationView& nav, SignatureDetectView& main)
     : main_{main} {
     (void)nav;
     add_children({&check_pass_all_, &check_usb_, &labels_, &opt_dump_, &text_});
-    add_children({&check_demo_, &check_sd_, &console_, &check_conjugate_});
+    add_children({&check_demo_, &check_sd_, &console_, &check_conjugate_, &check_meas_});
+    check_meas_.set_value(main_.meas_on_);
+    check_meas_.on_select = [this](Checkbox& box, bool v) {
+        main_.meas_on_ = v && main_.measure_image_ok();
+        if (v && !main_.meas_on_) box.set_value(false); /* no PSDX in this firmware */
+    };
     console_.writeln("Ch MAC          dB T #ctr");
     check_demo_.set_value(main_.demo_on_);
     check_sd_.set_value(main_.dump_sd_);

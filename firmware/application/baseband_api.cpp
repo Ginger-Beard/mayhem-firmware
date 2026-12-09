@@ -520,6 +520,13 @@ void set_signature_detect_verify(uint8_t tag, uint32_t bw_hz, uint16_t ms) {
     send_message(&message);
 }
 
+/* MODE_MEASURE (PSDX): the M4 copies the request while it handles the message (send_message waits). */
+void set_signature_detect_measure(const sigdet::fv::MeasureRequest& request) {
+    SignatureDetectConfigMessage message{4000000, SignatureDetectConfigMessage::MODE_MEASURE, request.tag, 0};
+    message.meas = &request;
+    send_message(&message);
+}
+
 void set_signature_detect_dsss(uint8_t wifi_channel, int8_t slice_mhz, uint8_t flags) {
     SignatureDetectConfigMessage message{4000000, SignatureDetectConfigMessage::MODE_DSSS, wifi_channel, flags};
     message.slice_mhz = slice_mhz;

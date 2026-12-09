@@ -281,6 +281,7 @@ class SignatureDetectView : public View {
     static constexpr uint8_t kScan = 0xF8;    /* phase_band_ of an interference scan window (a class with SCAN lines) */
     static constexpr uint8_t kHum = 0xF7;     /* phase_band_ of a hum dwell of the interference scan (PSDT MODE_METER + FLAG_HUM) */
     static constexpr uint8_t kVfy = 0xF6;     /* phase_band_ of a verification park (PSDM MODE_VERIFY: sigdet_vfy_sched.hpp) */
+    static constexpr uint8_t kMeas = 0xF5;    /* phase_band_ of a measure park (PSDX MODE_MEASURE, debug builds) */
     static constexpr uint8_t kSetupBands = 6;
 
     struct BandStat {
@@ -506,6 +507,23 @@ class SignatureDetectView : public View {
     bool conjugate_{false};
     bool raw_usb_{false};
     bool demo_on_{false};
+    /* Measure park preview (debug Meas box, not saved): after each
+     * verification park a measure park (PSDX MODE_MEASURE) at the same
+     * frequency over the rule's width, its feature vector in a MEAS row (the
+     * main values) and a MEASFV row (the whole vector, hex). */
+    static constexpr uint16_t kMeasParkMs = 600;
+    bool meas_on_{false};
+    bool meas_image_{false}; /* PSDX loaded: the next switch_image() loads PSDT or PSDM */
+    bool meas_done_{false};
+    uint8_t meas_tag_{0};
+    uint8_t meas_rule_{0};
+    uint32_t meas_f_khz_{0};
+    uint32_t meas_cycles_{0};
+    uint32_t meas_clip_{0};
+    uint16_t meas_ms_{0};
+    uint8_t meas_r_{0};
+    sigdet::fv::MeasureRequest meas_req_{};
+    sigdet::fv::FeatureVector meas_fv_{};
 #else
     /* A release build (no Debug view): the defaults, for good. */
     static constexpr uint8_t dump_band_{kBle};
@@ -816,6 +834,14 @@ class SignatureDetectView : public View {
     bool vfy_due_now();
     void start_verify();
     void end_verify();
+#if SIGDET_DEBUG
+    bool measure_image_ok() const;
+    void switch_measure_image();
+    void start_measure(uint32_t f_khz, uint8_t rule);
+    void end_measure();
+    void on_measure(const SignatureDetectMeasureMessage& message);
+    void meas_log(const char* cut, uint32_t ms);
+#endif
     void vfy_apply(const VfyEntry& x, bool dropped);
     void vfy_label(const VfyEntry& x, char* out, size_t cap) const;
     void on_verify(const SignatureDetectVerifyMessage& message);
@@ -901,6 +927,13 @@ class SignatureDetectView : public View {
         [this](Message* const p) {
             this->on_verify(*static_cast<const SignatureDetectVerifyMessage*>(p));
         }};
+#if SIGDET_DEBUG
+    MessageHandlerRegistration message_handler_measure{
+        Message::ID::SignatureDetectMeasure,
+        [this](Message* const p) {
+            this->on_measure(*static_cast<const SignatureDetectMeasureMessage*>(p));
+        }};
+#endif
     MessageHandlerRegistration message_handler_gps{
         Message::ID::GPSPosData,
         [this](Message* const p) {
@@ -1564,6 +1597,11 @@ class DebugView : public View {
         {UI_POS_X(15), UI_POS_Y(2)},
         7,
         "USB raw"};
+    /* A measure park after each verification park (MEAS rows; needs PSDX). */
+    Checkbox check_meas_{
+        {UI_POS_X(7), UI_POS_Y(2)},
+        4,
+        "Meas"};
     OptionsField opt_dump_{
         {UI_POS_X(5), UI_POS_Y(4)},
         3,

@@ -619,6 +619,20 @@ if(BOARD STREQUAL "PRALINE")
 	endif()
 	target_compile_definitions(baseband_sigdet_meter.elf PUBLIC "-DSIGDET_KEEP_SIZE=${SIGDET_KEEP_SIZE}")
 	target_link_options(baseband_sigdet_meter.elf PRIVATE "-Wl,--defsym=LD_M4_RAM_LEN=${SIGDET_M4_RAM}")
+
+	### Signature Detect measure park (HackRF Pro, test builds only: EXTAPP_DEBUG,
+	### application/external/external.cmake): the meter's 4-sums into the measure
+	### engine (sigdet_measure.hpp), one feature vector a park. A preview of the
+	### design study's MEASURE park; PSDM has no room for the engine (~24 KB).
+	### Keeps the same lent RAM as PSDT and PSDM.
+	if(EXTAPP_DEBUG)
+		set(MODE_CPPSRC
+			proc_sigdet_measure.cpp
+		)
+		DeclareTargets(PSDX sigdet_measure)
+		target_compile_definitions(baseband_sigdet_measure.elf PUBLIC "-DSIGDET_KEEP_SIZE=${SIGDET_KEEP_SIZE}")
+		target_link_options(baseband_sigdet_measure.elf PRIVATE "-Wl,--defsym=LD_M4_RAM_LEN=${SIGDET_M4_RAM}")
+	endif()
 endif()
 
 ### GPS receiver (HackRF Pro only: needs the LPC4330's RAM)
