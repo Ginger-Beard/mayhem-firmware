@@ -463,6 +463,8 @@ void EventDispatcher::handle_shell() {
         }
     }
 
+    ShellUiRequest::run_pending(); /* the shell's appstart (call_on_ui) */
+
     if (injected_touch_event != nullptr) {
         on_touch_event(*injected_touch_event);
         injected_touch_event = nullptr;
@@ -569,6 +571,10 @@ void EventDispatcher::wait_finish_frame() {
     while (waiting_for_frame) {
         chThdSleepMilliseconds(5);
     }
+}
+
+ShellUiRequest::Outcome EventDispatcher::call_on_ui(ShellUiRequest::Fn fn, const char* arg, uint32_t timeout_ms, bool* result) {
+    return ShellUiRequest::call(thread_event_loop, [] { events_flag(EVT_MASK_SHELL); }, fn, arg, timeout_ms, result);
 }
 
 void EventDispatcher::enter_shell_working_mode() {
