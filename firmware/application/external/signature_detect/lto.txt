@@ -1,1 +1,0 @@
-Compiled with -flto where the app is internal (external.cmake, readme.md).
