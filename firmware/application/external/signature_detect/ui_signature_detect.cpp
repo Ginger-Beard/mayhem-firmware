@@ -3462,8 +3462,10 @@ void SignatureDetectView::refresh_status() {
         f.s("HUM").d(static_cast<int32_t>(hum_khz_ / 1000)).c('w').d(hum_win_); /* centre MHz, windows so far */
     else if (phase_band_ == kVfy)
         f.s("VFY").d(vfy_cur_ >= 0 ? static_cast<int32_t>(vfy_.e[vfy_cur_].f_khz / 1000) : 0);
+#if SIGDET_DEBUG
     else if (phase_band_ == kMeas)
         f.s("MEAS").d(static_cast<int32_t>(meas_f_khz_ / 1000));
+#endif
     else
         f.s(kBands[phase_band_].name);
     f.s(" RID ").d(tracker_.active_rid()).c(' ');
