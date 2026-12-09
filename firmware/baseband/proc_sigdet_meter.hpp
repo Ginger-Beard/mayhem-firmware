@@ -37,7 +37,7 @@
 /* Fox hunt baseband of Signature Detect and RFI Hunt (PSDM, HackRF Pro): one
  * frequency. Signature Detect loads it when a fox hunt view on a frequency
  * opens, PSDT (detection) again when it closes; RFI Hunt runs on it except
- * for sweeps (PRFI, proc_rfi_scan.hpp). The same messages as PSDT's meter:
+ * for sweeps (PSDT's sweep mode). The same messages as PSDT's meter:
  * - SignatureDetectConfig MODE_METER: 4 Msps, the target at +fs/4 (tuned by
  *   the M0), channel = log2 of the boxcar (sigdet_meter.hpp);
  *   SignatureDetectMeterMessage every ~50 ms. With FLAG_HUM the block powers

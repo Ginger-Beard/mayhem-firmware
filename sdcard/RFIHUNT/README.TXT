@@ -5,9 +5,9 @@ RFI Hunt finds radio interference: a power-line spark, a bad LED driver, a
 charger, a solar inverter. It measures the level of one target frequency,
 tells you which way it gets stronger, and helps you name the type of source.
 
-It needs a HackRF Pro. It runs on two baseband images: Signature Detect's
-fox hunt meter (Hunt, Characterise, Bearings) and its own sweep (Survey,
-Characterise's Comb and Verify sweeps); it switches between them by itself,
+It needs a HackRF Pro. It runs on two baseband images of Signature Detect:
+its fox hunt meter (Hunt, Characterise, Bearings) and its detection image's
+sweep (Survey, Characterise's Comb and Verify sweeps); it switches between them by itself,
 a fraction of a second each time, and keeps its tables across. On any
 other board the app opens and shows "Requires HackRF Pro".
 
