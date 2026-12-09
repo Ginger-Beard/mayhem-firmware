@@ -592,8 +592,10 @@ endforeach()
 
 # Debug features of external apps (development views, diagnostics logs, the switches the device
 # tests use): left out unless EXTAPP_DEBUG is ON, so a release build carries none of them. An app
-# that has such features reads EXTAPP_DEBUG (1 here, 0 when not defined) in its sources.
+# that has such features reads EXTAPP_DEBUG (1 here, 0 when not defined) in its sources. Defined
+# for every application source, not only the apps': ui_navigation.cpp includes the headers of the
+# apps built in, and a class must look the same in every file that sees it.
 option(EXTAPP_DEBUG "Debug views and logs of the external apps that have them" OFF)
 if(EXTAPP_DEBUG)
-	set_property(SOURCE ${EXTCPPSRC} APPEND PROPERTY COMPILE_DEFINITIONS EXTAPP_DEBUG=1)
+	add_compile_definitions(EXTAPP_DEBUG=1)
 endif()
