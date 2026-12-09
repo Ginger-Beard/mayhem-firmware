@@ -47,7 +47,8 @@ dwell.
 
 One rule per line: a type word, then comma separated key=value fields. '#'
 starts a comment line. Lines up to 200 characters, 300 lines. A bad line is
-skipped; the status line shows "SIG ln<N>?" (yellow) and the Debug view why.
+skipped; the status line shows "SIG ln<N>?" (yellow) and the Debug view why
+(the Debug view is in test builds only, cmake -DEXTAPP_DEBUG=ON).
 Every rule may carry valid=real|standin|doc: how it was validated (real: seen
 in our own recordings; standin: tested with a bench stand-in; doc: from
 documents only). It is shown in the detail view and logged.
@@ -346,7 +347,7 @@ FSK RULES
   open=    the app the detection opens in (OPEN IN APP)   -          (none)
   8 bit checks take 2 hex digits at most; crc16 4. The check is over
   bytes cfrom..cto and compared with the bytes at cpos.
-  Errors (shown on the Debug page as "SIG ln<n> <why>"): no label, no f, no
+  Errors (shown on the Debug page of a test build as "SIG ln<n> <why>"): no label, no f, no
   rate, no sync, no len, rate too high (bw) (fewer than 4 samples a chip),
   dev too wide for bw, sync too long (over 64 chips), err over chips/4, crc:
   needs poly, 8 bit check: 2 hex, lmin over lmax, len field past lmax,
@@ -868,7 +869,7 @@ Setup, "Manual pos:" row:
            position with the source and time it came with; a POS_SAVE row
 The SD card is used only when Load or Save is pressed.
 
-Debug view, "Demo": two made-up Remote ID drones (DEMOA..., DEMOB...) are
+Debug view (test builds only), "Demo": two made-up Remote ID drones (DEMOA..., DEMOB...) are
 placed around our own position when one is known (GPS or manual: a screenshot
 of the list or map then shows where you are), else around 1.0000000 N,
 2.0000000 W, open sea in the Gulf of Guinea.

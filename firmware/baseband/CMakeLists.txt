@@ -592,6 +592,14 @@ set(MODE_CPPSRC
 )
 DeclareTargets(PSDT signature_detect)
 
+# SIGDET_BB_SIZE: PSDT's and PSDM's own sources built for size (-Os) instead of speed (-O3): about
+# 10 KB and 5 KB less flash. Off by default until the M4 load (cpu_pct, drops) has been checked on
+# the device in the busiest modes. spec_an_engine.cpp keeps the flags of the other images using it.
+option(SIGDET_BB_SIZE "Signature Detect baseband images (PSDT, PSDM) built for size (-Os)" OFF)
+if(SIGDET_BB_SIZE)
+	set_source_files_properties(proc_signature_detect.cpp PROPERTIES COMPILE_FLAGS "-Os")
+endif()
+
 if(BOARD STREQUAL "PRALINE")
 	set(SIGDET_KEEP_SIZE 22528)
 	math(EXPR SIGDET_M4_RAM "${M4_RAM_SIZE} - ${SIGDET_KEEP_SIZE}")
@@ -606,20 +614,11 @@ if(BOARD STREQUAL "PRALINE")
 		proc_sigdet_meter.cpp
 	)
 	DeclareTargets(PSDM sigdet_meter)
+	if(SIGDET_BB_SIZE)
+		set_source_files_properties(proc_sigdet_meter.cpp PROPERTIES COMPILE_FLAGS "-Os")
+	endif()
 	target_compile_definitions(baseband_sigdet_meter.elf PUBLIC "-DSIGDET_KEEP_SIZE=${SIGDET_KEEP_SIZE}")
 	target_link_options(baseband_sigdet_meter.elf PRIVATE "-Wl,--defsym=LD_M4_RAM_LEN=${SIGDET_M4_RAM}")
-
-	### RFI Hunt sweep (HackRF Pro): the spectrum sweep for Survey and
-	### Characterise's comb and Verify sweeps. The app runs on the fox hunt
-	### image (PSDM) otherwise; both keep its tables in the same lent RAM.
-
-	set(MODE_CPPSRC
-		proc_rfi_scan.cpp
-		spec_an_engine.cpp
-	)
-	DeclareTargets(PRFI rfi_scan)
-	target_compile_definitions(baseband_rfi_scan.elf PUBLIC "-DSIGDET_KEEP_SIZE=${SIGDET_KEEP_SIZE}")
-	target_link_options(baseband_rfi_scan.elf PRIVATE "-Wl,--defsym=LD_M4_RAM_LEN=${SIGDET_M4_RAM}")
 endif()
 
 ### GPS receiver (HackRF Pro only: needs the LPC4330's RAM)
