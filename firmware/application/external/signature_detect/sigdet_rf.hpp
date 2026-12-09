@@ -28,7 +28,7 @@
  *   sum   (level - floor + 20 dB) in 0.5 dB units  (uint16; mean at the end)
  *   maxh  max of (level - floor) in 0.5 dB        (uint8)
  *   nhit  centres of 0.25..3.2 MHz runs above the threshold (hops)
- *   nwide centres of 3.2..8 MHz runs (oven, pieces of bursts; SIGDET_FULL only)
+ *   nwide centres of 3.2..8 MHz runs (oven, pieces of bursts)
  * finish() then
  *   1. turns sum into the mean level over floor (cdB) per point,
  *   2. updates the band's floor (8 pieces, lower quartile of the point
@@ -248,9 +248,7 @@ class RfEngine {
         uint8_t occ[kMaxPoints];
         uint8_t maxh[kMaxPoints];
         uint8_t nhit[kMaxPoints];
-#if SIGDET_FULL
         uint8_t nwide[kMaxPoints];
-#endif
         RfSeg segs[tune::kMaxSegs];
     };
     void set_work(Work* work) {
@@ -324,11 +322,7 @@ class RfEngine {
             w_->occ[x] = O[x];
             w_->maxh[x] = M[x];
             w_->nhit[x] = N[x];
-#if SIGDET_FULL
             w_->nwide[x] = W[x];
-#else
-            (void)W;
-#endif
         }
         floor_ok_ |= 1u << band_;
     }

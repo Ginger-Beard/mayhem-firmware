@@ -29,7 +29,7 @@ namespace ui::external_app::signature_detect {
 using namespace tune;
 
 BandDef kBands[BAND_COUNT] = {
-    {2398000, 2486000, 320, 30, BF_PEAK | (SIGDET_FULL ? BF_HOP : 0), "2.4"},
+    {2398000, 2486000, 320, 30, BF_PEAK | BF_HOP, "2.4"},
     {5640000, 5950000, 320, 30, 0, "5.8"},
     {5340000, 5640000, 320, 30, BF_ALT, "5.3"},
     {1060000, 1380000, 320, 30, BF_SLICE, "1.2"},
@@ -77,13 +77,11 @@ const HopGrid kHopGrids[] = {
      * Crossfire / R9 868 plans have no source in the research (FCC filings
      * cover 915 only): none here. */
     {863275, 525, kGridTolKhz, 13, BAND_868, GRADE_PRIOR, kElrsEuMinDistinct, kElrsMinGridPct, kElrsHighDistinct, kElrsHighGridPct, "ELRS"},
-#if SIGDET_FULL
     /* Toys tune 2400 + n MHz: the toy rule. */
     {2400000, 1000, kToyGridTolKhz, 84, BAND_24, GRADE_PRIOR, 0, kToyMinGridPct, 0, 0, "Toy"},
     /* ExpressLRS 2.4 GHz: 2400.4 + n MHz, 80 channels (FHSS.cpp); names a
      * 2.4 GHz hopper, so only with the 2.4 GHz hopper verdicts on. */
     {2400400, 1000, kElrs24TolKhz, 80, BAND_24, GRADE_DOC, kElrs24MinDistinct, kNamedGridPct, 0, 0, "ELRS"},
-#endif
 };
 const size_t kHopGridCount = sizeof(kHopGrids) / sizeof(kHopGrids[0]);
 
@@ -120,10 +118,8 @@ const AnalogTable kAnalog[] = {
     {"A", BAND_58, {5865, 5845, 5825, 5805, 5785, 5765, 5745, 5725}},
     {"B", BAND_58, {5733, 5752, 5771, 5790, 5809, 5828, 5847, 5866}},
     {"E", BAND_58, {5705, 5685, 5665, 5645, 5885, 5905, 5925, 5945}},
-#if SIGDET_FULL
     {"L", BAND_53, {5362, 5399, 5436, 5473, 5510, 5547, 5584, 5621}},
     {"1G", BAND_12, {1080, 1120, 1160, 1200, 1240, 1280, 1320, 1360}},
-#endif
     {"2G", BAND_24, {2414, 2432, 2450, 2468, 0, 0, 0, 0}},
 };
 
@@ -134,10 +130,8 @@ const uint16_t kDigital58[] = {56580, 56600, 56690, 56770, 56950, 57050, 57320, 
                                59120, 59140, 59170};
 const uint16_t kDigital24[] = {23995, 24145, 24295, 24445, 24595, 24745};
 
-#if SIGDET_FULL
 /* BLE advertising channels, excluded from the 2.4 GHz hit statistics. */
 const uint32_t kBleAdvKhz[3] = {2402000, 2426000, 2480000};
-#endif
 
 constexpr const char kTags[RC_COUNT][4] = {"-", "AV", "DV", "DW", "CL", "H24", "TOY", "WFI", "OVN"};
 constexpr int16_t kRelRef = -1600; /* histogram base for levels over floor */
@@ -242,8 +236,8 @@ bool RfEngine::begin(uint8_t band) {
     lo_khz_ = d.lo_khz;
     q8_ = ((d.hi_khz - d.lo_khz) << 8) / (points_ - 1);
     thr_ = (d.flags & BF_PEAK) ? kOccPeakCdb : kOccAvgCdb;
-    /* sum .. nhit (.. nwide) are adjacent */
-    memset(w_->sum, 0, reinterpret_cast<uint8_t*>(w_->nhit + (SIGDET_FULL ? 2 : 1) * kMaxPoints) - reinterpret_cast<uint8_t*>(w_->sum));
+    /* sum .. nhit .. nwide are adjacent */
+    memset(w_->sum, 0, reinterpret_cast<uint8_t*>(w_->nhit + 2 * kMaxPoints) - reinterpret_cast<uint8_t*>(w_->sum));
     if (floor_valid(band)) interpolate_floor();
     return true;
 }
@@ -329,11 +323,9 @@ bool RfEngine::add_look(const int16_t* cdb) {
                 if (w_->nhit[c] < 255) w_->nhit[c]++;
                 any = true;
             }
-#if SIGDET_FULL
             else if (w <= kHitWideKhz && w_->nwide[c] < 255) {
                 w_->nwide[c]++;
             }
-#endif
         }
     }
     if (any) hits_.looks_any++;
@@ -718,11 +710,9 @@ bool RfEngine::excluded(size_t x) const {
         const size_t b = s.hi > s.r10 ? s.hi : s.r10;
         if (x + 1 >= a && x <= b + 1) return true;
     }
-#if SIGDET_FULL
     if (band_ == BAND_24)
         for (const uint32_t c : kBleAdvKhz)
             if (dist(point_khz(x), c) <= kBleExclKhz) return true;
-#endif
     return false;
 }
 
@@ -765,7 +755,6 @@ void RfEngine::hit_stats() {
     h.f_khz = (f_min + f_max) / 2;
     if (h.hits && band_ == BAND_915 && dl * 100 >= kLoraDlRejectPct * h.hits) h.hits = 0; /* LoRaWAN downlinks */
 
-#if SIGDET_FULL
     if (band_ != BAND_24) return;
     for (x = 0; x < points_; x++) {
         const uint32_t f = point_khz(x);
@@ -777,16 +766,11 @@ void RfEngine::hit_stats() {
     const uint32_t share = (h.wide * 100u) / looks_;
     h.wide_looks = share > 100 ? 100 : share;
     h.wide_spread_khz = w_max - w_min;
-#else
-    (void)w_min;
-    (void)w_max;
-#endif
 }
 
 void RfEngine::classify_hits() {
     RfHits& h = hits_;
     Fmt l{h.label, sizeof(h.label)};
-#if SIGDET_FULL
     if (band_ == BAND_24) {
         bool oven = h.wide_looks >= kOvenMinPct && h.wide_looks <= kOvenMaxPct && h.wide_spread_khz >= kOvenMinSpreadKhz;
         for (size_t i = 0; i < nsegs_; i++) oven = oven || w_->segs[i].cls == RC_OVEN;
@@ -796,14 +780,12 @@ void RfEngine::classify_hits() {
             return;
         }
     }
-#endif
     if (h.hits < kMinHits) return;
     const uint32_t grid = (h.on_grid * 100u) / h.hits;
     const uint8_t d = h.distinct;
     h.conf = CONF_LOW;
     uint8_t conf = CONF_LOW;
     const HopGrid* named = named_grid(conf);
-#if SIGDET_FULL
     if (band_ == BAND_24) {
         if (!hop24_) {
             h.conf = CONF_NONE;
@@ -826,7 +808,6 @@ void RfEngine::classify_hits() {
         l.d(d).s("ch");
         return;
     }
-#endif
     if (h.thin * 100u >= kThinRejectPct * (h.thin + h.hits)) return; /* LoRaWAN 125k, meters */
     const uint32_t span = band_ == BAND_868 ? kElrsEuMinSpanKhz : kElrsMinSpanKhz;
     if (h.span_khz < span) return;
@@ -947,7 +928,7 @@ void RfEngine::drop_tracks(uint8_t band, uint8_t min_miss) {
  *   DDSWP,seq,band,<A>,first,HEX  per point arrays, 64 points (2 hex digits each) per line:
  *     F floor: (cdBFS + 12800) / 50     A mean over floor: (cdB + 2000) / 50
  *     O looks occupied                  M max hold over floor / 50 cdB
- *     N 0.25..3.2 MHz hit centres       W 3.2..8 MHz hit centres (SIGDET_FULL)
+ *     N 0.25..3.2 MHz hit centres       W 3.2..8 MHz hit centres
  *   DDSWP,seq,band,S,i,lo,hi,l10,r10,l3,r3,f_khz,w10_khz,w3_khz,snr_cdb,hold_halfdb,flat_decidb,duty,class,conf,label
  *   DDSWP,seq,band,K,looks_any,thin,hits,distinct,on_grid,span_khz,f_khz,wide,wide_pct,wide_spread_khz,level_halfdb,class,conf,label
  *   DDSWP,seq,band,T,uid,class,conf,confirmed,hits,miss,f_khz,bw_khz,level_db,duty,flat_decidb,acc_duty,acc_looks,label
@@ -972,13 +953,8 @@ void RfEngine::dump(Sink sink, void* ctx, uint32_t seq, uint32_t t_ms, uint16_t 
         line("H,#,#,#,#,#,#,#,#", v, nullptr);
     }
     const int16_t* mean = reinterpret_cast<const int16_t*>(w_->sum);
-#if SIGDET_FULL
     const uint8_t* const bytes[4] = {w_->occ, w_->maxh, w_->nhit, w_->nwide};
     constexpr size_t kArrays = 6;
-#else
-    const uint8_t* const bytes[3] = {w_->occ, w_->maxh, w_->nhit};
-    constexpr size_t kArrays = 5;
-#endif
     for (size_t a = 0; a < kArrays; a++) {
         for (size_t x0 = 0; x0 < points_; x0 += 64) {
             Fmt f = head();

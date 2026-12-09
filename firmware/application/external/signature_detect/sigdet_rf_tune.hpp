@@ -31,19 +31,16 @@
 
 #include <cstdint>
 
-/* Full feature set: on in every build where the app is built in (tier.txt
- * is 2, so FLASH_TIER >= 2: the HackRF Pro). Elsewhere the app is external
- * (32 KiB section) and, off PRALINE, only a "Requires HackRF Pro" stub; a
- * PRALINE build with a smaller flash tier would get the reduced set that fits
- * 32 KiB: without the SD copy of the sweep dump, the 1.2 and 5.3 GHz bands,
- * the 2.4 GHz hopper / toy / oven-hit classifiers, the RF lines of the detail
- * view, the demo drones, the raw frame console, "Inv" and the low confidence
- * RF beep. Host tests set it with -DSIGDET_FULL=0/1. */
-#ifndef SIGDET_FULL
-#if defined(PRALINE) && defined(FLASH_TIER) && FLASH_TIER >= 2
-#define SIGDET_FULL 1
+/* Debug features: the Debug view and what only it reaches (the demo drones,
+ * the raw frame console, Pass all, Inv, USB raw, the sweep dump to USB and the
+ * SD card, the bring-up keys and DDSTAT lines). Compiled only in a build with
+ * the option EXTAPP_DEBUG (cmake -DEXTAPP_DEBUG=ON, external.cmake), never in
+ * a release build. Host tests may set SIGDET_DEBUG themselves. */
+#ifndef SIGDET_DEBUG
+#if defined(EXTAPP_DEBUG) && EXTAPP_DEBUG
+#define SIGDET_DEBUG 1
 #else
-#define SIGDET_FULL 0
+#define SIGDET_DEBUG 0
 #endif
 #endif
 

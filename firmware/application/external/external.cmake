@@ -616,3 +616,31 @@ set_source_files_properties(
 	${EXTCPPSRC}
 	PROPERTIES COMPILE_OPTIONS "-fno-ipa-cp;-fno-ipa-sra;-fno-partial-inlining"
 )
+
+# Link-time optimisation for an app that asks for it with an "lto.txt" file beside its tier.txt
+# (the file's content is not read), in the builds where the app is internal (FLASH_TIER at or
+# above its tier.txt value). There its code is part of the main firmware like a built-in app's,
+# whose sources get -flto in CMakeLists.txt, so where the code lands does not matter. Where the
+# app is external its code has to stay in its own region, so its sources are left as above.
+foreach(ext_src ${EXTCPPSRC})
+	if(ext_src MATCHES "^external/([^/]+)/")
+		set(ext_dir ${CMAKE_CURRENT_LIST_DIR}/${CMAKE_MATCH_1})
+		if(EXISTS ${ext_dir}/lto.txt AND EXISTS ${ext_dir}/tier.txt)
+			file(STRINGS ${ext_dir}/tier.txt ext_tier LIMIT_COUNT 1)
+			string(STRIP "${ext_tier}" ext_tier)
+			if(ext_tier GREATER 0 AND NOT FLASH_TIER LESS ext_tier)
+				set_source_files_properties(${ext_src} PROPERTIES COMPILE_FLAGS -flto)
+			endif()
+		endif()
+	endif()
+endforeach()
+
+# Debug features of external apps (development views, diagnostics logs, the switches the device
+# tests use): left out unless EXTAPP_DEBUG is ON, so a release build carries none of them. An app
+# that has such features reads EXTAPP_DEBUG (1 here, 0 when not defined) in its sources. Defined
+# for every application source, not only the apps': ui_navigation.cpp includes the headers of the
+# apps built in, and a class must look the same in every file that sees it.
+option(EXTAPP_DEBUG "Debug views and logs of the external apps that have them" OFF)
+if(EXTAPP_DEBUG)
+	add_compile_definitions(EXTAPP_DEBUG=1)
+endif()

@@ -344,15 +344,13 @@ namespace {
 
 using namespace std::literals;
 
-#if SIGDET_FULL
 /* Demo centre without own position: 1.0000000 N, 2.0000000 W, open sea (Gulf
  * of Guinea), so a screenshot of the Demo shows no real place. */
 constexpr int32_t kDemoLat = 10000000;
 constexpr int32_t kDemoLon = -20000000;
-#endif
-/* Setup band bits swept (SIGDET_FULL 0: no 5.3 and 1.2 GHz); bit 5 (5.1 GHz) is
- * stored inverted, so that settings saved before it sweep it too. */
-constexpr uint8_t kBandMask = SIGDET_FULL ? 0x3F : 0x33;
+/* Setup band bits swept; bit 5 (5.1 GHz) is stored inverted, so that
+ * settings saved before it sweep it too. */
+constexpr uint8_t kBandMask = 0x3F;
 constexpr uint8_t kBandInverted = 0x20;
 constexpr uint32_t kGpsMaxAge = 30;
 /* Every band is swept at 20 Msps; one tune covers 15 MHz there. */
@@ -581,7 +579,10 @@ SignatureDetectView::SignatureDetectView(NavigationView& nav)
     baseband::run_image(portapack::spi_flash::image_tag_signature_detect);
 
     add_children({&labels_, &field_lna_, &field_vga_, &field_amp_, &check_log_, &field_vol_, &text_status_, &labels_sig_, &field_sig_,
-                  &check_survey_, &list_, &button_map_, &button_track_, &button_setup_, &button_debug_});
+                  &check_survey_, &list_, &button_map_, &button_track_, &button_setup_});
+#if SIGDET_DEBUG
+    add_children({&button_debug_});
+#endif
     list_.set_parent_rect({0, UI_POS_Y(4), UI_POS_MAXWIDTH, UI_POS_HEIGHT_REMAINING(7)});
     check_log_.set_value(log_on());
     check_log_.on_select = [this](Checkbox&, bool v) {
@@ -621,9 +622,11 @@ SignatureDetectView::SignatureDetectView(NavigationView& nav)
         if (track_ || SigdetMapView::alive()) return;
         nav_.push<TargetView>(*this);
     };
+#if SIGDET_DEBUG
     button_debug_.on_select = [this](Button&) {
         debug_ = nav_.push<DebugView>(*this);
     };
+#endif
 
     if (!settings_loaded) {
         receiver_model.set_rf_amp(false);
@@ -805,7 +808,7 @@ void SignatureDetectView::apply_options() {
     /* RF tracks of bands no longer swept go (and leave the list). */
     for (uint8_t b = 0; b < BAND_COUNT; b++)
         if ((mode() & 1) || !(band_mask() & (1u << b))) rf_.forget_band(b);
-    rf_.set_hop24(SIGDET_FULL && (opt_.mode & 4));
+    rf_.set_hop24(opt_.mode & 4);
     update_columns();
     refresh_status();
 }
@@ -1335,7 +1338,7 @@ void SignatureDetectView::on_droneid(const SignatureDetectDroneIdMessage& messag
     const int32_t db = (message.level_cdb - 50) / 100;
     const DroneIdBurst b{static_cast<int8_t>(db < -127 ? -127 : (db > 0 ? 0 : db)), khz, message.zc_milli, message.snr_cdb, message.cfo_hz, message.nsym};
     if (tracker_.ingest_droneid(b, now_s())) list_.set_dirty();
-#if SIGDET_FULL
+#if SIGDET_DEBUG
     if (debug_) {
         /* "DID 2444.5 -41 z523 9": centre, dBFS, ZC x 1000, symbols */
         char line[40];
@@ -1567,12 +1570,12 @@ void SignatureDetectView::end_sweep() {
         sig_dwell_end(ms);
     }
 
+#if SIGDET_DEBUG
     /* Bench dump of the dwell: USB (asyncmsg) and optionally the SD card.
      * One band at most once a second; all bands every dwell (captures). */
     const systime_t now = chTimeNow();
     if (dump_band_ != kDumpAll && (b != dump_band_ || now - dump_t_ < tune::kDumpMinGapMs)) return;
     dump_t_ = now;
-#if SIGDET_FULL
     if (dump_sd_ && !dump_log_) {
         ensure_directory(u"/SIGDET");
         char name[24];
@@ -1580,8 +1583,8 @@ void SignatureDetectView::end_sweep() {
         dump_log_ = std::make_unique<LogFile>();
         if (dump_log_->append(std::filesystem::path{name}).is_valid()) dump_log_.reset();
     }
-#endif
     rf_.dump(dump_line, this, dwell_seq_, now, ms, slices_);
+#endif
 }
 
 /* ---------------------------------------------------------------- interference scan */
@@ -1974,7 +1977,7 @@ void SignatureDetectView::scan_event(const ScanEvent& e) {
 void SignatureDetectView::scan_row(const char* event, const ScanEvent& e, const char* drop_why, bool requeued) {
     char label[kSigLabelLen];
     scan_label(e, label, sizeof(label));
-    char row[300];
+    char row[384]; /* SCN_NEW / SCN_DROP with the comb fields and pos_age_s need more than 300 (build 36: ;cut) */
     Fmt f{row, sizeof(row)};
     row_begin(f, event, "R");
     f.s(",SC").d(e.uid).c(',').s(label, Fmt::Esc::Csv).s(",noise,").d(static_cast<int32_t>(e.f_khz)).c(',').d(static_cast<int32_t>(e.hi_khz - e.lo_khz));
@@ -2032,7 +2035,7 @@ void SignatureDetectView::report_scan(Tracker::Event ev, const Entity& e) {
 void SignatureDetectView::dump_line(void* ctx, const char* line) {
     auto* self = static_cast<SignatureDetectView*>(ctx);
     self->usb_line(line);
-#if SIGDET_FULL
+#if SIGDET_DEBUG
     if (self->dump_log_) self->dump_log_->write_raw(line);
 #endif
 }
@@ -2104,9 +2107,9 @@ void SignatureDetectView::on_slice(const SpecAnSliceMessage& message) {
     if (nb_dwell_ && sig_mem_) nb_look(sig_mem_->cls, sig_mem_->nb, nb_chans_, src, rf_);
 }
 
+#if SIGDET_DEBUG
 void SignatureDetectView::set_demo(bool on) {
     demo_on_ = on;
-#if SIGDET_FULL
     if (!on) return;
     int32_t lat, lon;
     if (!own_position(lat, lon)) {
@@ -2114,8 +2117,8 @@ void SignatureDetectView::set_demo(bool on) {
         lon = kDemoLon;
     }
     demo_.start(lat, lon);
-#endif
 }
+#endif
 
 void SignatureDetectView::on_frame_sync() {
     usb_drain();
@@ -2187,7 +2190,7 @@ void SignatureDetectView::on_frame_sync() {
 void SignatureDetectView::on_tick_second() {
     const uint32_t now = now_s();
 
-#if SIGDET_FULL
+#if SIGDET_DEBUG
     const uint32_t ds = demo_s_++; /* counts while the Demo is off too: B's address moves on */
     if (demo_on_) {
         /* Same path as received frames: on_rid -> odid_find_ble -> Tracker. */
@@ -2217,11 +2220,16 @@ void SignatureDetectView::on_tick_second() {
     list_.set_dirty();
     if (detail_) detail_->refresh();
     if (map_ && (now & 1)) refresh_map();
+#if SIGDET_DEBUG
     if (debug_) debug_->show_stats();
+#endif
     if (track_) track_->second();
+#if SIGDET_DEBUG
     if (stat_usb_) stat_line();
+#endif
 }
 
+#if SIGDET_DEBUG
 /* "DDSTAT,..." once a second (debug key s): every counter of the debug view
  * and the scheduler's airtime, for scripted measurements. Fields in order:
  * t_s cpu max_exec_us lag_us start_us drops drops_ble drops_sweep drops_switch
@@ -2296,13 +2304,16 @@ void SignatureDetectView::stat_line() {
     for (const I x : vf) f.c(',').d(x);
     usb_line(buf);
 }
+#endif
 
 void SignatureDetectView::on_rid(const SignatureDetectRidMessage& message) {
     const size_t adv_len = message.adv_len <= SignatureDetectRidMessage::ADV_MAX ? message.adv_len : SignatureDetectRidMessage::ADV_MAX;
     size_t len = 0;
     uint8_t counter = 0;
     const uint8_t* odid = odid_find_ble(message.adv, adv_len, &len, &counter);
-    if ((SIGDET_FULL && debug_) || raw_usb_) raw_line(message, odid != nullptr);
+#if SIGDET_DEBUG
+    if (debug_ || raw_usb_) raw_line(message, odid != nullptr);
+#endif
     /* Remote ID is a detection only in a class that has it (Drones, RX rid):
      * elsewhere the frame is an ordinary advertiser (rules, survey). */
     if (odid && !detector_on(RX_RID)) {
@@ -2384,7 +2395,9 @@ void SignatureDetectView::on_wifi(const SignatureDetectWifiMessage& message) {
     size_t len = 0;
     uint8_t counter = 0;
     const uint8_t* pack = odid_find_wifi_payload(r.kind, r.payload, r.payload_len, &len, &counter);
-    if ((SIGDET_FULL && debug_) || raw_usb_) wifi_raw_line(message, pack != nullptr);
+#if SIGDET_DEBUG
+    if (debug_ || raw_usb_) wifi_raw_line(message, pack != nullptr);
+#endif
     if (!pack) return;
     if (!detector_on(RX_RID)) {
         rid_skip_++;
@@ -2397,12 +2410,12 @@ void SignatureDetectView::on_wifi(const SignatureDetectWifiMessage& message) {
     }
 }
 
+#if SIGDET_DEBUG
 /* Debug console / USB raw line for every Wi-Fi Remote ID frame. */
 void SignatureDetectView::wifi_raw_line(const SignatureDetectWifiMessage& message, bool odid) {
     const auto& r = message.rid;
     static constexpr char kKind[5] = {'?', 'I', 'N', 'F', 'D'}; /* ODID IE, NAN, French, DJI */
     const char kind = kKind[r.kind < 5 ? r.kind : 0];
-#if SIGDET_FULL
     if (debug_) {
         /* "W6- 025249440001 -41 I #12": channel and half, transmitter, dB, kind, counter. */
         char line[40];
@@ -2411,9 +2424,6 @@ void SignatureDetectView::wifi_raw_line(const SignatureDetectWifiMessage& messag
         if (odid) f.s(" #").d(r.counter);
         debug_->write(line);
     }
-#else
-    (void)odid;
-#endif
     if (raw_usb_) {
         /* "DDWIFI,t_ms,channel,slice,rssi_cdb,FC,kind,MAC,len,PAYLOADHEX" (at most 96 bytes of hex). */
         static constexpr size_t kHexMax = 96;
@@ -2425,6 +2435,7 @@ void SignatureDetectView::wifi_raw_line(const SignatureDetectWifiMessage& messag
         usb_line(usb);
     }
 }
+#endif
 
 void SignatureDetectView::on_stats(const SignatureDetectStatsMessage& message) {
     /* The lent RAM, zeroed once (as PSDT's .bss used to be at its start):
@@ -3400,10 +3411,10 @@ void SignatureDetectView::heartbeat_row() {
     }
 }
 
+#if SIGDET_DEBUG
 /* Debug console / USB raw line for every frame (bring-up tool). */
 void SignatureDetectView::raw_line(const SignatureDetectRidMessage& message, bool odid) {
     const size_t adv_len = message.adv_len <= SignatureDetectRidMessage::ADV_MAX ? message.adv_len : SignatureDetectRidMessage::ADV_MAX;
-#if SIGDET_FULL
     if (debug_) {
         /* "37 AABBCCDDEEFF -45 1 #12": ODID message type nibble and counter. */
         char line[40];
@@ -3415,9 +3426,6 @@ void SignatureDetectView::raw_line(const SignatureDetectRidMessage& message, boo
             f.c('-');
         debug_->write(line);
     }
-#else
-    (void)odid;
-#endif
     if (raw_usb_) {
         /* "DDRID,t_ms,chan,rssi_cdb,cfo_khz,pdu_type,MAC,ADVHEX" */
         char usb[120];
@@ -3427,6 +3435,7 @@ void SignatureDetectView::raw_line(const SignatureDetectRidMessage& message, boo
         usb_line(usb);
     }
 }
+#endif
 
 void SignatureDetectView::refresh_status() {
     Line& l0 = status_lines_[0];
@@ -3818,10 +3827,8 @@ void DetailView::refresh() {
     } else if (e->kind == Kind::Rf) {
         /* Class, centre, width, duty, flatness; SNR is the level line. */
         line(1).s("RF ").s(rf_class_tag(e->rf_cls)).s(" conf ").c("-LMH"[e->rf_conf & 3]);
-#if SIGDET_FULL
         line(2).s("f ").d(e->freq_khz / 1000).c('.').d(e->freq_khz % 1000 / 100).s(" MHz bw ").d1(e->bw_khz / 100);
         if (e->rf_duty) line(3).s("duty ").d(e->rf_duty).s("% flat ").d1(e->rf_flat).s("dB");
-#endif
         /* A '?' in the label: the rule that named it has never seen its real
          * emitter (RfGrade GRADE_DOC: FCC filings / source code, synthetic
          * tests only). */
@@ -5775,7 +5782,7 @@ void TrackView::second() {
 void TrackView::log_row(const char* event) {
     if (!main_.log_on()) return;
     const bool freq = target_.kind == TrackTarget::FREQ;
-    char row[300];
+    char row[384]; /* FOX / FOX_STOP with the cw fields and pos_age_s need more than 300 (build 36: ;cut) */
     Fmt f{row, sizeof(row)};
     main_.row_begin(f, event, freq ? "M" : "B");
     f.c(',');
@@ -6800,10 +6807,8 @@ SettingsView::SettingsView(NavigationView& nav, SignatureDetectView& main)
      * into two pages, so older settings files read the same). */
     main_.bind_option(check_alert_, 0, 1, false);
     main_.bind_option(check_json_, 2, 1, false);
-#if SIGDET_FULL
     add_children({&check_beep_low_});
     main_.bind_option(check_beep_low_, 7, 1, false);
-#endif
     button_drones_.on_select = [this, &nav](Button&) {
         nav.push<DronesSetupView>(main_);
     };
@@ -6891,9 +6896,7 @@ DronesSetupView::DronesSetupView(NavigationView& nav, SignatureDetectView& main)
     (void)nav;
     add_children({&labels_, &check_rid_, &check_wifi_, &check_did_, &check_pat_, &check_rf_, &check_b4_, &check_b0_, &check_b5_, &check_b1_, &check_eu_,
                   &check_esp_});
-#if SIGDET_FULL
     add_children({&check_hop24_, &check_b3_, &check_b2_});
-#endif
     /* Option byte and bit of each box (SigdetOptions; inverted: set means off). */
     main_.bind_option(check_rid_, 4, 2, true);
     main_.bind_option(check_rf_, 4, 1, true);
@@ -6906,11 +6909,9 @@ DronesSetupView::DronesSetupView(NavigationView& nav, SignatureDetectView& main)
     main_.bind_option(check_b5_, 5, kBandInverted, true);
     main_.bind_option(check_eu_, 6, 1, false);
     main_.bind_option(check_esp_, 3, 1, false);
-#if SIGDET_FULL
     main_.bind_option(check_b2_, 5, 4, false);
     main_.bind_option(check_b3_, 5, 8, false);
     main_.bind_option(check_hop24_, 4, 4, false);
-#endif
 }
 
 void DronesSetupView::focus() {
@@ -6936,13 +6937,13 @@ void SettingsView::show_position() {
     text_pos_.set(buf);
 }
 
+#if SIGDET_DEBUG
 /* ---------------------------------------------------------------- debug */
 
 DebugView::DebugView(NavigationView& nav, SignatureDetectView& main)
     : main_{main} {
     (void)nav;
     add_children({&check_pass_all_, &check_usb_, &labels_, &opt_dump_, &text_});
-#if SIGDET_FULL
     add_children({&check_demo_, &check_sd_, &console_, &check_conjugate_});
     console_.writeln("Ch MAC          dB T #ctr");
     check_demo_.set_value(main_.demo_on_);
@@ -6955,13 +6956,10 @@ DebugView::DebugView(NavigationView& nav, SignatureDetectView& main)
         main_.dump_sd_ = v;
         if (!v) main_.dump_log_.reset();
     };
-#endif
     /* Bring-up switches; the baseband takes them now, or at the next BLE dwell. */
     bool* const flags[] = {&main_.pass_all_, &main_.raw_usb_, &main_.conjugate_};
     Checkbox* const boxes[] = {&check_pass_all_, &check_usb_,
-#if SIGDET_FULL
                                &check_conjugate_
-#endif
     };
     for (size_t i = 0; i < sizeof(boxes) / sizeof(boxes[0]); i++) {
         bool* const flag = flags[i];
@@ -7130,11 +7128,10 @@ bool DebugView::on_keyboard(const KeyboardEvent key) {
     return true;
 }
 
-#if SIGDET_FULL
 void DebugView::write(const char* line) {
     console_.writeln(line);
 }
-#endif
+#endif /* SIGDET_DEBUG */
 
 }  // namespace ui::external_app::signature_detect
 
