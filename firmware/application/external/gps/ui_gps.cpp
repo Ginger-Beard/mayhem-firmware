@@ -294,8 +294,21 @@ OrbitLoader::~OrbitLoader() {
     close();
 }
 
+/* A File (~0.6 KB) from the heap without operator new, which halts the
+ * firmware ("Out of Memory") on a short heap: nullptr then, and the caller
+ * goes without (as sys_step, log_open and load_image already do). */
+static File* file_new() {
+    void* const m = chHeapAlloc(nullptr, sizeof(File));
+    return m ? new (m) File{} : nullptr;
+}
+static void file_delete(File* f) {
+    if (!f) return;
+    f->~File();
+    chHeapFree(f);
+}
+
 void OrbitLoader::close() {
-    delete file_;
+    file_delete(file_);
     file_ = nullptr;
 }
 
@@ -309,7 +322,8 @@ bool OrbitLoader::open(Stage s, GpsView& v) {
     air_prn_ = 0;
     const char16_t* name = s == ALMANAC ? u"GPS/ALMANAC.TXT"
                                         : (s == EPHEMERIS ? u"GPS/EPHEM.RNX" : (s == EPH_AIR ? u"GPS/EPH_AIR.TXT" : (s == SATFREQ ? u"GPS/SATFREQ.TXT" : u"GPS/TLE.TXT")));
-    file_ = new File();
+    file_ = file_new();
+    if (!file_) return false; /* no heap now: this file is skipped this time */
     if (file_->open(name).is_valid()) { /* an error */
         close();
         return false;
@@ -1475,8 +1489,11 @@ FixView::FixView(GpsView& main, Rect r)
       button_save_{{UI_POS_X(16), 26, UI_POS_WIDTH(14), 24}, "Save pos"},
       button_clock_{{UI_POS_X(19), 0, UI_POS_WIDTH(11), 24}, "Set clock"},
       text_{{0, 54, UI_POS_MAXWIDTH, UI_POS_HEIGHT(kRows)}, lines_, kRows, &ui::font::fixed_8x16} {
-    add_children({&field_method_, &check_log_, &button_clock_, &button_fix_, &button_save_, &text_});
+    add_children({&field_method_, &button_clock_, &button_fix_, &button_save_, &text_});
+#if GPS_DEBUG
+    add_children({&check_log_});
     check_log_.set_value(main_.log_on_ != 0);
+#endif
     button_clock_.on_select = [this](Button&) {
         main_.set_clock_from_gps();
         main_.log_ui("setclock", main_.gps_time_ok_ ? "pending (next second)" : "no GPS time yet");
@@ -1484,6 +1501,7 @@ FixView::FixView(GpsView& main, Rect r)
         save_color_ = main_.gps_time_ok_ ? Color::green() : Color::yellow();
         show();
     };
+#if GPS_DEBUG
     check_log_.on_select = [this](Checkbox&, bool v) {
         if (!v) {
             main_.log_ui("log", "off"); /* written before the file closes (the ring drains first) */
@@ -1492,6 +1510,7 @@ FixView::FixView(GpsView& main, Rect r)
         main_.log_on_ = v ? 1 : 0;          /* the file opens / closes in the frame handler */
         if (v) main_.log_ui("log", "on");   /* queued once the file is open again */
     };
+#endif
     field_method_.set_selected_index(1, false); /* Autonomous (the owner's choice); Snapshot one step left */
     field_method_.on_change = [this](size_t i, OptionsField::value_t) {
         main_.log_ui("method", i ? "autonomous" : "snapshot");
@@ -2319,6 +2338,18 @@ GpsView::GpsView(NavigationView& nav, uint32_t reselect)
                   &tab_view_, &view_fix_, &view_heard_, &view_passes_});
     tab_view_.set_parent_rect({0, UI_POS_Y(1), screen_width, 24});
 
+    /* rx_gps.ini can hold anything: each saved value back in its range before
+     * use (a sys of 6 or more showed "All L1" on the wheel but another system
+     * in Heard and Passes; utc_off_min -2^31 overflowed its negation) */
+    if (utc_off_min_ < -14 * 60 || utc_off_min_ > 14 * 60) utc_off_min_ = 0;
+    if (tab_ > 2) tab_ = 2;
+    if (depth_ > 1) depth_ = 1;
+    if (log_on_ > 1) log_on_ = 0;
+    if (sys_view_ >= VIEW_N) sys_view_ = VIEW_ALL_L1;
+    if (gal_on_ > 1) gal_on_ = 0;
+    if (gal_trk_max_ > gal_acq::kMaxTrk) gal_trk_max_ = gal_acq::kMaxTrk;
+    if (gal_fix_on_ > 1) gal_fix_on_ = 1;
+
     if (!settings_.loaded()) { /* an active antenna gives plenty: moderate gains */
         receiver_model.set_rf_amp(false);
         receiver_model.set_lna(40); /* bench recordings: LNA 32 / VGA 24 left the ADC at ~0.6 LSB rms */
@@ -2658,8 +2689,10 @@ bool GpsView::start_search(Job job, uint8_t k_ms, bool force_full) {
             const Orbit& o = mem_->orbits[p];
             const SatGeo& g = mem_->geo[p];
             if (!o.valid || o.health || g.el <= min_el) continue;
+            const double dop = -g.rr / kL1Lambda; /* a real satellite is within +-6 kHz */
+            if (!(dop > -20000.0 && dop < 20000.0)) continue; /* a bad orbit: not narrowed into the M4's int16 */
             m.prn_mask |= 1u << p;
-            m.center[p] = static_cast<int16_t>(std::lround(-g.rr / kL1Lambda));
+            m.center[p] = static_cast<int16_t>(std::lround(dop));
             nprn++;
         }
         m.half_bins = kAssistedHalfBins;
@@ -3303,7 +3336,11 @@ void GpsView::auto_cache_step() {
         char line[100];
         const int32_t week = a.week > 0 ? a.week : static_cast<int32_t>(now_gps() / kWeekS);
         const size_t n = eph_air_line(line, sizeof(line), a.ion_prn, week, 4, a.ion_tow, a.ion_sf);
-        File* f = new File();
+        File* f = file_new();
+        if (!f) { /* no heap now: the next second */
+            a.ion_fresh = 1;
+            return;
+        }
         bool exists = !f->open(u"GPS/EPH_AIR.TXT").is_valid();
         f->close();
         if (!exists && !f->create(u"GPS/EPH_AIR.TXT").is_valid()) {
@@ -3316,7 +3353,7 @@ void GpsView::auto_cache_step() {
             ok = !f->write(line, n).is_error();
             f->close();
         }
-        delete f;
+        file_delete(f);
         if (!ok) {
             cache_errs_++;
             log_error("EPH_AIR.TXT write failed", "ionosphere");
@@ -3342,7 +3379,8 @@ void GpsView::auto_cache_step() {
     const int32_t week = a.week > 0 ? a.week : static_cast<int32_t>(now_gps() / kWeekS);
     const size_t n = eph_air_line(line, sizeof(line), c.prn, week, static_cast<uint8_t>(cache_line_ + 1), nav::sf_tow_start(c.sf[cache_line_]), c.sf[cache_line_]);
     bool ok = false;
-    File* f = new File(); /* heap, not the M0 stack (~0.6 KB) */
+    File* f = file_new(); /* heap, not the M0 stack (~0.6 KB) */
+    if (!f) return; /* no heap now: the same line next time */
     if (cache_line_ == 0) {
         /* a new file with its header, or append; start again past ~48 KB */
         bool exists = !f->open(u"GPS/EPH_AIR.TXT").is_valid();
@@ -3362,7 +3400,7 @@ void GpsView::auto_cache_step() {
         ok = !f->write(line, n).is_error();
         f->close();
     }
-    delete f;
+    file_delete(f);
     if (!ok) { /* no card / no folder: give up on this one */
         cache_errs_++;
         log_error("EPH_AIR.TXT write failed", "");
