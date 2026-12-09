@@ -1489,8 +1489,11 @@ FixView::FixView(GpsView& main, Rect r)
       button_save_{{UI_POS_X(16), 26, UI_POS_WIDTH(14), 24}, "Save pos"},
       button_clock_{{UI_POS_X(19), 0, UI_POS_WIDTH(11), 24}, "Set clock"},
       text_{{0, 54, UI_POS_MAXWIDTH, UI_POS_HEIGHT(kRows)}, lines_, kRows, &ui::font::fixed_8x16} {
-    add_children({&field_method_, &check_log_, &button_clock_, &button_fix_, &button_save_, &text_});
+    add_children({&field_method_, &button_clock_, &button_fix_, &button_save_, &text_});
+#if GPS_DEBUG
+    add_children({&check_log_});
     check_log_.set_value(main_.log_on_ != 0);
+#endif
     button_clock_.on_select = [this](Button&) {
         main_.set_clock_from_gps();
         main_.log_ui("setclock", main_.gps_time_ok_ ? "pending (next second)" : "no GPS time yet");
@@ -1498,6 +1501,7 @@ FixView::FixView(GpsView& main, Rect r)
         save_color_ = main_.gps_time_ok_ ? Color::green() : Color::yellow();
         show();
     };
+#if GPS_DEBUG
     check_log_.on_select = [this](Checkbox&, bool v) {
         if (!v) {
             main_.log_ui("log", "off"); /* written before the file closes (the ring drains first) */
@@ -1506,6 +1510,7 @@ FixView::FixView(GpsView& main, Rect r)
         main_.log_on_ = v ? 1 : 0;          /* the file opens / closes in the frame handler */
         if (v) main_.log_ui("log", "on");   /* queued once the file is open again */
     };
+#endif
     field_method_.set_selected_index(1, false); /* Autonomous (the owner's choice); Snapshot one step left */
     field_method_.on_change = [this](size_t i, OptionsField::value_t) {
         main_.log_ui("method", i ? "autonomous" : "snapshot");

@@ -213,6 +213,8 @@ rows are not verified yet ("verifying").
 
 Diagnostics log (Fix tab, "Log" box; a development aid)
 -------------------------------------------------------
+Only in firmware built with the debug option (EXTAPP_DEBUG, the test build):
+a release build has no "Log" box and writes no log.
 With "Log" ticked (saved; off by default) the app writes /LOGS/GPS_<yyyymmdd>_
 <hhmmss>.CSV (clock time at app start), a new file each time the app opens.
 Rows are queued in RAM and written a little at a time; the file is flushed
@@ -224,7 +226,8 @@ the shell command "asyncmsg enable".
 
 Every row starts with ms (since power-on), utc (unix seconds: from the
 satellites once the app has GPS time, else clock minus Zone) and a type. The
-file starts with a header line and one "#TYPE,..." line per row type. Types:
+file starts with a header line and one "#TYPE,..." line per row type (the
+column names only; their meaning is here). Types:
   START   fw (the whole version string), LNA, VGA, amp, antenna power as
           read (0/1), Zone minutes,
           saved position (valid, source, age s, accuracy m, lat/lon 1e-7 deg,
