@@ -56,7 +56,11 @@
  * the frames after a key press are times and counts looked at on later
  * steps. It never waits for the UI thread or holds it, and its SD card
  * calls, app starts and widget reads happen where an app's own do. #end
- * counts failed result writes (werr=). */
+ * counts failed result writes (werr=).
+ *
+ * Built for the HackRF Pro only (CMake option SHELL_RUN_FILE, on by default
+ * there): elsewhere there is no "run" command and a .TXT in /SCRIPTS opens in
+ * Notepad like any other text file. */
 
 #ifndef __SHELL_RUN_FILE_H__
 #define __SHELL_RUN_FILE_H__
