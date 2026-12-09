@@ -189,10 +189,15 @@ void GpsView::iq_flip(bool trk, uint32_t n, const char* src) {
     else
         iq_conj_ ^= 1u;
     iq_flips_++;
+#if GPS_DEBUG
     if (!log_active()) return;
     Fmt f = log_row("IQ");
     f.s(src ? src : (trk ? ",tracking," : ",search,")).u(n).c(',').u(trk ? iq_conj_ ^ iq_trk_flip_ : iq_conj_).c(',').u(iq_flips_);
     log_end(f);
+#else
+    (void)n;
+    (void)src;
+#endif
 }
 
 /* Autonomous: strong satellites handed over, but no channel found the common

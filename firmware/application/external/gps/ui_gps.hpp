@@ -419,13 +419,17 @@ class FixView : public View {
     const TextLines::Line* lines() const { return lines_; }
     size_t rows() const { return kRows; }
     uint32_t method() const { return static_cast<uint32_t>(field_method_.selected_index_value()); }
+#if GPS_DEBUG
     void set_log(bool on) { check_log_.set_value(on); }
+#endif
 
    private:
     GpsView& main_;
     OptionsField field_method_;
+#if GPS_DEBUG
     /* diagnostics log (stock convention: a Log box on the main view; saved) */
     Checkbox check_log_{{UI_POS_X(12), 0}, 3, "Log", true};
+#endif
     Button button_fix_;
     Button button_save_;
     Button button_clock_;           /* "Set clock": the PortaPack RTC from GPS time, only when pressed */

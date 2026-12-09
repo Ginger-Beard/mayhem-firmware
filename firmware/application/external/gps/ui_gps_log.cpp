@@ -46,7 +46,47 @@ using namespace portapack;
 
 namespace ui::external_app::gps {
 
-#if defined(PRALINE)
+#if defined(PRALINE) && !GPS_DEBUG
+
+/* A release build (GPS_DEBUG 0): no diagnostics log, the calls do nothing. */
+bool GpsView::log_active() const { return false; }
+void GpsView::log_end(const Fmt&) {}
+void GpsView::log_header() {}
+void GpsView::log_start_row() {}
+void GpsView::log_stop_row(const char*) {}
+void GpsView::log_frame() {}
+bool GpsView::log_write_some(int) { return false; }
+void GpsView::log_open() {}
+void GpsView::log_close() {}
+void GpsView::log_fail(const char*) {}
+void GpsView::log_sys(const char*) {}
+void GpsView::log_gal(const gal_acq::Result&) {}
+void GpsView::log_gal_second() {}
+void GpsView::log_gal_page(const gal_inav::Page&) {}
+void GpsView::log_gal_eph(uint8_t, int, int, uint8_t) {}
+void GpsView::log_gal_meas() {}
+void GpsView::log_gal_fix(bool, bool) {}
+void GpsView::log_gal_event(const gal_acq::TrkInfo&, const char*, int32_t, int32_t) {}
+void GpsView::log_image() {}
+void GpsView::log_second() {}
+void GpsView::log_screen() {}
+void GpsView::log_results(const gps_rx::Result*, uint8_t) {}
+void GpsView::log_clock(const char*) {}
+void GpsView::log_clock_set(double, int64_t) {}
+void GpsView::log_aided(int, float, double, double, double, int, uint32_t, bool) {}
+void GpsView::log_handover() {}
+void GpsView::log_subframes() {}
+void GpsView::log_meas() {}
+void GpsView::log_eph_event(const char*, int) {}
+void GpsView::log_solve_start(uint8_t) {}
+void GpsView::log_fix(uint8_t, bool, const char*) {}
+void GpsView::log_iono() {}
+void GpsView::log_ui(const char*, const char*) {}
+void GpsView::log_ch_events() {}
+void GpsView::log_iq_skip(const char*, const char*, uint32_t) {}
+void GpsView::log_error(const char*, const char*) {}
+
+#elif defined(PRALINE)
 
 namespace {
 constexpr systime_t kLogSyncTicks = MS2ST(3000);

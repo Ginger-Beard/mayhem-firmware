@@ -34,6 +34,18 @@
 #include <cstdint>
 #include <cstring>
 
+/* The diagnostics log is a debug feature: compiled only in a build with the
+ * option EXTAPP_DEBUG (cmake -DEXTAPP_DEBUG=ON, external.cmake). A release
+ * build has no Log box and writes no GPS_*.CSV; GpsView's log_* calls are
+ * empty there (ui_gps_log.cpp). Host tests may set GPS_DEBUG themselves. */
+#ifndef GPS_DEBUG
+#if defined(EXTAPP_DEBUG) && EXTAPP_DEBUG
+#define GPS_DEBUG 1
+#else
+#define GPS_DEBUG 0
+#endif
+#endif
+
 namespace ui::external_app::gps {
 
 constexpr size_t kLogRing = 4096; /* ~2 s of rows while tracking 8 channels */
