@@ -589,3 +589,11 @@ foreach(ext_src ${EXTCPPSRC})
 		endif()
 	endif()
 endforeach()
+
+# Debug features of external apps (development views, diagnostics logs, the switches the device
+# tests use): left out unless EXTAPP_DEBUG is ON, so a release build carries none of them. An app
+# that has such features reads EXTAPP_DEBUG (1 here, 0 when not defined) in its sources.
+option(EXTAPP_DEBUG "Debug views and logs of the external apps that have them" OFF)
+if(EXTAPP_DEBUG)
+	set_property(SOURCE ${EXTCPPSRC} APPEND PROPERTY COMPILE_DEFINITIONS EXTAPP_DEBUG=1)
+endif()
