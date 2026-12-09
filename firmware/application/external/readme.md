@@ -25,6 +25,14 @@ Every app folder has a `tier.txt` containing a single number: **the first build 
 
 A bigger number means "stays external longer" (except `0`, which is external everywhere). `external_tierT.ld` lists the apps whose `tier.txt` is `0` or greater than `T`.
 
+## Link-time optimisation: `lto.txt`
+
+An app folder may also hold an `lto.txt` (its content is not read). In the builds where the app is internal (`FLASH_TIER` at or above its `tier.txt` value) its sources are then compiled with `-flto`, as the built-in apps are, which usually makes it smaller. Where the app is external nothing changes: its code must stay in its own 32k region. LTO changes code generation and stack depth, so test the app on the device after adding the file.
+
+## Debug features: `EXTAPP_DEBUG`
+
+Views, logs and switches meant for development or for device tests are compiled only when CMake is run with `-DEXTAPP_DEBUG=ON` (off by default, so a release build carries none of them). The option defines `EXTAPP_DEBUG=1` for the external app sources; an app wraps such code in `#if EXTAPP_DEBUG` (treat a missing definition as 0) and leaves out the menu entries that lead to it.
+
 ## Adding a new external app
 
 1. Create `external/<app>/` with a `main.cpp` and your sources. `main.cpp` defines `initialize_app` and the `application_information` struct in the section `.external_app.app_<name>.application_information`. `<name>` is the app's *section name*: usually the folder name, but not always (folder `foxhunt` -> `foxhunt_rx`). It must be unique, and there must be exactly one such section in the folder.
