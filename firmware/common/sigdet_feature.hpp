@@ -48,9 +48,9 @@
 #ifndef __SIGDET_FEATURE_HPP__
 #define __SIGDET_FEATURE_HPP__
 
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 namespace sigdet {
 namespace fv {
@@ -332,53 +332,108 @@ static_assert(sizeof(MeasureRequest) == 112, "MeasureRequest layout");
 static_assert(offsetof(MeasureRequest, baud) == 24, "MeasureRequest layout");
 static_assert(offsetof(MeasureRequest, sync) == 64, "MeasureRequest layout");
 
+/* ------------------------------------------------------------------ math
+ * log2 and exp2 without libm (the M4 images link none: its log10f alone is
+ * ~3 KB), to float accuracy: log2 by 2 atanh((m - 1) / (m + 1)) on the
+ * mantissa scaled to [0.71, 1.41], exp2 by a degree-7 series on [-0.5, 0.5]
+ * and the exponent bits. Not inlined (one copy each), and the pack / unpack
+ * code built for size: they run once a park. */
+#define SIGDET_FV_COLD __attribute__((noinline, optimize("Os")))
+SIGDET_FV_COLD inline float flog2(float x) {
+    if (!(x > 0.0f)) return -150.0f; /* 0, negative, NaN */
+    uint32_t b;
+    std::memcpy(&b, &x, sizeof(b));
+    int e = static_cast<int>((b >> 23) & 0xFFu) - 127;
+    if (e == 128) return 128.0f; /* infinity */
+    if (e == -127) {             /* denormal: scale up by 2^23 */
+        x *= 8388608.0f;
+        std::memcpy(&b, &x, sizeof(b));
+        e = static_cast<int>((b >> 23) & 0xFFu) - 127 - 23;
+    }
+    b = (b & 0x007FFFFFu) | 0x3F800000u;
+    float m;
+    std::memcpy(&m, &b, sizeof(m));
+    if (m > 1.41421356f) {
+        m *= 0.5f;
+        e += 1;
+    }
+    const float t = (m - 1.0f) / (m + 1.0f), t2 = t * t;
+    const float ln = t * (2.0f + t2 * (0.666666667f + t2 * (0.4f + t2 * (0.285714286f + t2 * 0.222222222f))));
+    return static_cast<float>(e) + ln * 1.44269504f;
+}
+SIGDET_FV_COLD inline float fexp2(float y) {
+    if (!(y > -125.0f)) return 0.0f; /* also NaN */
+    if (y >= 128.0f) return 3.4e38f;
+    int n = static_cast<int>(y);
+    if (static_cast<float>(n) > y) n -= 1; /* floor */
+    float f = y - static_cast<float>(n);
+    if (f > 0.5f) {
+        f -= 1.0f;
+        n += 1;
+    }
+    const float z = f * 0.693147181f;
+    const float p = 1.0f + z * (1.0f + z * (0.5f + z * (0.166666667f + z * (0.0416666667f + z * (0.00833333333f + z * (0.00138888889f + z * 0.000198412698f))))));
+    uint32_t b;
+    std::memcpy(&b, &p, sizeof(b));
+    b = static_cast<uint32_t>(static_cast<int32_t>(b) + n * (1 << 23));
+    float r;
+    std::memcpy(&r, &b, sizeof(r));
+    return r;
+}
+inline float flog10(float x) {
+    return 0.301029996f * flog2(x);
+}
+inline float fpow10(float y) {
+    return fexp2(3.32192809f * y);
+}
+
 /* ------------------------------------------------------------------ encodings */
 
 constexpr float kLfMin = 0.01f;
 constexpr float kLfPerDecade = 8192.0f;
 constexpr float kSlfPerDecade = 4096.0f;
 
-inline uint16_t lf16(float v) {
+SIGDET_FV_COLD inline uint16_t lf16(float v) {
     if (!(v > 0.0f)) return 0;
-    const float c = kLfPerDecade * std::log10(v / kLfMin);
+    const float c = kLfPerDecade * flog10(v / kLfMin);
     if (c < 1.0f) return 1;
     if (c >= 65534.5f) return 65535;
     return static_cast<uint16_t>(c + 0.5f);
 }
-inline float lf16_value(uint16_t c) {
-    return c ? kLfMin * std::pow(10.0f, static_cast<float>(c) / kLfPerDecade) : 0.0f;
+SIGDET_FV_COLD inline float lf16_value(uint16_t c) {
+    return c ? kLfMin * fpow10(static_cast<float>(c) / kLfPerDecade) : 0.0f;
 }
 
-inline int16_t slf16(float v) {
+SIGDET_FV_COLD inline int16_t slf16(float v) {
     if (v == 0.0f || !(v == v)) return 0;
     const float a = v < 0.0f ? -v : v;
-    float c = kSlfPerDecade * std::log10(a / kLfMin);
+    float c = kSlfPerDecade * flog10(a / kLfMin);
     if (c < 1.0f) c = 1.0f;
     if (c > 32767.0f) c = 32767.0f;
     const int16_t m = static_cast<int16_t>(c + 0.5f > 32767.0f ? 32767.0f : c + 0.5f);
     return v < 0.0f ? static_cast<int16_t>(-m) : m;
 }
-inline float slf16_value(int16_t c) {
+SIGDET_FV_COLD inline float slf16_value(int16_t c) {
     if (c == 0) return 0.0f;
     const int m = c < 0 ? -static_cast<int>(c) : static_cast<int>(c);
-    const float a = kLfMin * std::pow(10.0f, static_cast<float>(m) / kSlfPerDecade);
+    const float a = kLfMin * fpow10(static_cast<float>(m) / kSlfPerDecade);
     return c < 0 ? -a : a;
 }
 
 /* lf16 codes spanning a relative tolerance: |a - b| <= lf16_codes(rel) is
  * "b within (1 + rel) of a" (rules: shift +-5 % -> 174 codes, baud +-0.5 %
  * -> 18). */
-inline int32_t lf16_codes(float rel) {
-    return static_cast<int32_t>(kLfPerDecade * std::log10(1.0f + rel) + 0.5f);
+SIGDET_FV_COLD inline int32_t lf16_codes(float rel) {
+    return static_cast<int32_t>(kLfPerDecade * flog10(1.0f + rel) + 0.5f);
 }
 
-inline int16_t sat16(float x) {
+SIGDET_FV_COLD inline int16_t sat16(float x) {
     if (!(x == x)) return 0;
     if (x <= -32767.0f) return -32767;
     if (x >= 32767.0f) return 32767;
     return static_cast<int16_t>(x < 0.0f ? x - 0.5f : x + 0.5f);
 }
-inline uint16_t usat16(float x) {
+SIGDET_FV_COLD inline uint16_t usat16(float x) {
     if (!(x > 0.0f)) return 0;
     if (x >= 65535.0f) return 65535;
     return static_cast<uint16_t>(x + 0.5f);
@@ -388,7 +443,7 @@ inline int16_t milli(float v) { return sat16(1000.0f * v); }
 inline uint16_t umilli(float v) { return usat16(1000.0f * v); }
 inline uint16_t ur4(float v) { return usat16(10000.0f * v); }
 /* half-dB; values at or below -64 dB (the PC's -99 "none") read kHdbNone */
-inline int8_t hdb(float db) {
+SIGDET_FV_COLD inline int8_t hdb(float db) {
     if (!(db == db) || db <= -64.0f) return kHdbNone;
     if (db >= 63.5f) return 127;
     const float h = 2.0f * db;
@@ -408,7 +463,7 @@ inline uint8_t pct(float v) {
  * kept: every list is in that order). */
 
 template <class F>
-inline void pack(const F& f, uint16_t groups, uint8_t tag, FeatureVector& v) {
+SIGDET_FV_COLD inline void pack(const F& f, uint16_t groups, uint8_t tag, FeatureVector& v) {
     v = FeatureVector{};
     v.version = kVersion;
     v.size4 = sizeof(FeatureVector) / 4;
@@ -446,7 +501,8 @@ inline void pack(const F& f, uint16_t groups, uint8_t tag, FeatureVector& v) {
     v.edge_cdb = cdb(f.edge_db);
     v.amcorr_milli = milli(f.amcorr);
     v.npeaks = f.npeaks < 4 ? f.npeaks : 4;
-    for (int i = 0; i < v.npeaks; i++) {
+    const uint8_t n_npeaks = v.npeaks;
+    for (int i = 0; i < static_cast<int>(n_npeaks); i++) {
         v.peak_off[i] = slf16(f.peaks[i].hz);
         v.peak_hdb[i] = hdb(f.peaks[i].db);
     }
@@ -461,12 +517,14 @@ inline void pack(const F& f, uint16_t groups, uint8_t tag, FeatureVector& v) {
     v.ntones = f.ntones;
     v.tone_src = f.tone_src;
     v.ntlist = f.ntlist < 8 ? f.ntlist : 8;
+    const uint8_t n_ntlist = v.ntlist;
     v.tone_conf_pct = pct(f.tone_conf);
     v.shift = lf16(f.shift_hz);
     v.hist_bin = lf16(f.hist_bin_hz);
-    for (int i = 0; i < 8; i++) v.tones[i] = i < v.ntlist ? slf16(f.tones_hz[i]) : 0;
+    for (int i = 0; i < 8; i++) v.tones[i] = i < static_cast<int>(n_ntlist) ? slf16(f.tones_hz[i]) : 0;
     v.nbaud = f.nbaud < 3 ? f.nbaud : 3;
-    for (int i = 0; i < v.nbaud; i++) {
+    const uint8_t n_nbaud = v.nbaud;
+    for (int i = 0; i < static_cast<int>(n_nbaud); i++) {
         v.baud[i] = lf16(f.baud[i].hz);
         v.baud_hdb[i] = hdb(f.baud[i].db);
         v.baud_src = static_cast<uint8_t>(v.baud_src | ((f.baud_src[i] & 3u) << (2 * i)));
@@ -480,12 +538,14 @@ inline void pack(const F& f, uint16_t groups, uint8_t tag, FeatureVector& v) {
     v.period = lf16(f.period_ms);
     v.period_cv_milli = umilli(f.period_cv);
     v.nenvp = f.nenvp < 3 ? f.nenvp : 3;
-    for (int i = 0; i < v.nenvp; i++) {
+    const uint8_t n_nenvp = v.nenvp;
+    for (int i = 0; i < static_cast<int>(n_nenvp); i++) {
         v.envp[i] = lf16(f.envp[i].hz);
         v.envp_milli[i] = umilli(f.envp[i].db);
     }
     v.nacf = f.nacf < 3 ? f.nacf : 3;
-    for (int i = 0; i < v.nacf; i++) {
+    const uint8_t n_nacf = v.nacf;
+    for (int i = 0; i < static_cast<int>(n_nacf); i++) {
         v.acf[i] = lf16(f.acf[i].hz);
         v.acf_r4[i] = ur4(f.acf[i].db);
     }
@@ -496,26 +556,32 @@ inline void pack(const F& f, uint16_t groups, uint8_t tag, FeatureVector& v) {
     v.sweep_slope = slf16(f.sweep_slope * 1e-3f);
     v.sweep_frac_milli = umilli(f.sweep_frac);
     v.nam = f.nam < 3 ? f.nam : 3;
+    const uint8_t n_nam = v.nam;
     v.nfm = f.nfm < 3 ? f.nfm : 3;
-    for (int i = 0; i < v.nam; i++) {
+    const uint8_t n_nfm = v.nfm;
+    for (int i = 0; i < static_cast<int>(n_nam); i++) {
         v.am_tone[i] = lf16(f.am_tones[i].hz);
         v.am_hdb[i] = hdb(f.am_tones[i].db);
     }
-    for (int i = 0; i < v.nfm; i++) {
+    for (int i = 0; i < static_cast<int>(n_nfm); i++) {
         v.fm_tone[i] = lf16(f.fm_tones[i].hz);
         v.fm_hdb[i] = hdb(f.fm_tones[i].db);
     }
     v.ncb = f.ncb < kMaxBaud ? f.ncb : kMaxBaud;
-    for (int i = 0; i < v.ncb; i++) {
+    const uint8_t n_ncb = v.ncb;
+    for (int i = 0; i < static_cast<int>(n_ncb); i++) {
         v.cb_hdb[i] = hdb(f.cb[i].score);
         v.cbl_hdb[i] = hdb(f.cbl[i]);
     }
     v.ncl = f.ncl < kMaxLag ? f.ncl : kMaxLag;
-    for (int i = 0; i < v.ncl; i++) v.cl_r4[i] = f.cl[i].score < 0.0f ? kLagNone : sat16(10000.0f * f.cl[i].score);
+    const uint8_t n_ncl = v.ncl;
+    for (int i = 0; i < static_cast<int>(n_ncl); i++) v.cl_r4[i] = f.cl[i].score < 0.0f ? kLagNone : sat16(10000.0f * f.cl[i].score);
     v.nct = f.nct < kMaxTone ? f.nct : kMaxTone;
-    for (int i = 0; i < v.nct; i++) v.ct_hdb[i] = hdb(f.ct[i].db);
+    const uint8_t n_nct = v.nct;
+    for (int i = 0; i < static_cast<int>(n_nct); i++) v.ct_hdb[i] = hdb(f.ct[i].db);
     v.ncs = f.ncs < kMaxSync ? f.ncs : kMaxSync;
-    for (int i = 0; i < v.ncs; i++) {
+    const uint8_t n_ncs = v.ncs;
+    for (int i = 0; i < static_cast<int>(n_ncs); i++) {
         SyncScore& s = v.cs[i];
         s.score_milli = f.cs[i].score < 0.0f ? kScoreNone : milli(f.cs[i].score);
         s.hits = f.cs[i].hits;
@@ -530,7 +596,7 @@ inline void pack(const F& f, uint16_t groups, uint8_t tag, FeatureVector& v) {
  * produced it (null: left 0). The enum fields are assigned through E, the
  * target's own enum types (decltype). */
 template <class F>
-inline void unpack(const FeatureVector& v, const MeasureRequest* req, F& f) {
+SIGDET_FV_COLD inline void unpack(const FeatureVector& v, const MeasureRequest* req, F& f) {
     using FamT = decltype(f.family);
     using ShpT = decltype(f.shape);
     using DomT = decltype(f.domain);
