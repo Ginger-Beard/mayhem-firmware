@@ -31,7 +31,7 @@ An app folder may also hold an `lto.txt` (its content is not read). In the build
 
 ## Debug features: `EXTAPP_DEBUG`
 
-Views, logs and switches meant for development or for device tests are compiled only when CMake is run with `-DEXTAPP_DEBUG=ON` (off by default, so a release build carries none of them). The option defines `EXTAPP_DEBUG=1` for the external app sources; an app wraps such code in `#if EXTAPP_DEBUG` (treat a missing definition as 0) and leaves out the menu entries that lead to it.
+Views, logs and switches meant for development or for device tests are compiled only when CMake is run with `-DEXTAPP_DEBUG=ON` (off by default, so a release build carries none of them). The option defines `EXTAPP_DEBUG=1` for every application source (`ui_navigation.cpp` includes the headers of the apps built in, so a class must look the same everywhere); an app wraps such code in `#if EXTAPP_DEBUG` (treat a missing definition as 0) and leaves out the menu entries that lead to it.
 
 ## Adding a new external app
 
