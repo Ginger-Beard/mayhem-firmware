@@ -4144,7 +4144,11 @@ void DetailView::refresh() {
             line(4).s("valid: ").s(sig_valid_name(r.valid));
         }
         line(8).s("frames ").d(e->frames).s(" first ").d(main_.now_s() - e->first_s).s("s ago");
-        if (c && nb && e->why < c->nnb && !lines_[9].text[0]) {
+#if SIGDET_DEBUG
+        if (c && nb && e->why < c->nnb && !lines_[9].text[0]) { /* (line 9: the measure park's runner-up) */
+#else
+        if (c && nb && e->why < c->nnb) {
+#endif
             if (const auto* seg = main_.band_segment(nb_key_khz(c->nb[e->why], e->mac))) {
                 line(9).s("Band plan: ").s(seg->label);
                 lines_[9].color = Color::cyan();
