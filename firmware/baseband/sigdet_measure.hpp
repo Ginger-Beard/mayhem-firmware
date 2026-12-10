@@ -28,33 +28,39 @@
  * The algorithms are the PC measurement core's (mayhem-build sigid_host
  * sigid_measure.hpp, Measurer<M4Traits>), ported as they are; the host tests
  * run this file against that core on the same samples. What differs is
- * memory and the input:
- * - Two phases, as the park's time slices: locate (averaged spectrum at the
- *   input rate: noise floor, occupied band, centre, working rate), then
- *   measure (NCO to the centre, up to kMaxStages half-bands to a working rate
- *   of >= 4 x the located width, every blind feature). The confirm phase
- *   (refine grid, the request's rates, lags, tones and SYNC templates) is a
- *   later step.
- * - Measured so far: M1 presence and floor, M2 widths and shape (and the
- *   carrier comb), M3 envelope kurtosis, discriminator kurtosis, deviation
- *   and the y^1 line, M4 tones and shift, M5 blind symbol rate (and the
- *   keying rate of M7's runs), M7 bursts, period and envelope periodicity,
- *   the slow-sweep track, and the family decision over those. Not yet: M6
- *   power law, M8 autocorrelation, M9 fast chirp, M10 demodulated tones (the
- *   family logic sees them as absent, as the PC core does for a weak line).
- * - Device input (Config::cic_r > 0): the meter's 4-sums through a 3rd
- *   order CIC by R (Park below), so the averaged spectra are equalised by the
- *   4-sum's and the CIC's droop before they are analysed.
+ * memory, time and the input:
+ * - Real time only for what must be: on the device (Park below) the 4-sum
+ *   and CIC, the locate slice (averaged spectrum at the input rate: noise
+ *   floor, occupied band, centre, working rate) and the capture slice (NCO
+ *   to the centre, up to kMaxStages half-bands to a working rate of >= 4 x
+ *   the located width) into a store of working-rate samples. Every feature
+ *   is measured after the park from the store (measure(): two passes and
+ *   the analysis), so the park cannot fall behind its input (the preview
+ *   measured everything per sample and needed 133-156 % of the M4).
+ * - Measured: M1 presence and floor, M2 widths and shape (and the carrier
+ *   comb), M3 envelope kurtosis, discriminator kurtosis, deviation and the
+ *   y^1 line, M4 tones and shift, M5 blind symbol rate (and the keying rate
+ *   of M7's runs), M7 bursts, period and envelope periodicity, M9 fast
+ *   chirp and slow sweep, M10 blind demodulated tones (FM and AM audio),
+ *   the family decision over those; the confirm stage with the request's
+ *   list: refined rate, the request's rates (and the OFDM lag product's line
+ *   at each), targeted lags (M8), demodulated tones (M10), SYNC slicers
+ *   (M11), symbol-synchronous levels. Not in phase 1: M6 power law and the
+ *   blind M8 autocorrelation (the family logic sees them as absent, as the
+ *   PC core does for a weak line).
+ * - Device input (Config::cic_r > 0): the averaged spectra are equalised by
+ *   the 4-sum's and the CIC's droop before they are analysed.
  * - Every analysis temporary of the PC core that was on the stack (7 KB in
- *   analyse_blocks) lives in the PSD frame and transition frame buffers,
- *   which are dead once a phase ends: the baseband thread has a 4 KB stack.
+ *   analyse_blocks) and the per-pass buffers share one region (MeasBufs::t):
+ *   the baseband thread has a 4 KB stack.
  * - Device artefacts (the receiver's own lines: LO line, clock harmonics,
  *   the USB-frame comb) come with the request (fv::ArtefactSpec, decoded to
  *   Artefacts below) and are used as the PC core uses its ArtefactSet: RF
- *   lines masked in the spectra and notched in time, the LO line's complex
- *   mean removed, blind symbol-rate candidates on a mod line dropped. The
- *   PC's uses in M8 (lags), M10 (demodulated tones) and confirm come with
- *   those measurements (TODO markers where they go).
+ *   lines masked in the spectra (in locate with their window skirts) and
+ *   notched at the working rate, the LO line's complex mean removed, blind
+ *   symbol-rate candidates, blind demodulated tones, the request's rates and
+ *   tones on a mod line dropped. The PC's use in the blind M8 lags waits for
+ *   that measurement (TODO marker).
  *
  * Header only, no ChibiOS, no heap, float only, no libm. */
 
@@ -212,6 +218,53 @@ struct Artefacts {
     /* TODO(M8): lag_hit() (a blind ACF lag at 1..16 periods of a mod line) with the blind lags */
 };
 
+/* The request's confirm list decoded (what the class file's rules covering
+ * the frequency ask for): candidate symbol rates, autocorrelation lags,
+ * demodulated tones and SYNC templates (the PC core's ConfirmT). */
+struct ConfList {
+    struct Sync {
+        uint64_t pat, pat_inv; /* the template and the other polarity */
+        float rate, min;       /* Bd; hit threshold, share of symbols agreeing */
+        uint8_t nsym, levels, code, demod;
+    };
+    uint8_t nb{0}, nl{0}, nt{0}, ns{0};
+    float baud[fv::kMaxBaud]{};
+    float lag_ms[fv::kMaxLag]{};
+    float tone_hz[fv::kMaxTone]{};
+    uint8_t tone_at[fv::kMaxTone]{};
+    Sync sync[fv::kMaxSync]{};
+
+    /* the request's lists, counts clamped; a template with a bad length or
+     * level count is left out */
+    SIGDET_MS_COLD void decode(const fv::MeasureRequest& r) {
+        *this = ConfList{};
+        for (int i = 0; i < r.nb && i < fv::kMaxBaud; ++i)
+            if (r.baud[i]) baud[nb++] = fv::lf16_value(r.baud[i]);
+        for (int i = 0; i < r.nl && i < fv::kMaxLag; ++i)
+            if (r.lag[i]) lag_ms[nl++] = fv::lf16_value(r.lag[i]);
+        for (int i = 0; i < r.nt && i < fv::kMaxTone; ++i)
+            if (r.tone[i]) {
+                tone_hz[nt] = fv::lf16_value(r.tone[i]);
+                tone_at[nt++] = r.tone_at[i];
+            }
+        for (int i = 0; i < r.ns && i < fv::kMaxSync; ++i) {
+            const fv::SyncSpec& q = r.sync[i];
+            const int bits = q.levels == 4 ? 2 * q.nsym : q.nsym;
+            if ((q.levels != 2 && q.levels != 4) || q.nsym == 0 || bits > 64 || !q.rate) continue;
+            Sync& t = sync[ns++];
+            const uint64_t mask = bits >= 64 ? ~0ull : ((1ull << bits) - 1ull);
+            t.pat = q.pat & mask;
+            t.pat_inv = ~q.pat & mask; /* 4 levels: level 3 - l is l ^ 3 */
+            t.rate = fv::lf16_value(q.rate);
+            t.min = static_cast<float>(q.min_pct) / 100.0f;
+            t.nsym = q.nsym;
+            t.levels = q.levels;
+            t.code = q.code;
+            t.demod = q.demod;
+        }
+    }
+};
+
 class Engine {
    public:
     static constexpr int kFft = 1024;   /* PSD frames (adaptive, <=), locate */
@@ -224,14 +277,29 @@ class Engine {
      * (the next would be under min_fs_w), as the PC core's cascade does */
     static constexpr int kMaxStages = 7;
     static constexpr int kNFft = 2 * kBaud; /* scratch floats (the PC core's max transform) */
-    static constexpr uint16_t kGroups = fv::G_SPEC | fv::G_DISC | fv::G_BAUD | fv::G_BLOCKS | fv::G_FAMILY;
+    static constexpr int kChirpBlk = 256;   /* M9: 256-sample blocks of the delay-multiply angle */
+    static constexpr int kChN = 5;          /* M9: delays 2, 4, 8, 16, 32 */
+    static constexpr int kAcf = 1024;       /* confirm: the targeted lags' delay line (lags < kAcf working samples) */
+    static constexpr int kGrid = 61;        /* confirm: the refine grid around the strongest blind rate */
+    static constexpr int kTonePts = 11;     /* confirm: a tone's 3 centre and 8 reference Goertzels */
+    static constexpr int kMaLens = 7;       /* confirm: the slicers' moving averages of 1, 2, 4, ... 64 */
+    static constexpr int kSymBins = 48;     /* confirm: symbol-synchronous histogram */
+    static constexpr int kSymPh = 8;        /* confirm: clock phases a symbol */
+    /* confirm: a line test (rates, tones) needs kConfMinOn on-samples, a
+     * SYNC template's symbol shares kConfMinSym decided symbols (fewer read
+     * a different value whenever one sample crosses the gate) */
+    static constexpr uint32_t kConfMinOn = 1024;
+    static constexpr uint32_t kConfMinSym = 64;
+    static constexpr uint16_t kGroups = fv::G_SPEC | fv::G_DISC | fv::G_BAUD | fv::G_BLOCKS | fv::G_CHIRP | fv::G_AUDIO | fv::G_FAMILY;
 
     struct Config {
         float fs = 0.0f;         /* input rate */
         float min_fs_w = 2000.0f; /* lowest working rate */
-        float expect_s = 1.0f;   /* expected length of the measure phase (sizes frames and blocks) */
+        float expect_s = 1.0f;   /* length of the measured stretch (sizes frames and blocks) */
         uint32_t cic_r = 0;      /* device input: CIC decimation of the 1 Msps 4-sums, droop equalised; 0 none */
+        int locate_skip = 0;     /* locate: input frames skipped after each transformed one (the M4's budget at high rates) */
         Artefacts art{};         /* the receiver's own lines; empty = none */
+        ConfList conf{};         /* the request's confirm list */
     };
 
     void configure(const Config& c) {
@@ -242,44 +310,43 @@ class Engine {
     float centre_hz() const { return centre_; }
     const Result& result() const { return f_; }
     bool located() const { return loc_.found; }
+    /* after end_locate(): the expected power of a working-rate sample, and
+     * its noise part (normalised units: the input's mean power is 1) */
+    float working_power() const { return w_pow_; }
+    float working_noise() const { return nw_; }
+    /* the stored samples' quantisation noise (normalised units a working
+     * sample), added to the noise floor of the gate and the blocks; and the
+     * measured stretch's length; both before measure() */
+    void set_quant_noise(float q) { q_noise_ = q; }
+    void set_expect_s(float s) { cfg_.expect_s = s; }
 
-    /* ---------------------------------------------------------------- locate */
+    /* ---------------------------------------------------------------- locate (real time, input rate) */
     SIGDET_MS_COLD void begin_locate() {
         phase_ = LOCATE;
         n_psd_ = kFft;
         psd_reset();
+        psd_skip_ = 0;
         loc_pow_.reset();
         loc_re_.reset();
         loc_im_.reset();
         loc_n_ = 0;
         dc_iq_ = {0.0f, 0.0f};
-        /* RF artefact lines inside the input band: adaptive notches (a clock
-         * harmonic left in the time-domain stream after the spectral mask
-         * reaches the discriminator, envelope and rate features) */
-        nnotch_ = 0;
-        for (int i = 0; i < cfg_.art.nrf && nnotch_ < fv::kArtNotch; ++i)
-            if (std::fabs(cfg_.art.rf[i].hz) < 0.49f * cfg_.fs) {
-                notch_[nnotch_].rot.set(cfg_.art.rf[i].hz, cfg_.fs);
-                notch_[nnotch_].m = {0.0f, 0.0f};
-                notch_[nnotch_].first = true;
-                ++nnotch_;
-            }
+        q_noise_ = 0.0f;
+        conf_done_ = false;
     }
 
-    SIGDET_MS_NOINLINE void push(cpx x) {
-        if (phase_ == LOCATE) {
-            if (nnotch_) x = notch(x);
-            loc_pow_.add(cmag2(x));
-            loc_re_.add(x.re);
-            loc_im_.add(x.im);
-            ++loc_n_;
-            psd_push(x);
-        } else if (phase_ == MEASURE) {
-            front(x);
-        }
-    }
-    void feed(const cpx* x, int n) {
-        for (int i = 0; i < n; ++i) push(x[i]);
+    /* ~95 instructions an input sample with every frame transformed (the
+     * 1024-point FFT amortised: ~65 k instructions a frame), ~40 with three
+     * frames of four skipped */
+    SIGDET_MS_NOINLINE void push_locate(cpx x) {
+        loc_pow_.add(cmag2(x));
+        loc_re_.add(x.re);
+        loc_im_.add(x.im);
+        ++loc_n_;
+        if (psd_skip_ > 0)
+            --psd_skip_;
+        else if (psd_push(x))
+            psd_skip_ = cfg_.locate_skip * n_psd_;
     }
 
     SIGDET_MS_COLD void end_locate() {
@@ -294,11 +361,14 @@ class Engine {
         const float pdc = cmag2(dc_iq_);
         g_ = mean_pow - pdc > 1e-30f ? 1.0f / std::sqrt(mean_pow - pdc) : 1.0f;
         centred_psd(n, 0.0f, bin);
+        skirt_mask(n, 0.0f, bin);
         /* the whole input band minus its outer 2 % (device: 10 %, where the
          * CIC's droop and aliasing are largest) */
         const int edge = static_cast<int>((cfg_.cic_r ? 0.10f : 0.02f) * static_cast<float>(n));
         analyse_band(n, edge, n - edge, psd_frames_, loc_);
-        mask_fill(n, loc_.floor);
+        /* (no mask_fill: the measure phase starts a new spectrum, and the
+         * working band's power below includes the artefact lines, which are
+         * notched only after the park) */
         float obw, centre;
         if (loc_.found) {
             const float f1 = idx_freq(loc_.k1, n, bin, 0.0f) - 0.5f * bin;
@@ -319,97 +389,96 @@ class Engine {
         while (s < kMaxStages && cfg_.fs / static_cast<float>(1 << (s + 1)) >= need) ++s;
         stages_ = s;
         fs_w_ = cfg_.fs / static_cast<float>(1 << s);
+        nw_ = loc_floor_norm_ * fs_w_ / cfg_.fs;
+        if (!(nw_ > 1e-12f)) nw_ = 1e-12f;
+        /* the power the working band will carry: the averaged spectrum over
+         * centre +- fs_w / 2 (white noise of per-sample power s2 reads s2 a bin) */
+        float wp = 0.0f;
+        for (int i = 0; i < n; ++i)
+            if (std::fabs(idx_freq(i, n, bin, 0.0f) - centre_) < 0.5f * fs_w_) wp += m_.pc[i];
+        w_pow_ = wp * g_ * g_ / static_cast<float>(n);
+        if (w_pow_ < nw_) w_pow_ = nw_;
         phase_ = IDLE;
     }
 
-    /* ---------------------------------------------------------------- measure */
-    SIGDET_MS_COLD void begin_measure() {
-        phase_ = MEASURE;
+    /* ---------------------------------------------------------------- capture (real time) */
+    /* The front end: the LO line removed, normalised, the NCO to the located
+     * centre, the half-band cascade to the working rate. ~30 instructions an
+     * input sample plus ~35 for the first half-band stage and half that for
+     * each further one. */
+    SIGDET_MS_COLD void begin_capture() {
+        phase_ = CAPTURE;
         nco_.set(centre_, cfg_.fs);
         dec_.set_stages(stages_);
-        const float samples_w = cfg_.expect_s * fs_w_;
-        int np = 256;
-        while (np * 2 <= kFft && static_cast<float>(np * 2) * 12.0f <= samples_w) np *= 2;
-        n_psd_ = np;
-        psd_reset();
-        nframepk_ = 0;
-        amc_ = {0, 0};
-        amn_ = 0;
-        blk_len_ = iceil(samples_w / static_cast<float>(kBlocks));
-        if (blk_len_ < 1) blk_len_ = 1;
-        nblk_ = 0;
-        blk_cnt_ = 0;
-        blk_acc_ = 0;
-        /* the filters' start-up transient (half-band cascade + channel filter,
-         * from zero state) is not a burst */
-        blk_skip_ = 2 * kChTaps + 64;
-        nw_ = loc_floor_norm_ * fs_w_ / cfg_.fs;
-        if (!(nw_ > 1e-12f)) nw_ = 1e-12f;
-        ch_design();
-        ch_reset();
-        const float tau = 32.0f;
-        gate_a_ = 1.0f / tau;
-        gate_thr_ = nw_ * ch_g2_ * (1.0f + 3.0f / std::sqrt(tau));
-        ps_ = 0.0f;
-        on_lvl_ = 0.0f;
-        on_n_ = 0;
-        on_run_ = 0;
-        tf_pos_ = 0;
-        tf_mean_ = 0.0f;
-        std::memset(tf_ring_, 0, sizeof(tf_ring_));
-        n_on_ = n_tot_ = 0;
-        e1_.reset();
-        e2_.reset();
-        H_ = 0.6f * loc_obw_;
-        if (H_ < 2.0f) H_ = 2.0f;
-        ls1_ = clampi(iround(fs_w_ / (2.0f * loc_obw_)), 1, 32);
-        ls2_ = clampi(4 * ls1_, 1, 128);
-        ls3_ = clampi(16 * ls1_, 1, 128);
-        disc_reset();
-        std::memset(hist1_, 0, sizeof(hist1_));
-        std::memset(hist2_, 0, sizeof(hist2_));
-        std::memset(hist3_, 0, sizeof(hist3_));
-        for (Acc& a : dm_) a.reset();
-        bd_fill_ = bd_frames_ = 0;
-        std::memset(bd_acc_f_, 0, sizeof(bd_acc_f_));
-        std::memset(bd_acc_e_, 0, sizeof(bd_acc_e_));
+    }
+    bool capture(cpx x, cpx& y) {
+        const cpx v = nco_.mix(cscale({x.re - dc_iq_.re, x.im - dc_iq_.im}, g_));
+        return dec_.push(v, y);
     }
 
-    /* The analysis of the measure phase: fills result(). ~2-5 ms on the M4
-     * (once a park, after its last sample), so built for size. */
-    SIGDET_MS_COLD void end_measure() {
-        f_ = Result{};
+    /* ---------------------------------------------------------------- measure (end of park) */
+    /* Every blind feature from the n working-rate samples src(0..n-1) (cpx
+     * src(uint32_t)): pass A, the averaged spectrum; pass B, everything else;
+     * then the analysis (result()). The PC core runs the same per-sample
+     * code in one streaming pass. */
+    template <class Src>
+    SIGDET_MS_COLD void measure(const Src& src, uint32_t n) {
+        begin_measure();
+        notch_reset();
+        for (uint32_t i = 0; i < n; ++i) pass_a(src(i));
+        notch_reset();
+        for (uint32_t i = 0; i < n; ++i) pass_b(src(i));
+        end_measure_main();
+        /* the demodulated audio (M10) and the fast chirp (M9): one pass each
+         * (their buffers share pass A's region), the channel filter, gate and
+         * discriminator recomputed from the same start, so every value equals
+         * the PC core's single pass; analysed at once */
         Result& F = f_;
-        F.version = fv::kVersion;
-        F.fs_in = cfg_.fs;
-        F.fs_w = fs_w_;
-        F.centre_hz = centre_;
-        F.dur_s = static_cast<float>(n_tot_) / fs_w_;
-        F.baud_res_hz = fs_w_ / static_cast<float>(kBaud);
-        F.on_frac = n_tot_ ? static_cast<float>(n_on_) / static_cast<float>(n_tot_) : 0.0f;
-        analyse_spectrum(F);
-        analyse_disc(F);
-        analyse_blocks(F);
-        analyse_envelope(F);
-        analyse_line(F);
-        analyse_sweep(F);
-        analyse_baud(F);
-        decide_tones(F);
+        core_reset();
+        au_reset();
+        for (uint32_t i = 0; i < n; ++i) pass_c(src(i));
+        analyse_audio(F);
+        core_reset();
+        chirp_reset();
+        for (uint32_t i = 0; i < n; ++i) pass_d(src(i));
+        analyse_fast_chirp(F);
         decide_family(F);
         if (ms_.found) carrier_comb(F, ms_, F.bin_hz); /* last: uses scratch */
         F.valid = 1;
         phase_ = IDLE;
     }
 
-    /* The feature vector of the last end_measure(). */
-    SIGDET_MS_COLD void pack(uint8_t tag, fv::FeatureVector& v) const {
-        fv::pack(f_, kGroups, tag, v);
+    /* The feature vector of the last measurement; dropped: the park lost
+     * input buffers (fv::G_DROP: the M0 must not match it). */
+    SIGDET_MS_COLD void pack(uint8_t tag, bool dropped, fv::FeatureVector& v) const {
+        uint16_t g = kGroups;
+        if (conf_done_) g |= fv::G_CBAUD | fv::G_SYM; /* as the PC core's host_groups() */
+        if (f_.ncl) g |= fv::G_LAGS;
+        if (f_.nct) g |= fv::G_CTONES;
+        if (f_.ncs) g |= fv::G_SYNC;
+        if (dropped) g |= fv::G_DROP;
+        fv::pack(f_, g, tag, v);
+    }
+
+    /* ---------------------------------------------------------------- confirm (end of park) */
+    /* The confirm stage over the same stored samples (after measure()): the
+     * refine grid around the strongest blind rate, the request's rates
+     * (and the OFDM lag product's line at each), lags, tones and SYNC
+     * templates, the symbol-synchronous levels; then the tones and the
+     * family once more (the PC core's begin_confirm() / finish()). */
+    template <class Src>
+    SIGDET_MS_COLD void confirm(const Src& src, uint32_t n) {
+        begin_confirm();
+        for (uint32_t i = 0; i < n; ++i) pass_conf(src(i));
+        finish_confirm();
     }
 
    private:
     enum Phase : uint8_t { IDLE,
                            LOCATE,
-                           MEASURE };
+                           CAPTURE,
+                           MEASURE,
+                           CONFIRM };
 
     struct BandInfo {
         bool found = false;
@@ -426,6 +495,41 @@ class Engine {
         float ivl[kRunMax];
         float allr[2 * kRunMax];
         float tmp[2 * kRunMax];
+    };
+
+    /* The buffers of locate and measure. The measure phase runs as two
+     * passes over the stored working-rate samples (A: the spectrum; B: the
+     * channel filter, gate, blocks, discriminator and the transition /
+     * envelope spectrum), so the PSD frame of pass A, pass B's frame and ring
+     * and every end-of-phase temporary share one region (t). */
+    struct MeasBufs {
+        float pc[kFft];          /* the PSD accumulator, centred in place into the analysed spectrum */
+        uint32_t msk[kFft / 32]; /* bins on an RF artefact line (the PC core's !valid_) */
+        float framepk[kFramePk];
+        float bd_acc_f[kBaud / 2 + 1], bd_acc_e[kBaud / 2 + 1];
+        uint8_t blk[kBlocks];
+        union {
+            cpx psd_buf[kFft]; /* locate, pass A */
+            struct {
+                cpx bd_buf[kBaud];
+                float tf_ring[256];
+            } b;                 /* pass B */
+            BlockTmp bt;         /* end of measure: analyse_blocks */
+            float ltmp[512];     /* local_line_db */
+            float sm[kHist];     /* hist_peaks */
+            float scratch[kNFft];
+            struct {
+                cpx buf[kBaud];
+                float acc_f[kBaud / 2 + 1], acc_a[kBaud / 2 + 1];
+                float scr[kBaud / 2];
+            } au; /* pass C: the FM (discriminator) and AM (|y|) audio pair spectrum */
+            struct {
+                cpx ych[64];
+                cpx z1h[kChN][32];
+                float ang[kChN][kChirpBlk];
+                float scr[kChirpBlk];
+            } chp; /* pass D: the delay-multiply chirp */
+        } t;
     };
 
     Config cfg_{};
@@ -450,22 +554,60 @@ class Engine {
         bool first = true;
     };
     Notch notch_[fv::kArtNotch]{};
+    float notch_hz_[fv::kArtNotch]{}; /* working-band offsets of the notched lines */
     int nnotch_{0};
+    float w_pow_{1.0f}, q_noise_{0.0f};
     BandInfo loc_{}, ms_{};
     float loc_obw_{1.0f}, loc_floor_norm_{0.0f};
 
-    /* PSD: the frame buffer is the end-of-phase scratch (blocks' runs, the
-     * local line's neighbours, the histogram smoothing) */
-    int n_psd_{256}, psd_fill_{0}, psd_frames_{0};
-    union {
-        cpx psd_buf_[kFft];
-        BlockTmp bt_;
-        float ltmp_[512];
-        float sm_[kHist];
+    int n_psd_{256}, psd_fill_{0}, psd_frames_{0}, psd_skip_{0};
+    /* a SYNC template's slicer: kSymPh clock phases, each a shift register
+     * of decided symbols */
+    struct Slicer {
+        float sps;
+        bool usable;
+        int ma;
+        float next[kSymPh];
+        uint64_t hist[kSymPh];
+        uint16_t cnt[kSymPh];
+        uint8_t prev[kSymPh];
+        float best;
+        uint16_t hits;
+        uint32_t idx;
+        uint32_t evals; /* template comparisons over all clock phases */
+        uint32_t sc[4]; /* decided symbols per level (phase 0) */
     };
-    float pc_[kFft]{}; /* the PSD accumulator, centred in place into the analysed spectrum */
-    uint32_t msk_[kFft / 32]{}; /* bins on an RF artefact line (the PC core's !valid_) */
-    float framepk_[kFramePk]{};
+
+    /* The confirm stage's buffers: measure's are dead by then (the results
+     * are in f_), so they share the space (decide_tones() at the end uses
+     * MeasBufs::t.sm again, after every value below has been read). */
+    struct ConfBufs {
+        cpx lag[kAcf]; /* the targeted lags' delay line */
+        SegGoertzel grid[kGrid], grid_ref[8];
+        SegGoertzel cbg_f[fv::kMaxBaud][7], cbg_e[fv::kMaxBaud][7], cbg_l[fv::kMaxBaud][7];
+        Goertzel tone1[fv::kMaxTone][kTonePts], tone2[fv::kMaxTone][kTonePts];
+        Slicer sl[fv::kMaxSync];
+        float sym_h[kSymPh][kSymBins], sym_acc[kSymBins], sym_next[kSymPh];
+        float raw_ring[128], ma_sum[kMaLens];
+    };
+
+    union {
+        MeasBufs m_;
+        ConfBufs c_;
+    };
+
+    /* confirm state */
+    bool conf_done_{false};
+    bool grid_on_{false}, sym_on_{false};
+    uint8_t grid_src_{0};
+    int ncb_{0}, ncl_{0}, nct_{0}, ncs_{0};
+    float grid_b0_{0}, grid_step_{0}, lagsym_{0}, sym_sps_{0};
+    int seg_len_{1}, seg_cnt_{0}, lag_pos_{0}, raw_pos_{0}, sym_cnt_{0}, sym_segs_{0};
+    int lag_n_[fv::kMaxLag]{};
+    cpx lag_acc_[fv::kMaxLag]{};
+    Acc lag_p0_[fv::kMaxLag]{}, lag_p1_[fv::kMaxLag]{};
+    uint32_t cn_on_{0}, cn_tot_{0}, cidx_{0};
+    float thr_mid_{0}, thr_out_{0.5f};
     int nframepk_{0};
     cpx amc_{0, 0};
     float amn_{0};
@@ -478,7 +620,6 @@ class Engine {
     float ch_g2_{1.0f};
 
     /* blocks */
-    uint8_t blk_[kBlocks]{};
     int nblk_{0}, blk_len_{1}, blk_cnt_{0}, blk_skip_{0};
     float blk_acc_{0};
 
@@ -486,7 +627,6 @@ class Engine {
     float nw_{1e-12f}, ps_{0}, gate_a_{0.03f}, gate_thr_{0};
     float on_lvl_{0.0f};
     uint32_t on_n_{0}, on_run_{0};
-    float tf_ring_[256]{};
     float tf_mean_{0.0f};
     int tf_pos_{0};
     uint32_t n_on_{0}, n_tot_{0};
@@ -503,16 +643,547 @@ class Engine {
     float hist1_[kHist]{}, hist2_[kHist]{}, hist3_[kHist]{};
     Acc dm_[4]{};
 
-    /* transition + envelope pair spectrum; its frame buffer is the analyses'
-     * scratch (kNFft floats) */
-    union {
-        cpx bd_buf_[kBaud];
-        float scratch_[kNFft];
-    };
-    float bd_acc_f_[kBaud / 2 + 1]{}, bd_acc_e_[kBaud / 2 + 1]{};
+    /* transition + envelope pair spectrum */
     int bd_fill_{0}, bd_frames_{0};
 
     float key_rate_{0};
+
+    /* M10 audio pair and M9 chirp (passes C and D) */
+    int au_fill_{0}, au_frames_{0};
+    Acc zsum_re_[kChN]{}, zsum_im_[kChN]{}, zabs_[kChN]{};
+    cpx zb_[kChN]{};
+    int zb_cnt_{0}, ych_pos_{0};
+    int nang_[kChN]{};
+
+    /* ---------------------------------------------------------------- measure */
+    SIGDET_MS_COLD void begin_measure() {
+        phase_ = MEASURE;
+        /* RF artefact lines inside the working band: adaptive notches at the
+         * working rate (a clock harmonic left in the time-domain stream after
+         * the spectral mask reaches the discriminator, envelope and rate
+         * features; outside the band the half-bands have removed it) */
+        nnotch_ = 0;
+        for (int i = 0; i < cfg_.art.nrf && nnotch_ < fv::kArtNotch; ++i)
+            if (std::fabs(cfg_.art.rf[i].hz - centre_) < 0.49f * fs_w_) notch_hz_[nnotch_++] = cfg_.art.rf[i].hz - centre_;
+        const float samples_w = cfg_.expect_s * fs_w_;
+        int np = 256;
+        while (np * 2 <= kFft && static_cast<float>(np * 2) * 12.0f <= samples_w) np *= 2;
+        n_psd_ = np;
+        psd_reset();
+        nframepk_ = 0;
+        amc_ = {0, 0};
+        amn_ = 0;
+        blk_len_ = iceil(samples_w / static_cast<float>(kBlocks));
+        if (blk_len_ < 1) blk_len_ = 1;
+        nblk_ = 0;
+        blk_cnt_ = 0;
+        blk_acc_ = 0;
+        /* the filters' start-up transient (half-band cascade + channel filter,
+         * from zero state) is not a burst */
+        blk_skip_ = 2 * kChTaps + 64;
+        nw_ = loc_floor_norm_ * fs_w_ / cfg_.fs;
+        if (!(nw_ > 1e-12f)) nw_ = 1e-12f;
+        nw_ += q_noise_; /* the stored samples' quantisation (device), white like the receiver's noise */
+        ch_design();
+        ch_reset();
+        const float tau = 32.0f;
+        gate_a_ = 1.0f / tau;
+        gate_thr_ = nw_ * ch_g2_ * (1.0f + 3.0f / std::sqrt(tau));
+        ps_ = 0.0f;
+        on_lvl_ = 0.0f;
+        on_n_ = 0;
+        on_run_ = 0;
+        tf_pos_ = 0;
+        tf_mean_ = 0.0f;
+        std::memset(m_.t.b.tf_ring, 0, sizeof(m_.t.b.tf_ring));
+        n_on_ = n_tot_ = 0;
+        e1_.reset();
+        e2_.reset();
+        H_ = 0.6f * loc_obw_;
+        if (H_ < 2.0f) H_ = 2.0f;
+        ls1_ = clampi(iround(fs_w_ / (2.0f * loc_obw_)), 1, 32);
+        ls2_ = clampi(4 * ls1_, 1, 128);
+        ls3_ = clampi(16 * ls1_, 1, 128);
+        disc_reset();
+        std::memset(hist1_, 0, sizeof(hist1_));
+        std::memset(hist2_, 0, sizeof(hist2_));
+        std::memset(hist3_, 0, sizeof(hist3_));
+        for (Acc& a : dm_) a.reset();
+        bd_fill_ = bd_frames_ = 0;
+        std::memset(m_.bd_acc_f, 0, sizeof(m_.bd_acc_f));
+        std::memset(m_.bd_acc_e, 0, sizeof(m_.bd_acc_e));
+    }
+
+    /* The analysis of passes A and B: fills result() up to the tones. Once a
+     * park, after its last sample, so built for size. */
+    SIGDET_MS_COLD void end_measure_main() {
+        f_ = Result{};
+        Result& F = f_;
+        F.version = fv::kVersion;
+        F.fs_in = cfg_.fs;
+        F.fs_w = fs_w_;
+        F.centre_hz = centre_;
+        F.dur_s = static_cast<float>(n_tot_) / fs_w_;
+        F.baud_res_hz = fs_w_ / static_cast<float>(kBaud);
+        F.on_frac = n_tot_ ? static_cast<float>(n_on_) / static_cast<float>(n_tot_) : 0.0f;
+        analyse_spectrum(F);
+        analyse_disc(F);
+        analyse_blocks(F);
+        analyse_envelope(F);
+        analyse_line(F);
+        analyse_sweep(F);
+        analyse_baud(F);
+        decide_tones(F);
+    }
+
+
+    /* ================================================================ confirm stage */
+    SIGDET_MS_COLD void begin_confirm() {
+        phase_ = CONFIRM;
+        const ConfList& c = cfg_.conf;
+        notch_reset();
+        ch_reset();
+        ps_ = 0.0f;
+        cn_tot_ = cn_on_ = 0;
+        disc_reset();
+        /* refine grid around the strongest blind rate */
+        grid_on_ = f_.nbaud > 0 && f_.baud[0].db >= 4.0f;
+        grid_src_ = f_.nbaud > 0 ? f_.baud_src[0] : 0;
+        grid_b0_ = f_.nbaud > 0 ? f_.baud[0].hz : 0.0f;
+        /* segments of ~1/6 of the stretch (0.25-2 s): grid step a quarter of the segment resolution */
+        float seg_s = clampf(cfg_.expect_s / 6.0f, 0.25f, 2.0f);
+        seg_len_ = static_cast<int>(seg_s * fs_w_);
+        if (seg_len_ < 64) seg_len_ = 64;
+        seg_s = static_cast<float>(seg_len_) / fs_w_;
+        seg_cnt_ = 0;
+        grid_step_ = 0.25f / seg_s;
+        /* at least the blind estimate's interpolation error (~0.3 bin) */
+        const float need = 0.3f * fs_w_ / static_cast<float>(kBaud) / static_cast<float>(kGrid / 2);
+        if (grid_step_ < need) grid_step_ = need;
+        for (int i = 0; i < kGrid; ++i) {
+            const float fq = grid_b0_ + static_cast<float>(i - kGrid / 2) * grid_step_;
+            c_.grid[i].set(fq > 0 ? fq : 1.0f, fs_w_);
+        }
+        static const float kRef[8] = {-0.19f, -0.15f, -0.11f, -0.07f, 0.07f, 0.11f, 0.15f, 0.19f};
+        for (int r = 0; r < 8; ++r) c_.grid_ref[r].set(grid_b0_ * (1.0f + kRef[r]), fs_w_);
+        /* the request's rates: 3 centre points (+-0.4 segment bins) and 4 references */
+        ncb_ = c.nb;
+        for (int i = 0; i < ncb_; ++i) {
+            const float b = c.baud[i];
+            static const float kRel[7] = {0.0f, 0.0f, 0.0f, -0.15f, -0.09f, 0.09f, 0.15f};
+            const float df = 0.4f * fs_w_ / static_cast<float>(seg_len_);
+            for (int k = 0; k < 7; ++k) {
+                const float fq = k == 0 ? b - df : (k == 2 ? b + df : b * (1.0f + kRel[k]));
+                c_.cbg_f[i][k].set(fq, fs_w_);
+                c_.cbg_e[i][k].set(fq, fs_w_);
+                c_.cbg_l[i][k].set(fq, fs_w_);
+            }
+        }
+        /* lags */
+        ncl_ = c.nl;
+        for (int i = 0; i < ncl_; ++i) {
+            const int L = iround(c.lag_ms[i] * 1e-3f * fs_w_);
+            lag_n_[i] = (L >= 1 && L < kAcf) ? L : 0;
+            lag_acc_[i] = {0, 0};
+            lag_p0_[i].reset();
+            lag_p1_[i].reset();
+        }
+        std::memset(c_.lag, 0, sizeof(c_.lag));
+        lag_pos_ = 0;
+        lagsym_ = 0.0f;
+        /* tones */
+        nct_ = c.nt;
+        {
+            float delta = 2.5f / (cfg_.expect_s > 0.1f ? cfg_.expect_s : 0.1f);
+            if (delta < 0.5f) delta = 0.5f;
+            static const float kOff[kTonePts] = {-0.5f, 0.0f, 0.5f, -5, -4, -3, -2, 2, 3, 4, 5};
+            for (int i = 0; i < nct_; ++i)
+                for (int k = 0; k < kTonePts; ++k) {
+                    float fq = c.tone_hz[i] + kOff[k] * delta;
+                    if (fq <= 0.0f) fq = 0.5f * delta;
+                    c_.tone1[i][k].set(fq, fs_w_);
+                    c_.tone2[i][k].set(fq, fs_w_);
+                }
+        }
+        /* SYNC slicers (the device measures IQ: a template on demodulated AM audio is not usable) */
+        ncs_ = c.ns;
+        for (int i = 0; i < ncs_; ++i) {
+            Slicer& sl = c_.sl[i];
+            const ConfList::Sync& t = c.sync[i];
+            sl.sps = t.rate > 0.0f ? fs_w_ / t.rate : 0.0f;
+            sl.usable = sl.sps >= 2.0f && t.nsym > 0 && t.demod == fv::AT_ANY;
+            int L = 1, li = 0;
+            while (li + 1 < kMaLens && static_cast<float>(L * 2) <= 0.4f * sl.sps) {
+                L *= 2;
+                ++li;
+            }
+            sl.ma = li;
+            for (int ph = 0; ph < kSymPh; ++ph) {
+                sl.next[ph] = sl.sps * (static_cast<float>(ph) / static_cast<float>(kSymPh) + 1.0f);
+                sl.hist[ph] = 0;
+                sl.cnt[ph] = 0;
+                sl.prev[ph] = 0;
+            }
+            sl.best = 0.0f;
+            sl.hits = 0;
+            sl.idx = 0;
+            sl.evals = 0;
+            sl.sc[0] = sl.sc[1] = sl.sc[2] = sl.sc[3] = 0;
+        }
+        compute_thresholds();
+        /* symbol-synchronous histograms at the strongest blind rate; a
+         * confirm rate within 1.5 % of it is exact: used instead */
+        sym_on_ = grid_on_ && grid_b0_ > 0.0f && fs_w_ / grid_b0_ >= 2.5f;
+        {
+            float b = grid_b0_;
+            for (int i = 0; i < c.nb; ++i)
+                if (std::fabs(c.baud[i] - grid_b0_) <= 0.015f * grid_b0_) b = c.baud[i];
+            sym_sps_ = sym_on_ ? fs_w_ / b : 0.0f;
+        }
+        std::memset(c_.sym_h, 0, sizeof(c_.sym_h));
+        std::memset(c_.sym_acc, 0, sizeof(c_.sym_acc));
+        for (int ph = 0; ph < kSymPh; ++ph) c_.sym_next[ph] = sym_sps_ * (static_cast<float>(ph) / static_cast<float>(kSymPh) + 1.0f);
+        sym_cnt_ = sym_segs_ = 0;
+        cidx_ = 0;
+        for (int i = 0; i < kMaLens; ++i) c_.ma_sum[i] = 0.0f;
+        std::memset(c_.raw_ring, 0, sizeof(c_.raw_ring));
+        raw_pos_ = 0;
+    }
+
+    /* slicer thresholds from the discriminator histogram: centre = median,
+     * outer = mean |d - c|; two tones: mid between them */
+    SIGDET_MS_COLD void compute_thresholds() {
+        float tot = 0, c = 0;
+        for (int i = 0; i < kHist; ++i) tot += hist1_[i];
+        if (tot <= 0) {
+            thr_mid_ = 0;
+            thr_out_ = 0.5f;
+            return;
+        }
+        thr_mid_ = hist_median(hist1_);
+        for (int i = 0; i < kHist; ++i) {
+            const float v = (static_cast<float>(i) + 0.5f) / static_cast<float>(kHist) * 2.0f - 1.0f;
+            c += hist1_[i] * std::fabs(v - thr_mid_);
+        }
+        thr_out_ = c / tot;
+        if (f_.ntones == 2 && f_.ntlist == 2) thr_mid_ = 0.5f * (f_.tones_hz[0] / H_ + f_.tones_hz[1] / H_);
+    }
+
+    /* per working sample of the confirm pass (the PC core's proc_confirm, IQ);
+     * after the park, so built for size (at -O3 the unrolled Goertzel banks
+     * took 8 KB) */
+    SIGDET_MS_COLD SIGDET_MS_NOINLINE void pass_conf(cpx yin) {
+        if (nnotch_) yin = notch(yin);
+        const cpx y = ch_filter(yin);
+        const float p = cmag2(y);
+        const bool on = gate(p);
+        ++cn_tot_;
+        if (on) ++cn_on_;
+        const float d = disc_raw(y);
+        float ds2;
+        const float ds1 = disc_smooth(d, ds2);
+        const float ds_old = dsh_[(dpos_ - ls1_ + 64) & 63];
+        dsh_[dpos_] = ds1;
+        dpos_ = (dpos_ + 1) & 63;
+        const float tf = on ? sqr(ds1 - ds_old) : 0.0f;
+        const float te = on ? p : 0.0f;
+        if (grid_on_) {
+            const float sg = grid_src_ == 0 ? tf : te;
+            for (SegGoertzel& g : c_.grid) g.push(sg);
+            for (SegGoertzel& g : c_.grid_ref) g.push(sg);
+        }
+        for (int i = 0; i < ncb_; ++i)
+            for (int k = 0; k < 7; ++k) {
+                c_.cbg_f[i][k].push(tf);
+                c_.cbg_e[i][k].push(te);
+                c_.cbg_l[i][k].push(lagsym_); /* the last sample's lag product (below) */
+            }
+        if (++seg_cnt_ >= seg_len_) {
+            seg_cnt_ = 0;
+            if (grid_on_) {
+                for (SegGoertzel& g : c_.grid) g.end_segment();
+                for (SegGoertzel& g : c_.grid_ref) g.end_segment();
+            }
+            for (int i = 0; i < ncb_; ++i)
+                for (int k = 0; k < 7; ++k) {
+                    c_.cbg_f[i][k].end_segment();
+                    c_.cbg_e[i][k].end_segment();
+                    c_.cbg_l[i][k].end_segment();
+                }
+        }
+        /* targeted lags (M8): sum y(n) y*(n - L) over the on-samples; the
+         * products projected on their running mean phase pulse once an OFDM
+         * symbol (the lag product line at 1 / (Tu + Tcp): cbl) */
+        if (ncl_ > 0) {
+            const cpx yo = on ? y : cpx{0, 0};
+            c_.lag[lag_pos_] = yo;
+            lagsym_ = 0.0f;
+            for (int i = 0; i < ncl_; ++i) {
+                const int L = lag_n_[i];
+                if (L <= 0) continue;
+                const cpx yl = c_.lag[(lag_pos_ - L + kAcf) & (kAcf - 1)];
+                const cpx v = cmulc(yo, yl);
+                const float am = std::sqrt(lag_acc_[i].re * lag_acc_[i].re + lag_acc_[i].im * lag_acc_[i].im);
+                if (am > 0.0f) lagsym_ += (v.re * lag_acc_[i].re + v.im * lag_acc_[i].im) / am;
+                lag_acc_[i].re += v.re;
+                lag_acc_[i].im += v.im;
+                lag_p0_[i].add(cmag2(yo));
+                lag_p1_[i].add(cmag2(yl));
+            }
+            lag_pos_ = (lag_pos_ + 1) & (kAcf - 1);
+        }
+        /* tones (M10 confirm): AM envelope in bank 1, FM discriminator in bank 2 */
+        if (nct_ > 0) {
+            const float a = on ? std::sqrt(p) : 0.0f;
+            const float fmv = on ? ds1 * H_ : 0.0f;
+            for (int i = 0; i < nct_; ++i)
+                for (int k = 0; k < kTonePts; ++k) {
+                    c_.tone1[i][k].push(a);
+                    c_.tone2[i][k].push(fmv);
+                }
+        }
+        /* slicers (M11): moving averages of the raw discriminator at 1, 2, 4, ... 64 */
+        c_.raw_ring[raw_pos_] = d;
+        for (int li = 0; li < kMaLens; ++li) c_.ma_sum[li] += d - c_.raw_ring[(raw_pos_ - (1 << li) + 128) & 127];
+        raw_pos_ = (raw_pos_ + 1) & 127;
+        if ((cidx_ & 4095u) == 4095u) { /* re-sum against float drift */
+            for (int li = 0; li < kMaLens; ++li) {
+                float sm = 0.0f;
+                for (int j = 1; j <= (1 << li); ++j) sm += c_.raw_ring[(raw_pos_ - j + 128) & 127];
+                c_.ma_sum[li] = sm;
+            }
+        }
+        const float t = static_cast<float>(cidx_);
+        for (int i = 0; i < ncs_; ++i) slicer_step(c_.sl[i], cfg_.conf.sync[i], t, on);
+        if (sym_on_) sym_step(t, ds1, on);
+        ++cidx_;
+    }
+
+    static int popcount64(uint64_t x) { return __builtin_popcountll(x); }
+    static int sym_errors(uint64_t a, uint64_t b) {
+        uint64_t x = a ^ b;
+        x = (x | (x >> 1)) & 0x5555555555555555ull;
+        return popcount64(x);
+    }
+
+    SIGDET_MS_COLD void slicer_step(Slicer& sl, const ConfList::Sync& tp, float t, bool on) {
+        if (!sl.usable) return;
+        const float v = c_.ma_sum[sl.ma] / static_cast<float>(1 << sl.ma);
+        const int nsym = tp.nsym;
+        for (int ph = 0; ph < kSymPh; ++ph) {
+            if (t < sl.next[ph]) continue;
+            sl.next[ph] += sl.sps;
+            if (!on) {
+                sl.cnt[ph] = 0;
+                sl.hist[ph] = 0;
+                continue;
+            }
+            uint8_t sym;
+            if (tp.levels == 4) {
+                sym = v < thr_mid_ ? (v < thr_mid_ - thr_out_ ? 0 : 1) : (v > thr_mid_ + thr_out_ ? 3 : 2);
+                sl.hist[ph] = (sl.hist[ph] << 2) | sym;
+            } else {
+                sym = v > thr_mid_ ? 1 : 0;
+                uint8_t bit = sym;
+                if (tp.code == fv::CODE_NRZI) {
+                    bit = (sym == sl.prev[ph]) ? 1 : 0;
+                    sl.prev[ph] = sym;
+                }
+                sl.hist[ph] = (sl.hist[ph] << 1) | bit;
+                sym = bit;
+            }
+            if (ph == 0) ++sl.sc[sym & 3];
+            if (sl.cnt[ph] < 0xFFFF) ++sl.cnt[ph];
+            if (sl.cnt[ph] < nsym) continue;
+            if (sl.evals < 0xFFFFFFFFu) ++sl.evals;
+            int e1, e2;
+            if (tp.levels == 4) {
+                const uint64_t mask = nsym >= 32 ? ~0ull : ((1ull << (2 * nsym)) - 1ull);
+                e1 = sym_errors(sl.hist[ph] & mask, tp.pat);
+                e2 = sym_errors(sl.hist[ph] & mask, tp.pat_inv);
+            } else {
+                const uint64_t mask = nsym >= 64 ? ~0ull : ((1ull << nsym) - 1ull);
+                e1 = popcount64((sl.hist[ph] & mask) ^ tp.pat);
+                e2 = tp.code == fv::CODE_NRZI ? e1 : popcount64((sl.hist[ph] & mask) ^ tp.pat_inv);
+            }
+            const int e = e1 < e2 ? e1 : e2;
+            const float sc = 1.0f - static_cast<float>(e) / static_cast<float>(nsym);
+            if (sc > sl.best) sl.best = sc;
+            if (sc >= tp.min && static_cast<uint32_t>(t) >= sl.idx) { /* a hit once per sync position */
+                ++sl.hits;
+                sl.idx = static_cast<uint32_t>(t + sl.sps * static_cast<float>(nsym) * 0.5f);
+            }
+        }
+    }
+
+    SIGDET_MS_COLD void sym_step(float t, float ds1, bool on) {
+        for (int ph = 0; ph < kSymPh; ++ph) {
+            if (t < c_.sym_next[ph]) continue;
+            c_.sym_next[ph] += sym_sps_;
+            if (!on) continue;
+            const float b = (ds1 + 1.0f) * 0.5f * static_cast<float>(kSymBins);
+            if (b >= 0.0f && b < static_cast<float>(kSymBins)) c_.sym_h[ph][static_cast<int>(b)] += 1.0f;
+            if (ph == 0) ++sym_cnt_;
+        }
+        if (sym_cnt_ >= 64) { /* keep the phase whose histogram is most concentrated */
+            int bp = 0;
+            float bc = -1.0f;
+            for (int ph = 0; ph < kSymPh; ++ph) {
+                float s1 = 0, s2 = 0;
+                for (int i = 0; i < kSymBins; ++i) {
+                    s1 += c_.sym_h[ph][i];
+                    s2 += c_.sym_h[ph][i] * c_.sym_h[ph][i];
+                }
+                const float cc = s1 > 0 ? s2 / (s1 * s1) : 0.0f;
+                if (cc > bc) {
+                    bc = cc;
+                    bp = ph;
+                }
+            }
+            for (int i = 0; i < kSymBins; ++i) c_.sym_acc[i] += c_.sym_h[bp][i];
+            std::memset(c_.sym_h, 0, sizeof(c_.sym_h));
+            sym_cnt_ = 0;
+            ++sym_segs_;
+        }
+    }
+
+    SIGDET_MS_COLD float tone_db(const Goertzel* g) const {
+        float c = 0.0f;
+        for (int k = 0; k < 3; ++k)
+            if (g[k].power() > c) c = g[k].power();
+        float r = 0.0f;
+        for (int k = 3; k < kTonePts; ++k) r += g[k].power();
+        r /= static_cast<float>(kTonePts - 3);
+        return db10(c / (r > 1e-30f ? r : 1e-30f));
+    }
+
+    SIGDET_MS_COLD void finish_sym(Result& F) {
+        if (sym_segs_ < 2) return;
+        float mx = 0, s1 = 0, s2 = 0;
+        for (int i = 0; i < kSymBins; ++i) {
+            if (c_.sym_acc[i] > mx) mx = c_.sym_acc[i];
+            s1 += c_.sym_acc[i];
+            s2 += c_.sym_acc[i] * c_.sym_acc[i];
+        }
+        if (mx <= 0) return;
+        float sm[kSymBins];
+        for (int i = 0; i < kSymBins; ++i) {
+            const float a = i > 0 ? c_.sym_acc[i - 1] : 0, c = i < kSymBins - 1 ? c_.sym_acc[i + 1] : 0;
+            sm[i] = 0.25f * a + 0.5f * c_.sym_acc[i] + 0.25f * c;
+        }
+        /* structure: a histogram of s1 counts with no levels in it reads a
+         * concentration of ~1 + kSymBins / s1 (Poisson); the levels count
+         * only when the excess is at least three times that */
+        const float conc = s2 / (s1 * s1) * static_cast<float>(kSymBins);
+        if ((conc - 1.0f) * s1 < 3.0f * static_cast<float>(kSymBins)) return;
+        PeakIdx pk[8];
+        const int np = find_peaks(sm, 0, kSymBins, 0.15f * mx, 1.6f, 2, kSymBins / 3, pk, 8);
+        if (np < 2 || np > 8) return;
+        float pos[8];
+        for (int i = 0; i < np; ++i) pos[i] = ((pk[i].pos + 0.5f) / static_cast<float>(kSymBins) * 2.0f - 1.0f) * H_;
+        sort_small(pos, np);
+        F.sym_ntones = static_cast<uint8_t>(np);
+        F.sym_conc = conc;
+        for (int i = 0; i < np; ++i) F.sym_levels[i] = pos[i];
+    }
+
+    SIGDET_MS_COLD void finish_confirm() {
+        Result& F = f_;
+        const ConfList& c = cfg_.conf;
+        if (grid_on_) { /* refined rate */
+            float best = -1.0f;
+            int bi = kGrid / 2;
+            for (int i = 0; i < kGrid; ++i) {
+                const float pw = c_.grid[i].power();
+                if (pw > best) {
+                    best = pw;
+                    bi = i;
+                }
+            }
+            float off = 0.0f;
+            if (bi > 0 && bi < kGrid - 1) off = parabolic(c_.grid[bi - 1].power(), c_.grid[bi].power(), c_.grid[bi + 1].power());
+            float ref = 0.0f;
+            for (const SegGoertzel& g : c_.grid_ref) ref += g.power();
+            ref /= 8.0f;
+            F.baud_ref_hz = grid_b0_ + (static_cast<float>(bi - kGrid / 2) + off) * grid_step_;
+            F.baud_ref_db = db10(best / (ref > 1e-30f ? ref : 1e-30f));
+        }
+        /* the request's rates: the line over its references, transitions or envelope; the lag product's line */
+        F.ncb = 0;
+        for (int i = 0; i < ncb_; ++i) {
+            float sf = 0.0f, se = 0.0f, sl = 0.0f, rf = 0.0f, re = 0.0f, rl = 0.0f;
+            for (int k = 0; k < 3; ++k) {
+                if (c_.cbg_f[i][k].power() > sf) sf = c_.cbg_f[i][k].power();
+                if (c_.cbg_e[i][k].power() > se) se = c_.cbg_e[i][k].power();
+                if (c_.cbg_l[i][k].power() > sl) sl = c_.cbg_l[i][k].power();
+            }
+            for (int k = 3; k < 7; ++k) {
+                rf += c_.cbg_f[i][k].power();
+                re += c_.cbg_e[i][k].power();
+                rl += c_.cbg_l[i][k].power();
+            }
+            rf *= 0.25f;
+            re *= 0.25f;
+            rl *= 0.25f;
+            /* the discriminator's transitions only when its kurtosis was measurable (else it is pinned, constant or
+             * nearly unused: no evidence) */
+            const float df = F.dkurt > 0.0f ? db10(sf / (rf > 1e-30f ? rf : 1e-30f)) : -99.0f;
+            const float de = db10(se / (re > 1e-30f ? re : 1e-30f));
+            F.cbl[F.ncb] = (ncl_ > 0 && cn_on_ >= kConfMinOn) ? db10(sl / (rl > 1e-30f ? rl : 1e-30f)) : -99.0f;
+            F.cb[F.ncb].val = c.baud[i];
+            F.cb[F.ncb].score = cn_on_ >= kConfMinOn ? (df > de ? df : de) : -99.0f;
+            /* a rate on a device artefact line (the USB-frame comb): not measurable, neither way */
+            if (mod_masked(c.baud[i], fs_w_ / static_cast<float>(seg_len_))) F.cb[F.ncb].score = F.cbl[F.ncb] = -99.0f;
+            ++F.ncb;
+        }
+        /* lags: normalised |R| */
+        F.ncl = 0;
+        for (int i = 0; i < ncl_; ++i) {
+            float r = 0.0f;
+            const float p0 = lag_p0_[i].sum(), p1 = lag_p1_[i].sum();
+            if (lag_n_[i] > 0 && p0 > 0.0f && p1 > 0.0f) r = cmag(lag_acc_[i]) / std::sqrt(p0 * p1);
+            F.cl[F.ncl].val = c.lag_ms[i];
+            F.cl[F.ncl].score = lag_n_[i] > 0 ? r : -1.0f;
+            ++F.ncl;
+        }
+        /* tones over their neighbours, AM, FM or the stronger */
+        F.nct = 0;
+        for (int i = 0; i < nct_; ++i) {
+            const float d1 = tone_db(c_.tone1[i]);
+            const float d2 = tone_db(c_.tone2[i]);
+            float dv = c.tone_at[i] == fv::AT_AM ? d1 : (c.tone_at[i] == fv::AT_FM ? d2 : (d1 > d2 ? d1 : d2));
+            if (c.tone_hz[i] >= 0.45f * fs_w_) dv = -99.0f;
+            if (mod_masked(c.tone_hz[i], 2.5f / (cfg_.expect_s > 0.1f ? cfg_.expect_s : 0.1f))) dv = -99.0f;
+            F.ct[F.nct].hz = c.tone_hz[i];
+            F.ct[F.nct].at = c.tone_at[i];
+            F.ct[F.nct].db = cn_on_ >= kConfMinOn ? dv : -99.0f;
+            ++F.nct;
+        }
+        /* SYNC templates (M11): best score, hits at the template's minimum, and
+         * the independent positions tried (fv::sync_trials: the matcher's
+         * chance test, with kSyncModelMargin there) */
+        F.ncs = 0;
+        for (int i = 0; i < ncs_; ++i) {
+            const Slicer& sl = c_.sl[i];
+            const ConfList::Sync& tp = c.sync[i];
+            SyncRes& r = F.cs[F.ncs++];
+            r.score = sl.usable ? sl.best : -1.0f;
+            r.hits = sl.hits;
+            const uint32_t pol = tp.code == fv::CODE_NRZI ? 1u : 2u;
+            r.trials = sl.usable ? fv::sync_trials(sl.evals, sl.sps, sl.ma, pol) : 0u;
+            const uint32_t nt = sl.sc[0] + sl.sc[1] + sl.sc[2] + sl.sc[3];
+            /* the symbol shares from kConfMinSym decided symbols on (else not reported: 0) */
+            for (int k = 0; k < 4; ++k) r.sp[k] = nt >= kConfMinSym ? static_cast<float>(sl.sc[k]) / static_cast<float>(nt) : 0.0f;
+        }
+        F.conf_trunc = 0;
+        if (sym_on_) finish_sym(F);
+        /* every confirm buffer has been read: decide_tones() may use MeasBufs::t.sm */
+        decide_tones(F);
+        decide_family(F);
+        F.valid = 1;
+        conf_done_ = true;
+        phase_ = IDLE;
+    }
 
     /* ================================================================ helpers */
     float hann(int i, int n) const { return 0.5f - 0.5f * fft_.cos_n(i, n); }
@@ -532,16 +1203,16 @@ class Engine {
     void psd_reset() {
         psd_fill_ = 0;
         psd_frames_ = 0;
-        std::memset(pc_, 0, sizeof(pc_));
+        std::memset(m_.pc, 0, sizeof(m_.pc));
     }
 
     bool psd_push(cpx x) {
         const float w = hann(psd_fill_, n_psd_);
-        psd_buf_[psd_fill_] = cscale(x, w);
+        m_.t.psd_buf[psd_fill_] = cscale(x, w);
         if (++psd_fill_ < n_psd_) return false;
         psd_fill_ = 0;
-        fft_.run(psd_buf_, n_psd_, false);
-        for (int k = 0; k < n_psd_; ++k) pc_[k] += cmag2(psd_buf_[k]);
+        fft_.run(m_.t.psd_buf, n_psd_, false);
+        for (int k = 0; k < n_psd_; ++k) m_.pc[k] += cmag2(m_.t.psd_buf[k]);
         ++psd_frames_;
         return true;
     }
@@ -567,36 +1238,65 @@ class Engine {
     SIGDET_MS_COLD void centred_psd(int n, float centre, float bin) {
         const float norm = psd_frames_ > 0 ? 1.0f / (static_cast<float>(psd_frames_) * 0.375f * static_cast<float>(n)) : 0.0f;
         for (int i = 0; i < n / 2; ++i) {
-            const float t = pc_[i];
-            pc_[i] = pc_[i + n / 2];
-            pc_[i + n / 2] = t;
+            const float t = m_.pc[i];
+            m_.pc[i] = m_.pc[i + n / 2];
+            m_.pc[i + n / 2] = t;
         }
         const bool art = cfg_.art.nrf || cfg_.art.remove_dc;
-        std::memset(msk_, 0, sizeof(msk_));
+        std::memset(m_.msk, 0, sizeof(m_.msk));
         for (int i = 0; i < n; ++i) {
-            float v = pc_[i] * norm;
+            float v = m_.pc[i] * norm;
             const float f = idx_freq(i, n, bin, centre);
             if (cfg_.cic_r) {
                 const float h2 = droop2(f);
                 v /= h2 > 1e-3f ? h2 : 1e-3f;
             }
-            pc_[i] = v;
-            if (art && cfg_.art.rf_hit(f, bin)) msk_[i >> 5] |= 1u << (i & 31);
+            m_.pc[i] = v;
+            if (art && cfg_.art.rf_hit(f, bin)) m_.msk[i >> 5] |= 1u << (i & 31);
         }
     }
 
     /* a bin that carries content (not on an RF artefact line) */
-    bool vbin(int i) const { return ((msk_[i >> 5] >> (i & 31)) & 1u) == 0u; }
+    bool vbin(int i) const { return ((m_.msk[i >> 5] >> (i & 31)) & 1u) == 0u; }
 
     /* device artefacts: masked bins (excluded from the floor and band by
-     * vbin) read as the floor afterwards, so the later users of pc_ (y^1
+     * vbin) read as the floor afterwards, so the later users of m_.pc (y^1
      * line, peaks, carrier comb, edges, envelope noise) do not see the line */
     SIGDET_MS_COLD void mask_fill(int n, float floor) {
         if (cfg_.art.empty()) return;
         for (int i = 0; i < n; ++i)
-            if (!vbin(i)) pc_[i] = floor;
+            if (!vbin(i)) m_.pc[i] = floor;
     }
     bool mod_masked(float f, float res) const { return cfg_.art.nmod && cfg_.art.mod_hit(f, res); }
+
+    /* Locate (no notch yet): a strong artefact line's window skirt reaches
+     * beyond its mask. Each masked line (and the LO line) widens its mask
+     * while the spectrum keeps falling away from it, at most n / 32 bins a
+     * side (the PC core's skirt_mask). */
+    SIGDET_MS_COLD void skirt_mask(int n, float centre, float bin) {
+        const int kmax = n / 32;
+        for (int l = 0; l <= cfg_.art.nrf; ++l) {
+            float hz, half;
+            if (l < cfg_.art.nrf) {
+                hz = cfg_.art.rf[l].hz;
+                half = cfg_.art.rf[l].half_hz;
+            } else if (cfg_.art.remove_dc) {
+                hz = 0.0f;
+                half = (cfg_.art.dc_half_hz > bin ? cfg_.art.dc_half_hz : bin) - bin; /* the mask: |f| <= max(dc_half, bin) */
+            } else {
+                break;
+            }
+            int a = -1, b = -1;
+            for (int i = 0; i < n; ++i)
+                if (std::fabs(idx_freq(i, n, bin, centre) - hz) <= half + bin) {
+                    if (a < 0) a = i;
+                    b = i;
+                }
+            if (a < 0) continue;
+            for (int k = 0; k < kmax && a > 0 && vbin(a - 1) && m_.pc[a - 1] < m_.pc[a]; ++k) m_.msk[(a - 1) >> 5] |= 1u << ((a - 1) & 31), --a;
+            for (int k = 0; k < kmax && b < n - 1 && vbin(b + 1) && m_.pc[b + 1] < m_.pc[b]; ++k) m_.msk[(b + 1) >> 5] |= 1u << ((b + 1) & 31), ++b;
+        }
+    }
 
     /* Floor (with the pedestal test), occupied band (99 % of the excess), SNR. */
     SIGDET_MS_COLD void analyse_band(int n, int lo, int hi, int frames, BandInfo& b, float hint = 0.0f) {
@@ -605,26 +1305,26 @@ class Engine {
         b.hi = hi;
         int nv = 0;
         for (int i = lo; i < hi; ++i)
-            if (vbin(i) && pc_[i] > 0.0f) scratch_[nv++] = pc_[i];
+            if (vbin(i) && m_.pc[i] > 0.0f) m_.t.scratch[nv++] = m_.pc[i];
         if (nv < 8) return;
         const float F = static_cast<float>(frames > 0 ? frames : 1);
-        const float q30 = select_kth(scratch_, nv, static_cast<int>(0.30f * static_cast<float>(nv)));
+        const float q30 = select_kth(m_.t.scratch, nv, static_cast<int>(0.30f * static_cast<float>(nv)));
         float floor = q30 / gamma_q(F, -0.524f);
         int ne = 0;
         for (int i = lo; i < hi; ++i)
-            if (vbin(i) && pc_[i] > 8.0f * floor) scratch_[ne++] = pc_[i];
+            if (vbin(i) && m_.pc[i] > 8.0f * floor) m_.t.scratch[ne++] = m_.pc[i];
         if (ne >= nv / 4 && ne >= 16) {
-            const float e30 = select_kth(scratch_, ne, static_cast<int>(0.30f * static_cast<float>(ne)));
-            const float e70 = select_kth(scratch_, ne, static_cast<int>(0.70f * static_cast<float>(ne)));
+            const float e30 = select_kth(m_.t.scratch, ne, static_cast<int>(0.30f * static_cast<float>(ne)));
+            const float e70 = select_kth(m_.t.scratch, ne, static_cast<int>(0.70f * static_cast<float>(ne)));
             const float spread = gamma_q(F, 0.524f) / gamma_q(F, -0.524f);
             const float ped = e30 / gamma_q(F, -0.524f);
             if (e70 / (e30 > 1e-30f ? e30 : 1e-30f) <= 1.6f * spread) {
                 float above = 0.0f, all = 0.0f;
                 for (int i = lo; i < hi; ++i) {
                     if (!vbin(i)) continue;
-                    const float x = pc_[i] - ped;
+                    const float x = m_.pc[i] - ped;
                     if (x > 0.0f) all += x;
-                    if (pc_[i] > 6.0f * ped) above += x;
+                    if (m_.pc[i] > 6.0f * ped) above += x;
                 }
                 if (all > 0.0f && above >= 0.5f * all) {
                     floor = ped;
@@ -639,16 +1339,16 @@ class Engine {
         int kp = -1;
         for (int i = lo; i < hi; ++i) {
             if (!vbin(i)) continue;
-            if (pc_[i] > thr) total += pc_[i] - thr;
-            if (kp < 0 || pc_[i] > pc_[kp]) kp = i;
+            if (m_.pc[i] > thr) total += m_.pc[i] - thr;
+            if (kp < 0 || m_.pc[i] > m_.pc[kp]) kp = i;
         }
         b.kp = kp < 0 ? n / 2 : kp;
         b.total = total;
-        if (!(total > 0.0f) || kp < 0 || pc_[kp] < 4.0f * floor) return;
+        if (!(total > 0.0f) || kp < 0 || m_.pc[kp] < 4.0f * floor) return;
         float c = 0.0f;
         int k1 = lo, k2 = hi - 1;
         for (int i = lo; i < hi; ++i) {
-            if (vbin(i) && pc_[i] > thr) c += pc_[i] - thr;
+            if (vbin(i) && m_.pc[i] > thr) c += m_.pc[i] - thr;
             if (c >= 0.005f * total) {
                 k1 = i;
                 break;
@@ -656,7 +1356,7 @@ class Engine {
         }
         c = 0.0f;
         for (int i = hi - 1; i >= lo; --i) {
-            if (vbin(i) && pc_[i] > thr) c += pc_[i] - thr;
+            if (vbin(i) && m_.pc[i] > thr) c += m_.pc[i] - thr;
             if (c >= 0.005f * total) {
                 k2 = i;
                 break;
@@ -667,7 +1367,7 @@ class Engine {
         b.k2 = k2;
         float sig = 0.0f;
         for (int i = k1; i <= k2; ++i)
-            if (vbin(i)) sig += pc_[i] - floor;
+            if (vbin(i)) sig += m_.pc[i] - floor;
         const float nb = static_cast<float>(k2 - k1 + 1);
         b.snr_db = db10(sig > 0 ? sig / (floor * nb) : 1e-30f);
         b.found = true;
@@ -733,18 +1433,20 @@ class Engine {
         return h * h;
     }
 
-    void front(cpx x) {
-        if (nnotch_) x = notch(x);
-        const cpx v = nco_.mix(cscale({x.re - dc_iq_.re, x.im - dc_iq_.im}, g_));
-        cpx y;
-        if (!dec_.push(v, y)) return;
-        proc_measure(y);
+    /* every pass over the stored samples starts the notches afresh, so each
+     * sees the same notched stream */
+    SIGDET_MS_COLD void notch_reset() {
+        for (int i = 0; i < nnotch_; ++i) {
+            notch_[i].rot.set(notch_hz_[i], fs_w_);
+            notch_[i].m = {0.0f, 0.0f};
+            notch_[i].first = true;
+        }
     }
 
-    /* one-pole LMS notch per RF artefact line: m tracks the line's complex
-     * amplitude (x rotated down by its nominal frequency; mu = 1/1024 follows
-     * offsets up to ~mu fs / 2 pi, -3 dB width ~mu fs / pi). ~30 flops a line
-     * an input sample. */
+    /* one-pole LMS notch per RF artefact line in the working band: m tracks
+     * the line's complex amplitude (x rotated down by its offset; mu = 1/1024
+     * follows offsets up to ~mu fs_w / 2 pi, -3 dB width ~mu fs_w / pi). ~30
+     * flops a line a working sample (end of park). */
     SIGDET_MS_NOINLINE cpx notch(cpx x) {
         for (int i = 0; i < nnotch_; ++i) {
             Notch& q = notch_[i];
@@ -815,9 +1517,14 @@ class Engine {
         return ps_ > 0.05f * on_lvl_;
     }
 
-    /* ---------------------------------------------------------------- per working sample */
-    void proc_measure(cpx yin) {
+    /* ---------------------------------------------------------------- per working sample (end of park) */
+    void pass_a(cpx yin) {
+        if (nnotch_) yin = notch(yin);
         if (psd_push(yin)) on_psd_frame();
+    }
+
+    void pass_b(cpx yin) {
+        if (nnotch_) yin = notch(yin);
         const cpx y = ch_filter(yin);
         const float p = cmag2(y);
         const bool on = gate(p);
@@ -833,7 +1540,7 @@ class Engine {
                 if (nblk_ < kBlocks) {
                     const float r = blk_acc_ / (static_cast<float>(blk_cnt_) * nw_ * ch_g2_);
                     const float v = 128.0f + 8.0f * flog2(r > 1e-12f ? r : 1e-12f);
-                    blk_[nblk_++] = static_cast<uint8_t>(clampi(iround(v), 0, 255));
+                    m_.blk[nblk_++] = static_cast<uint8_t>(clampi(iround(v), 0, 255));
                 }
                 blk_acc_ = 0.0f;
                 blk_cnt_ = 0;
@@ -860,20 +1567,102 @@ class Engine {
         }
         /* transition (discriminator, 128 samples late, gated) + envelope pair */
         on_run_ = on ? (on_run_ < 0xFFFF ? on_run_ + 1 : on_run_) : 0;
-        tf_ring_[tf_pos_] = on ? sqr(ds1 - ds_old) : 0.0f;
+        m_.t.b.tf_ring[tf_pos_] = on ? sqr(ds1 - ds_old) : 0.0f;
         tf_pos_ = (tf_pos_ + 1) & 255;
         float tf = 0.0f;
         if (on_run_ >= 160 + static_cast<uint32_t>(ls1_)) {
-            const float v = tf_ring_[(tf_pos_ - 1 - 128 + 512) & 255];
+            const float v = m_.t.b.tf_ring[(tf_pos_ - 1 - 128 + 512) & 255];
             tf_mean_ += (v - tf_mean_) * (1.0f / 256.0f);
             tf = v - tf_mean_;
         }
         const float te = on ? p : 0.0f;
-        bd_buf_[bd_fill_] = {tf, te};
+        m_.t.b.bd_buf[bd_fill_] = {tf, te};
         if (++bd_fill_ >= kBaud) {
-            pair_spectrum(bd_buf_, kBaud, bd_acc_f_, bd_acc_e_);
+            pair_spectrum(m_.t.b.bd_buf, kBaud, m_.bd_acc_f, m_.bd_acc_e);
             bd_fill_ = 0;
             ++bd_frames_;
+        }
+    }
+
+    /* the channel filter, gate and discriminator from the state pass B
+     * started from (begin_measure) */
+    SIGDET_MS_COLD void core_reset() {
+        notch_reset();
+        ch_reset();
+        ps_ = 0.0f;
+        on_lvl_ = 0.0f;
+        on_n_ = 0;
+        disc_reset();
+    }
+    SIGDET_MS_COLD void au_reset() {
+        au_fill_ = au_frames_ = 0;
+        std::memset(m_.t.au.acc_f, 0, sizeof(m_.t.au.acc_f));
+        std::memset(m_.t.au.acc_a, 0, sizeof(m_.t.au.acc_a));
+    }
+    SIGDET_MS_COLD void chirp_reset() {
+        std::memset(m_.t.chp.ych, 0, sizeof(m_.t.chp.ych));
+        std::memset(m_.t.chp.z1h, 0, sizeof(m_.t.chp.z1h));
+        ych_pos_ = 0;
+        for (int d = 0; d < kChN; ++d) {
+            zsum_re_[d].reset();
+            zsum_im_[d].reset();
+            zabs_[d].reset();
+            zb_[d] = {0, 0};
+            nang_[d] = 0;
+        }
+        zb_cnt_ = 0;
+    }
+
+    /* M10: the FM audio (smoothed discriminator) and the AM audio (|y|) of
+     * the on-samples, a pair spectrum every kBaud samples */
+    SIGDET_MS_COLD SIGDET_MS_NOINLINE void pass_c(cpx yin) {
+        if (nnotch_) yin = notch(yin);
+        const cpx y = ch_filter(yin);
+        const float p = cmag2(y);
+        const bool on = gate(p);
+        const float d = disc_raw(y);
+        float ds2;
+        const float ds1 = disc_smooth(d, ds2);
+        m_.t.au.buf[au_fill_] = {on ? ds1 : 0.0f, on ? std::sqrt(p) : 0.0f};
+        if (++au_fill_ >= kBaud) {
+            pair_spectrum(m_.t.au.buf, kBaud, m_.t.au.acc_f, m_.t.au.acc_a);
+            au_fill_ = 0;
+            ++au_frames_;
+        }
+    }
+
+    /* M9: two delay-multiplies at D = 2, 4, 8, 16, 32: the second product's
+     * angle is the chirp slope; summed over the on-samples (coherence) and
+     * per 256-sample block (the median angle) */
+    SIGDET_MS_COLD SIGDET_MS_NOINLINE void pass_d(cpx yin) {
+        if (nnotch_) yin = notch(yin);
+        const cpx y = ch_filter(yin);
+        const bool on = gate(cmag2(y));
+        auto& c = m_.t.chp;
+        c.ych[ych_pos_] = y;
+        for (int di = 0; di < kChN; ++di) {
+            const int D = 2 << di;
+            const cpx yd = c.ych[(ych_pos_ - D + 64) & 63];
+            const cpx z1 = cmulc(y, yd);
+            const int zp = ych_pos_ & 31;
+            const cpx z1d = c.z1h[di][(zp - D + 64) & 31];
+            c.z1h[di][zp] = z1;
+            const cpx z2 = cmulc(z1, z1d);
+            if (on) {
+                zsum_re_[di].add(z2.re);
+                zsum_im_[di].add(z2.im);
+                zabs_[di].add(cmag(z2));
+                zb_[di].re += z2.re;
+                zb_[di].im += z2.im;
+            }
+        }
+        ych_pos_ = (ych_pos_ + 1) & 63;
+        if (++zb_cnt_ >= 256) {
+            for (int di = 0; di < kChN; ++di) {
+                if (cmag2(zb_[di]) > 0.0f && nang_[di] < kChirpBlk) c.ang[di][nang_[di]++] = fast_atan2(zb_[di].im, zb_[di].re);
+                zb_[di] = {0, 0};
+            }
+            zb_cnt_ = 0;
         }
     }
 
@@ -914,18 +1703,18 @@ class Engine {
         float mp = -1.0f;
         const int lim = static_cast<int>(0.35f * static_cast<float>(n));
         for (int i = -lim; i <= lim; ++i) {
-            const float m = cmag2(psd_buf_[i & (n - 1)]);
+            const float m = cmag2(m_.t.psd_buf[i & (n - 1)]);
             if (m > mp) {
                 mp = m;
                 kp = i;
             }
         }
-        if (nframepk_ < kFramePk) framepk_[nframepk_++] = static_cast<float>(kp);
-        const cpx c = psd_buf_[kp & (n - 1)];
+        if (nframepk_ < kFramePk) m_.framepk[nframepk_++] = static_cast<float>(kp);
+        const cpx c = m_.t.psd_buf[kp & (n - 1)];
         const cpx c2 = cmul(c, c);
         for (int k = 3; k <= 8; ++k) {
-            const cpx a = psd_buf_[(kp + k) & (n - 1)];
-            const cpx b = psd_buf_[(kp - k) & (n - 1)];
+            const cpx a = m_.t.psd_buf[(kp + k) & (n - 1)];
+            const cpx b = m_.t.psd_buf[(kp - k) & (n - 1)];
             const cpx v = cmulc(cmul(a, b), c2);
             amc_.re += v.re;
             amc_.im += v.im;
@@ -942,13 +1731,13 @@ class Engine {
         const int k1 = b.k1, k2 = b.k2, w = k2 - k1 + 1;
         if (w < 24) return;
         constexpr int kHalf = kNFft / 2;
-        float* x = scratch_;
+        float* x = m_.t.scratch;
         if (w > kHalf) return;
         for (int k = 0; k < w; ++k) {
-            const float v = pc_[k1 + k] - b.floor;
+            const float v = m_.pc[k1 + k] - b.floor;
             x[k] = (vbin(k1 + k) && v > 0) ? v : 0.0f;
         }
-        float* r = scratch_ + kHalf;
+        float* r = m_.t.scratch + kHalf;
         const int mmax = w / 3;
         if (mmax < 6) return;
         float r0 = 0;
@@ -1026,15 +1815,15 @@ class Engine {
         const float f2 = static_cast<float>(b.k2 - n / 2) * bin + 0.5f * bin;
         F.obw99_hz = f2 - f1;
         const float fl = b.floor;
-        const float pk = pc_[b.kp];
+        const float pk = m_.pc[b.kp];
         int a3 = b.kp, z3 = b.kp, a20 = b.kp, z20 = b.kp;
         for (int i = lo; i < hi; ++i) {
             if (!vbin(i)) continue;
-            if (pc_[i] >= 0.5f * pk) {
+            if (m_.pc[i] >= 0.5f * pk) {
                 if (i < a3) a3 = i;
                 if (i > z3) z3 = i;
             }
-            if (pc_[i] - fl >= 0.01f * (pk - fl)) {
+            if (m_.pc[i] - fl >= 0.01f * (pk - fl)) {
                 if (i < a20) a20 = i;
                 if (i > z20) z20 = i;
             }
@@ -1047,16 +1836,16 @@ class Engine {
         const float mid = 0.5f * static_cast<float>(b.k1 + b.k2);
         for (int i = b.k1; i <= b.k2; ++i) {
             if (!vbin(i)) continue;
-            float e = pc_[i] - fl;
+            float e = m_.pc[i] - fl;
             if (e < 1e-3f * (pk - fl)) e = 1e-3f * (pk - fl);
             lg.add(fln(e));
             ar += e;
             ++cnt;
             if (static_cast<float>(i) < mid) left += e;
             if (static_cast<float>(i) > mid) right += e;
-            if (pc_[i] >= 2.0f * fl) {
-                lar += pc_[i] - fl;
-                if (i >= b.kp - 2 && i <= b.kp + 2) line += pc_[i] - fl;
+            if (m_.pc[i] >= 2.0f * fl) {
+                lar += m_.pc[i] - fl;
+                if (i >= b.kp - 2 && i <= b.kp + 2) line += m_.pc[i] - fl;
             }
         }
         if (cnt > 0 && ar > 0) {
@@ -1067,8 +1856,8 @@ class Engine {
         F.line_db = db10(pk / fl);
         F.line_off_hz = static_cast<float>(b.kp - n / 2) * bin;
         const int m = clampi(static_cast<int>(0.05f * static_cast<float>(b.k2 - b.k1 + 1)), 1, n / 8);
-        const float e1 = db10(pc_[clampi(b.k1 + m, lo, hi - 1)]) - db10(pc_[clampi(b.k1 - m, lo, hi - 1)]);
-        const float e2 = db10(pc_[clampi(b.k2 - m, lo, hi - 1)]) - db10(pc_[clampi(b.k2 + m, lo, hi - 1)]);
+        const float e1 = db10(m_.pc[clampi(b.k1 + m, lo, hi - 1)]) - db10(m_.pc[clampi(b.k1 - m, lo, hi - 1)]);
+        const float e2 = db10(m_.pc[clampi(b.k2 - m, lo, hi - 1)]) - db10(m_.pc[clampi(b.k2 + m, lo, hi - 1)]);
         F.edge_db = 0.5f * (e1 + e2);
         F.amcorr = amn_ > 0 ? amc_.re / amn_ : 0.0f;
         F.multi = 0;
@@ -1076,7 +1865,7 @@ class Engine {
             int run = 0, best = 0;
             const float thr = fl * 2.0f;
             for (int i = b.k1; i <= b.k2; ++i) {
-                if (pc_[i] < thr) {
+                if (m_.pc[i] < thr) {
                     if (++run > best) best = run;
                 } else {
                     run = 0;
@@ -1085,11 +1874,11 @@ class Engine {
             if (static_cast<float>(best) > 0.3f * static_cast<float>(b.k2 - b.k1 + 1)) F.multi = 1;
         }
         for (int i = lo; i < hi; ++i) {
-            const float a = pc_[i > lo ? i - 1 : i], c = pc_[i < hi - 1 ? i + 1 : i];
-            scratch_[i] = vbin(i) ? 0.25f * a + 0.5f * pc_[i] + 0.25f * c : 0.0f;
+            const float a = m_.pc[i > lo ? i - 1 : i], c = m_.pc[i < hi - 1 ? i + 1 : i];
+            m_.t.scratch[i] = vbin(i) ? 0.25f * a + 0.5f * m_.pc[i] + 0.25f * c : 0.0f;
         }
         PeakIdx pk_[16];
-        const int np = find_peaks(scratch_, lo, hi, 10.0f * fl, 2.0f, 2, n / 16, pk_, 16);
+        const int np = find_peaks(m_.t.scratch, lo, hi, 10.0f * fl, 2.0f, 2, n / 16, pk_, 16);
         F.npeaks = 0;
         for (int i = 0; i < np && F.npeaks < 8; ++i) {
             if (pk_[i].val < pk * 1e-3f) continue;
@@ -1132,6 +1921,23 @@ class Engine {
         F.chirp_span_hz = (hist_pct(hist1_, 0.98f) - hist_pct(hist1_, 0.02f)) * H_;
     }
 
+    /* the median of a histogram, interpolated inside its bin (normalised
+     * units): one count more or less moves it a little, not a whole bin */
+    SIGDET_MS_COLD float hist_median(const float* h) const {
+        float tot = 0;
+        for (int i = 0; i < kHist; ++i) tot += h[i];
+        if (tot <= 0) return 0.0f;
+        float c = 0;
+        for (int i = 0; i < kHist; ++i) {
+            if (c + h[i] >= 0.5f * tot && h[i] > 0) {
+                const float fr = (0.5f * tot - c) / h[i];
+                return (static_cast<float>(i) + fr) / static_cast<float>(kHist) * 2.0f - 1.0f;
+            }
+            c += h[i];
+        }
+        return 1.0f;
+    }
+
     SIGDET_MS_COLD float hist_pct(const float* h, float frac) const {
         float tot = 0;
         for (int i = 0; i < kHist; ++i) tot += h[i];
@@ -1150,10 +1956,10 @@ class Engine {
         key_rate_ = 0.0f;
         const int nb = nblk_;
         if (nb < 8) return;
-        BlockTmp& t = bt_;
+        BlockTmp& t = m_.t.bt;
         int* h = t.h;
         std::memset(h, 0, sizeof(t.h));
-        for (int i = 0; i < nb; ++i) ++h[blk_[i]];
+        for (int i = 0; i < nb; ++i) ++h[m_.blk[i]];
         auto pct = [&](float fr) {
             int c = 0;
             for (int v = 0; v < 256; ++v) {
@@ -1195,7 +2001,7 @@ class Engine {
             const int thr_lo = thr - ((top - fl) / 6 > 8 ? (top - fl) / 6 : 8);
             bool st_on = false;
             for (int i = 0; i <= nb; ++i) {
-                st_on = i < nb && (st_on ? blk_[i] > thr_lo : blk_[i] > thr);
+                st_on = i < nb && (st_on ? m_.blk[i] > thr_lo : m_.blk[i] > thr);
                 const bool o = st_on;
                 if (o) ++on;
                 if (o && start < 0) {
@@ -1216,18 +2022,18 @@ class Engine {
                         float lvl = 0.0f;
                         int nl = 0;
                         for (int j = start + 1; j < i - 1; ++j) {
-                            lvl += blk_lin(blk_[j]);
+                            lvl += blk_lin(m_.blk[j]);
                             ++nl;
                         }
                         if (nl == 0) {
                             for (int j = start; j < i; ++j)
-                                if (blk_lin(blk_[j]) > lvl) lvl = blk_lin(blk_[j]);
+                                if (blk_lin(m_.blk[j]) > lvl) lvl = blk_lin(m_.blk[j]);
                         } else {
                             lvl /= static_cast<float>(nl);
                         }
                         float e = 0.0f;
                         for (int j = start - 1; j <= i && j < nb; ++j) {
-                            const float x = blk_lin(blk_[j]) - lfl;
+                            const float x = blk_lin(m_.blk[j]) - lfl;
                             if (x > 0) e += x;
                         }
                         const float len = (lvl - lfl > 0 ? e / (lvl - lfl) : static_cast<float>(i - start)) * blk_ms;
@@ -1282,24 +2088,24 @@ class Engine {
         }
         /* envelope periodicity: autocorrelation of the block series */
         float mean = 0;
-        for (int i = 0; i < nb; ++i) mean += static_cast<float>(blk_[i]);
+        for (int i = 0; i < nb; ++i) mean += static_cast<float>(m_.blk[i]);
         mean /= static_cast<float>(nb);
         float r0 = 0;
-        for (int i = 0; i < nb; ++i) r0 += sqr(static_cast<float>(blk_[i]) - mean);
+        for (int i = 0; i < nb; ++i) r0 += sqr(static_cast<float>(m_.blk[i]) - mean);
         if (r0 <= 0 || r0 / static_cast<float>(nb) < 25.0f) return;
         const int lmax = nb / 2;
         for (int L = 0; L < lmax && L < kNFft; ++L) {
             float r = 0;
-            for (int i = L; i < nb; ++i) r += (static_cast<float>(blk_[i]) - mean) * (static_cast<float>(blk_[i - L]) - mean);
-            scratch_[L] = r / r0 * static_cast<float>(nb) / static_cast<float>(nb - L);
+            for (int i = L; i < nb; ++i) r += (static_cast<float>(m_.blk[i]) - mean) * (static_cast<float>(m_.blk[i - L]) - mean);
+            m_.t.scratch[L] = r / r0 * static_cast<float>(nb) / static_cast<float>(nb - L);
         }
         int L0 = 1;
-        while (L0 < lmax - 1 && scratch_[L0] > 0.3f) ++L0;
-        for (int L = 0; L < L0; ++L) scratch_[L] = -1.0f;
+        while (L0 < lmax - 1 && m_.t.scratch[L0] > 0.3f) ++L0;
+        for (int L = 0; L < L0; ++L) m_.t.scratch[L] = -1.0f;
         for (int L = 0; L < lmax; ++L)
-            if (scratch_[L] < 0) scratch_[L] = 0;
+            if (m_.t.scratch[L] < 0) m_.t.scratch[L] = 0;
         PeakIdx pk[3];
-        const int np = find_peaks(scratch_, 1, lmax, 0.2f, 1.05f, 2, lmax / 8 + 2, pk, 3);
+        const int np = find_peaks(m_.t.scratch, 1, lmax, 0.2f, 1.05f, 2, lmax / 8 + 2, pk, 3);
         F.nenvp = 0;
         for (int i = 0; i < np; ++i) {
             F.envp[F.nenvp].hz = pk[i].pos * blk_ms;
@@ -1312,7 +2118,7 @@ class Engine {
         const int n = n_psd_;
         float N0 = 0.0f;
         for (int i = 0; i < n; ++i) {
-            const float v = pc_[i] < ms_.floor ? pc_[i] : ms_.floor;
+            const float v = m_.pc[i] < ms_.floor ? m_.pc[i] : ms_.floor;
             N0 += ch_on_ ? v * ch_gain2(static_cast<float>(i - n / 2) / static_cast<float>(n)) : v;
         }
         N0 /= static_cast<float>(n);
@@ -1333,7 +2139,7 @@ class Engine {
         kmax = lo;
         for (int i = lo; i < hi; ++i)
             if (v[i] > v[kmax]) kmax = i;
-        float* tmp = ltmp_;
+        float* tmp = m_.t.ltmp;
         int m = 0;
         for (int j = kmax - w; j <= kmax + w && m < 512; ++j) {
             if (j < lo || j >= hi || (j >= kmax - 3 && j <= kmax + 3)) continue;
@@ -1353,7 +2159,7 @@ class Engine {
         const int w = clampi((ms_.k2 - ms_.k1) / 4, 8, 200);
         const int lo = clampi(ms_.k1 - w / 2, ms_.lo, ms_.hi - 1), hi = clampi(ms_.k2 + w / 2 + 1, lo + 1, ms_.hi);
         int k;
-        F.pl_db[0] = local_line_db(pc_, lo, hi, w, k);
+        F.pl_db[0] = local_line_db(m_.pc, lo, hi, w, k);
         F.pl_hz[0] = static_cast<float>(k - n_psd_ / 2) * F.bin_hz;
     }
 
@@ -1369,16 +2175,78 @@ class Engine {
         if (nframepk_ < 6) return;
         int npos = 0, nneg = 0, m = 0;
         for (int i = 1; i < nframepk_; ++i) {
-            const float d = framepk_[i] - framepk_[i - 1];
+            const float d = m_.framepk[i] - m_.framepk[i - 1];
             if (d > 0.5f) ++npos;
             if (d < -0.5f) ++nneg;
-            scratch_[m++] = d;
+            m_.t.scratch[m++] = d;
         }
-        const float med = select_kth(scratch_, m, m / 2);
+        const float med = select_kth(m_.t.scratch, m, m / 2);
         const float frame_s = static_cast<float>(n_psd_) / fs_w_;
         const int same = npos > nneg ? npos : nneg;
         F.sweep_frac = static_cast<float>(same) / static_cast<float>(nframepk_ - 1);
         F.sweep_slope = med * (fs_w_ / static_cast<float>(n_psd_)) / frame_s;
+    }
+
+    /* M10: blind demodulated tones, the strongest lines of the FM (ds) and
+     * AM (|y|) audio spectra over their local median; a line on a device
+     * artefact's mod line (the USB-frame comb) is dropped */
+    SIGDET_MS_COLD void analyse_audio(Result& F) {
+        F.nfm = F.nam = 0;
+        if (au_frames_ < 1) return;
+        const int nh = kBaud / 2;
+        const float bin = fs_w_ / static_cast<float>(kBaud);
+        float* sc = m_.t.au.scr;
+        for (int which = 0; which < 2; ++which) {
+            const float* a = which == 0 ? m_.t.au.acc_f : m_.t.au.acc_a;
+            Peak* out = which == 0 ? F.fm_tones : F.am_tones;
+            uint8_t& no = which == 0 ? F.nfm : F.nam;
+            no = 0;
+            const int lo = 2, hi = static_cast<int>(0.9f * static_cast<float>(nh));
+            if (hi - lo < 16) continue;
+            for (int k = lo; k < hi; ++k) {
+                float w[24];
+                int m = 0;
+                for (int j = k - 14; j <= k + 14 && m < 24; ++j) {
+                    if (j < 1 || j > nh || (j >= k - 2 && j <= k + 2)) continue;
+                    w[m++] = a[j];
+                }
+                const float med = m ? select_kth(w, m, m / 2) : 1.0f;
+                sc[k] = med > 0 ? a[k] / med : 0.0f;
+            }
+            sc[lo - 1] = sc[hi] = 0;
+            PeakIdx pk[4];
+            const int np = find_peaks(sc, lo, hi, 10.0f, 1.5f, 3, 12, pk, 4);
+            for (int i = 0; i < np; ++i) {
+                if (mod_masked(pk[i].pos * bin, bin)) continue;
+                out[no].hz = pk[i].pos * bin;
+                out[no].db = db10(pk[i].val);
+                ++no;
+            }
+        }
+    }
+
+    /* M9: the fast chirp from the delay-multiplies; a delay whose median
+     * block angle is in the usable range is preferred */
+    SIGDET_MS_COLD void analyse_fast_chirp(Result& F) {
+        bool have = false;
+        float* sc = m_.t.chp.scr;
+        for (int di = 0; di < kChN; ++di) {
+            const float za = zabs_[di].sum();
+            if (za <= 0 || nang_[di] < 3) continue;
+            const float coh = std::sqrt(sqr(zsum_re_[di].sum()) + sqr(zsum_im_[di].sum())) / za;
+            for (int i = 0; i < nang_[di]; ++i) sc[i] = m_.t.chp.ang[di][i];
+            const float a = select_kth(sc, nang_[di], nang_[di] / 2);
+            const float D = static_cast<float>(2 << di);
+            const float slope = a * fs_w_ * fs_w_ / (kTwoPi * D * D);
+            const bool ok = coh >= 0.25f && std::fabs(a) >= 0.3f && std::fabs(a) <= 2.5f;
+            const bool better = !have || (ok && !F.chirp_ok) || (ok == (F.chirp_ok != 0) && coh > F.chirp_coh);
+            if (better) {
+                have = true;
+                F.chirp_coh = coh;
+                F.chirp_slope = slope;
+                F.chirp_ok = ok ? 1 : 0;
+            }
+        }
     }
 
     SIGDET_MS_COLD float line_at(float kk, int lo, int hi, int& kb) const {
@@ -1386,8 +2254,8 @@ class Engine {
         float r = 0.0f;
         kb = c;
         for (int j = c - 1; j <= c + 1; ++j)
-            if (j > lo && j < hi && scratch_[j] > r) {
-                r = scratch_[j];
+            if (j > lo && j < hi && m_.t.scratch[j] > r) {
+                r = m_.t.scratch[j];
                 kb = j;
             }
         return db10(r > 1e-30f ? r : 1e-30f);
@@ -1411,7 +2279,7 @@ class Engine {
         } c[8];
         int nc = 0;
         for (int which = 0; which < 2; ++which) {
-            const float* a = which == 0 ? bd_acc_f_ : bd_acc_e_;
+            const float* a = which == 0 ? m_.bd_acc_f : m_.bd_acc_e;
             for (int k = lo; k < hi; ++k) {
                 float w[28];
                 int m = 0;
@@ -1420,12 +2288,12 @@ class Engine {
                     w[m++] = a[j];
                 }
                 const float med = m ? select_kth(w, m, m / 2) : 1.0f;
-                scratch_[k] = med > 0 ? a[k] / med : 0.0f;
+                m_.t.scratch[k] = med > 0 ? a[k] / med : 0.0f;
             }
-            scratch_[lo - 1] = 0;
-            scratch_[hi] = 0;
+            m_.t.scratch[lo - 1] = 0;
+            m_.t.scratch[hi] = 0;
             PeakIdx pk[4];
-            const int np = find_peaks(scratch_, lo - 1, hi + 1, 3.0f, 1.5f, 3, 16, pk, 4);
+            const int np = find_peaks(m_.t.scratch, lo - 1, hi + 1, 3.0f, 1.5f, 3, 16, pk, 4);
             for (int i = 0; i < np && nc < 8; ++i) {
                 const int k = iround(pk[i].pos);
                 const float off = (k > 0 && k < nh) ? parabolic(a[k - 1], a[k], a[k + 1]) : 0.0f;
@@ -1456,8 +2324,8 @@ class Engine {
             }
         }
         if (key_rate_ >= 5.0f && nc < 8 && !mod_masked(key_rate_, bin)) c[nc++] = {key_rate_, 20.0f, 2};
-        /* TODO(confirm, M10, M8): the PC core also drops confirm rates and tones and blind demodulated tones on a mod
-         * line (mod_masked) and blind lags at its periods (lag_hit); they come with those measurements */
+        /* TODO(M8 blind): the PC core also drops blind lags at a mod line's periods (lag_hit); it comes with the blind
+         * autocorrelation (G_ACF, not in phase 1) */
         const bool const_env = F.kappa > 0 && F.kappa <= 1.2f;
         auto rank = [&](const Cand& x) { return x.db - (const_env && x.src == 1 ? 6.0f : 0.0f); };
         for (int i = 1; i < nc; ++i) {
@@ -1533,7 +2401,7 @@ class Engine {
     }
 
     SIGDET_MS_COLD int hist_peaks(const float* h, float* pos, float* val, int maxn) {
-        float* sm = sm_;
+        float* sm = m_.t.sm;
         for (int i = 0; i < kHist; ++i) {
             float s = 0, w = 0;
             for (int j = -2; j <= 2; ++j) {
@@ -1593,14 +2461,14 @@ class Engine {
         const float* gp = nullptr;
         int gn = 0;
         if (!(n1 == 2 || (n1 == 4 && even4(hp1)))) {
-            float s_;
-            int c_;
+            float gs1;
+            int gc1;
             const float* cand[3] = {hp3, hp2, hp1};
             const int cn[3] = {n3, n2, n1};
             for (int k = 0; k < 3; ++k) {
-                if (cn[k] >= 3 && grid_fit(cand[k], cn[k], s_, c_) && c_ <= 64 && c_ > gc) {
-                    gs = s_;
-                    gc = c_;
+                if (cn[k] >= 3 && grid_fit(cand[k], cn[k], gs1, gc1) && gc1 <= 64 && gc1 > gc) {
+                    gs = gs1;
+                    gc = gc1;
                     gp = cand[k];
                     gn = cn[k];
                 }
@@ -1710,6 +2578,25 @@ class Engine {
         }
     }
 
+    /* the strongest discrete line of the FM audio is >= 12 dB and not a
+     * symbol-rate line (a harmonic or sub-harmonic of a blind rate candidate
+     * from the discriminator transitions): analog FM programme structure
+     * (pilot, sub-audible tone), not data */
+    SIGDET_MS_COLD static bool fm_audio_tone(const Result& F) {
+        int k0 = -1;
+        for (int i = 0; i < F.nfm; ++i)
+            if (k0 < 0 || F.fm_tones[i].db > F.fm_tones[k0].db) k0 = i;
+        if (k0 < 0 || F.fm_tones[k0].db < 12.0f) return false;
+        for (int b = 0; b < F.nbaud; ++b) {
+            const float r = F.baud[b].hz;
+            if (!(r > 0) || F.baud_src[b] == 1) continue;
+            const float q = F.fm_tones[k0].hz / r, k = fround(q), k2 = fround(1.0f / q);
+            /* (half a rate is not excluded: a tone f itself puts a transition line at 2 f) */
+            if ((k >= 1.0f && std::fabs(q - k) <= 0.02f * k) || (k2 >= 3.0f && std::fabs(1.0f / q - k2) <= 0.02f * k2)) return false;
+        }
+        return true;
+    }
+
     /* the discriminator kurtosis is measured and below x: an unmeasured
      * kurtosis (0) is no evidence either way (a ">= x" test fails by itself) */
     static bool dk_below(const Result& F, float x) { return F.dkurt > 0.0f && F.dkurt < x; }
@@ -1746,19 +2633,41 @@ class Engine {
             if (F.peaks[i].db - F.peaks[0].db > side_db) side_db = F.peaks[i].db - F.peaks[0].db;
         /* A fast chirp sweeps a good part of its width while it is on:
          * |slope| x on-time >= 0.4 x width (the delay-multiply angle of an OOK
-         * pulse train is not a chirp). TODO(M9): chirp_ok, chirp_slope and the
-         * delay-multiply span come with the fast-chirp measurement; until then
-         * only the slow sweep can call a chirp. */
+         * pulse train is not a chirp). */
         const float t_on = (bursty && F.burst_ms > 0) ? 1e-3f * F.burst_ms : F.dur_s;
         const bool chirp = (F.chirp_ok && F.chirp_span_hz >= 0.4f * F.obw99_hz && std::fabs(F.chirp_slope) * t_on >= 0.4f * F.obw99_hz) ||
                            (F.sweep_frac >= 0.7f && std::fabs(F.sweep_slope) * F.dur_s >= 0.5f * F.obw99_hz &&
                             F.obw99_hz > 8.0f * F.bin_hz);
-        /* TODO(M8): no cyclic-prefix lag yet. With the blind lags come the PC
-         * core's OFDM lag rules: lag x width >= 12 (an empty pass band and its
-         * ripple correlate at 2-8), no envelope series (three lags at 1, 2,
-         * 3-4 x a period of comparable strength: acf_series), not a whole
-         * multiple of a strong symbol period. */
-        const bool acf_peak = false, acf_strong = false, acf_series = false;
+        /* OFDM: a cyclic-prefix lag several subcarriers long, the PC core's
+         * rules as they are. TODO(M8 blind): the blind lags (F.acf, G_ACF) are
+         * not measured in phase 1, so nacf is 0 and these stay false. */
+        bool acf_peak = false, acf_strong = false, acf_series = false;
+        for (int i = 0; i < F.nacf; ++i) {
+            if (F.acf[i].hz <= 0) continue;
+            int members = 1;
+            for (int j = 0; j < F.nacf; ++j) {
+                if (i == j || F.acf[j].hz <= F.acf[i].hz) continue;
+                const float q = F.acf[j].hz / F.acf[i].hz, k = fround(q);
+                if (k >= 2.0f && k <= 4.0f && std::fabs(q - k) <= 0.04f * k && F.acf[j].db >= 0.5f * F.acf[i].db && F.acf[i].db >= 0.5f * F.acf[j].db)
+                    ++members;
+            }
+            if (members >= 3) acf_series = true;
+        }
+        for (int i = 0; i < F.nacf; ++i) {
+            const float lag = F.acf[i].hz * 1e-3f;
+            /* lag x width >= 12: a receiver pass band of noise and its ripple correlate at 2-8 */
+            if (F.acf[i].db < 0.03f || F.acf[i].db < 6.0f * F.acf_noise || lag * F.obw99_hz < 12.0f || F.kappa < 1.6f) continue;
+            bool whole = false;
+            for (int b = 0; b < F.nbaud; ++b) {
+                if (F.baud[b].db < 15.0f) continue;
+                const float m = lag * F.baud[b].hz;
+                if (m >= 0.9f && std::fabs(m - fround(m)) <= 0.02f * m) whole = true;
+            }
+            if (!whole) {
+                acf_peak = true;
+                if (F.acf[i].db >= 0.1f && F.acf[i].db >= 20.0f * F.acf_noise) acf_strong = true;
+            }
+        }
         uint8_t fam;
         /* Band-filling OFDM (no out-of-band floor, SNR ~0 dB) needs a wide CP
          * lag, no lag series and no line holding most of the excess */
@@ -1782,14 +2691,13 @@ class Engine {
                    F.pl_db[0] < 10.0f && F.dkurt >= 2.4f) {
             fam = (F.psk_order == 4 && F.kappa >= 1.75f) ? fv::FAM_QAM : fv::FAM_PSK;
         } else if (F.kappa > 0 && F.kappa <= 1.2f) {
-            /* TODO(M6, M10): constant-envelope PSK also needs no discrete FM-
-             * audio tone that is not a symbol-rate line (the PC core's
-             * fm_audio_tone(): a stereo pilot or CTCSS is analog FM). The
-             * firmware has no PSK order (M6) and no FM-audio tones (M10) yet,
-             * so this branch cannot fire. */
+            /* constant-envelope PSK has no discrete FM-audio tone besides its
+             * symbol rate (a stereo pilot or CTCSS is analog FM). The guard is
+             * the PC core's; without M6 (PSK order) the PSK branch cannot fire
+             * yet (TODO(M6), not in phase 1). */
             if (F.ntones >= 2 || dk_below(F, 2.2f))
                 fam = fv::FAM_FSK;
-            else if (F.psk_order > 0 && F.line_frac < 0.2f)
+            else if (F.psk_order > 0 && F.line_frac < 0.2f && !fm_audio_tone(F))
                 fam = fv::FAM_PSK;
             else
                 fam = fv::FAM_FM;
@@ -1815,6 +2723,12 @@ class Engine {
             fam = fv::FAM_PSK;
         }
         F.family = fam;
+        /* no signal: the widths and shape describe no occupied band (an empty
+         * channel read its receiver pass band): unmeasured, not a value */
+        if (fam == fv::FAM_NOSIG) {
+            F.obw3_hz = F.obw20_hz = F.obw99_hz = 0.0f;
+            F.shape = fv::SHP_NONE;
+        }
         F.voice = (F.kappa >= 2.5f && F.flatness < 0.5f) ? 1.0f : 0.0f;
         uint32_t m = 0;
         switch (fam) {
@@ -1874,19 +2788,65 @@ class Engine {
     }
 };
 
-/* One measure park on the device (PSDM MODE_MEASURE): the meter's 4-sums
- * (1 Msps, the target at DC; add4() / cic() as the verifier and MorseRx)
- * through a 3rd order CIC by R, the largest power of 2 (2..32) whose rate is
- * at least 4 x the request's width; the first locate_ms of CIC samples into
- * the engine's locate phase, the rest into its measure phase. finish() runs
- * the end analysis and packs the vector. */
+/* The 4-sum of the meter (sigdet_meter.hpp feed_loop: x (-j)^n summed over
+ * four 4 Msps samples, the target from +fs/4 to DC; up: x j^n, from -fs/4)
+ * from two little-endian words of int8 I/Q (w0 = i0 q0 i1 q1, w1 = i2 q2 i3
+ * q3). On the M4 with the DSP extension: 9 instructions (SXTB16 unpacks the
+ * I and the Q bytes as halfword pairs, SSUB16 forms i0-i2 / i1-i3 and
+ * q0-q2 / q1-q3, SASX or SSAX the exchanged sum and difference). */
+#if defined(__ARM_FEATURE_DSP) && __ARM_FEATURE_DSP
+inline void sum4(uint32_t w0, uint32_t w1, bool up, int32_t& a, int32_t& b) {
+    uint32_t e0, o0, e1, o1, de, dq, r;
+    __asm__("sxtb16 %0, %1" : "=r"(e0) : "r"(w0));
+    __asm__("sxtb16 %0, %1, ror #8" : "=r"(o0) : "r"(w0));
+    __asm__("sxtb16 %0, %1" : "=r"(e1) : "r"(w1));
+    __asm__("sxtb16 %0, %1, ror #8" : "=r"(o1) : "r"(w1));
+    __asm__("ssub16 %0, %1, %2" : "=r"(de) : "r"(e0), "r"(e1)); /* i1-i3 | i0-i2 */
+    __asm__("ssub16 %0, %1, %2" : "=r"(dq) : "r"(o0), "r"(o1)); /* q1-q3 | q0-q2 */
+    if (up) {
+        __asm__("ssax %0, %1, %2" : "=r"(r) : "r"(dq), "r"(de)); /* (q1-q3)-(i0-i2) | (q0-q2)+(i1-i3) */
+        a = -static_cast<int32_t>(static_cast<int16_t>(r >> 16));
+    } else {
+        __asm__("sasx %0, %1, %2" : "=r"(r) : "r"(dq), "r"(de)); /* (q1-q3)+(i0-i2) | (q0-q2)-(i1-i3) */
+        a = static_cast<int16_t>(r >> 16);
+    }
+    b = static_cast<int16_t>(r);
+}
+#else
+inline void sum4(uint32_t w0, uint32_t w1, bool up, int32_t& a, int32_t& b) {
+    const int32_t i0 = static_cast<int8_t>(w0), q0 = static_cast<int8_t>(w0 >> 8);
+    const int32_t i1 = static_cast<int8_t>(w0 >> 16), q1 = static_cast<int8_t>(w0 >> 24);
+    const int32_t i2 = static_cast<int8_t>(w1), q2 = static_cast<int8_t>(w1 >> 8);
+    const int32_t i3 = static_cast<int8_t>(w1 >> 16), q3 = static_cast<int8_t>(w1 >> 24);
+    a = up ? i0 - q1 - i2 + q3 : i0 + q1 - i2 - q3;
+    b = up ? q0 + i1 - q2 - i3 : q0 - i1 - q2 + i3;
+}
+#endif
+
+/* One measure park on the device (PSDX MODE_MEASURE). Nothing heavy runs
+ * while the samples come in, so the park never falls behind the input:
+ * - front (every 4 Msps sample): the 4-sum and a 3rd order integer CIC by
+ *   R, the largest power of 2 (2..32) whose rate is at least 4 x the
+ *   request's width; ~19 instructions a 4-sum (the clip check on one word
+ *   pair an output);
+ * - locate slice (locate_ms): the averaged spectrum at the CIC rate (the
+ *   engine's locate; frames skipped at R = 2 and 4, see Engine::Config);
+ * - capture slice (the rest, at most kStoreN samples): the engine's front
+ *   (NCO to the located centre, half-bands to >= 4 x the located width)
+ *   into a store of int8 I/Q at the working rate;
+ * - finish() (once, after done(); input no longer read): every measurement
+ *   from the stored samples (Engine::measure, then Engine::confirm with the
+ *   request's confirm list over the same samples) and the vector.
+ * So the measured stretch is min(park - locate, kStoreN / fs_w): the
+ * store's 8,768 samples are ~281 ms at a 31.25 kS/s working rate, ~140 ms
+ * at 62.5 kS/s, ~70 ms at 125 kS/s, ~18 ms at 500 kS/s. */
 class Park {
    public:
     static constexpr uint32_t kMinMs = 100;
     static constexpr uint32_t kMaxMs = 2000;
     static constexpr uint32_t kRMin = 2;
     static constexpr uint32_t kRMax = 32;
-    static constexpr size_t k4 = 1024; /* 4-sums a DMA buffer, at most */
+    static constexpr uint32_t kStoreN = 8768; /* working-rate samples (int8 I/Q): the Park within 46,000 bytes */
 
     SIGDET_MS_COLD void begin(const fv::MeasureRequest& req) {
         tag_ = req.tag;
@@ -1895,48 +2855,126 @@ class Park {
         uint32_t loc = req.locate_ms ? req.locate_ms : ms_ / 6;
         if (!req.locate_ms) loc = loc < 50 ? 50 : (loc > 300 ? 300 : loc);
         if (loc > ms_ / 2) loc = ms_ / 2;
+        loc_ms_ = loc;
         r_ = kRMax;
         while (r_ > kRMin && 1000000u / r_ < 4u * bw) r_ >>= 1;
         n_loc_ = loc * 1000u / r_;
         n_end_ = ms_ * 1000u / r_;
+        cic_scale_ = 1.0f / static_cast<float>(r_ * r_ * r_);
         Engine::Config c;
         c.fs = 1000000.0f / static_cast<float>(r_);
         c.expect_s = static_cast<float>(ms_ - loc) * 1e-3f;
         c.cic_r = r_;
+        /* locate's transforms within the M4's budget: every frame up to
+         * 125 kS/s, one in two at 250 kS/s, one in four at 500 kS/s */
+        c.locate_skip = r_ <= 2 ? 3 : (r_ <= 4 ? 1 : 0);
         /* the descriptor only from a request of this layout (an older one has none) */
         if (req.version == fv::kRequestVersion) c.art.decode(req.art);
+        c.conf.decode(req);
         eng_.configure(c);
         eng_.begin_locate();
         n_ = 0;
-        n4_ = 0;
         dec4_ = 0;
         ia1_ = ia2_ = ia3_ = ib1_ = ib2_ = ib3_ = 0;
         za1_ = za2_ = za3_ = zb1_ = zb2_ = zb3_ = 0;
+        capture_ = false;
+        nst_ = cap_n_ = 0;
+        sat_ = clip_ = drops_ = 0;
+        scale_ = 1.0f;
         done_ = false;
     }
 
-    /* One 4-sum of the meter (sigdet_meter.hpp feed); cic() after the loop. */
-    void add4(int32_t a, int32_t b) {
-        if (n4_ < k4) {
-            a4_[n4_] = static_cast<int16_t>(a);
-            b4_[n4_] = static_cast<int16_t>(b);
-            n4_++;
+    /* A DMA buffer of 4 Msps int8 I/Q (count samples, a multiple of 4; up:
+     * the target at -fs/4, RxFs4Config). The whole real-time path. */
+    void feed(const int8_t* iq, size_t count, bool up) {
+        if (up)
+            feed_t<true>(iq, count / 4);
+        else
+            feed_t<false>(iq, count / 4);
+    }
+    /* One CIC output sample (also the host tests' input). The first 3 are
+     * the CIC's start-up: not used. */
+    SIGDET_MS_NOINLINE void push(float i, float q) {
+        if (done_) return;
+        const uint32_t n = n_++;
+        if (n < 3) return;
+        if (!capture_) {
+            eng_.push_locate({i, q});
+            if (n + 1 == n_loc_) start_capture();
+        } else {
+            cpx y;
+            if (eng_.capture({i, q}, y)) store(y);
+            if (nst_ >= cap_n_ || n + 1 >= n_end_) done_ = true;
         }
     }
 
-    /* The 4-sums kept since the last call through the CIC (the verifier's). */
-    void cic() {
+    /* input buffers the M4 did not handle during the park (the processor's
+     * DMA counter): the vector is flagged fv::G_DROP */
+    void note_drops(uint32_t n) { drops_ += n; }
+
+    bool done() const { return done_; }
+    uint32_t r() const { return r_; }
+    uint32_t ms() const { return ms_; }
+    /* the park as run: locate plus the captured stretch, ms */
+    uint32_t run_ms() const { return loc_ms_ + (eng_.fs_w() > 0.0f ? static_cast<uint32_t>(1000.0f * static_cast<float>(nst_) / eng_.fs_w()) : 0u); }
+    uint32_t stored() const { return nst_; }
+    uint32_t clip() const { return clip_; }
+    uint32_t saturated() const { return sat_; }
+    uint32_t drops() const { return drops_; }
+    const Engine& engine() const { return eng_; }
+
+    /* The measurement (once, after done()) and the vector. */
+    SIGDET_MS_COLD void finish(fv::FeatureVector& v) {
+        eng_.set_expect_s(static_cast<float>(nst_) / eng_.fs_w());
+        /* rounding to int8: 1/12 LSB^2 a component, white */
+        eng_.set_quant_noise(1.0f / (6.0f * scale_ * scale_));
+        const float inv = 1.0f / scale_;
+        const int8_t* st = st_;
+        auto src = [st, inv](uint32_t k) { return cpx{static_cast<float>(st[2 * k]) * inv, static_cast<float>(st[2 * k + 1]) * inv}; };
+        eng_.measure(src, nst_);
+        eng_.confirm(src, nst_);
+        eng_.pack(tag_, drops_ > 0, v);
+        if (clip_ || sat_ * 1000u > nst_) v.flags |= fv::F_CLIP; /* the ADC, or the store over 0.1 % of samples */
+    }
+
+   private:
+    /* n4 4-sums: an inner loop of the R 4-sums of one CIC output (~19
+     * instructions each: two word loads, the 4-sum, six integrators, the
+     * loop), then the combs, a clip check on that output's last word pair
+     * (one in R), and the sample to push() */
+    template <bool up>
+    void feed_t(const int8_t* iq, size_t n4) {
+        if (done_) return;
         uint32_t ia1 = ia1_, ia2 = ia2_, ia3 = ia3_, ib1 = ib1_, ib2 = ib2_, ib3 = ib3_;
-        const float scale = 1.0f / static_cast<float>(r_ * r_ * r_);
-        for (size_t k = 0; k < n4_ && !done_; k++) {
-            ia1 += static_cast<uint32_t>(static_cast<int32_t>(a4_[k]));
-            ia2 += ia1;
-            ia3 += ia2;
-            ib1 += static_cast<uint32_t>(static_cast<int32_t>(b4_[k]));
-            ib2 += ib1;
-            ib3 += ib2;
-            if (++dec4_ < r_) continue;
-            dec4_ = 0;
+        uint32_t dec = dec4_;
+        const uint32_t R = r_;
+        while (n4) {
+            uint32_t k = R - dec;
+            if (k > n4) k = static_cast<uint32_t>(n4);
+            n4 -= k;
+            dec += k;
+            for (; k; --k, iq += 8) {
+                uint32_t w0, w1;
+                std::memcpy(&w0, iq, 4);
+                std::memcpy(&w1, iq + 4, 4);
+                int32_t a, b;
+                sum4(w0, w1, up, a, b);
+                ia1 += static_cast<uint32_t>(a);
+                ia2 += ia1;
+                ia3 += ia2;
+                ib1 += static_cast<uint32_t>(b);
+                ib2 += ib1;
+                ib3 += ib2;
+            }
+            if (dec < R) break; /* the buffer ended inside an output */
+            dec = 0;
+            {
+                uint32_t w0, w1;
+                std::memcpy(&w0, iq - 8, 4);
+                std::memcpy(&w1, iq - 4, 4);
+                const uint32_t h = near_full(w0) | (near_full(w1) >> 1); /* |x| >= 120 */
+                if (h) clip_ += popcount32(h);
+            }
             const uint32_t a1 = ia3 - za1_, a2 = a1 - za2_, a3 = a2 - za3_;
             za1_ = ia3;
             za2_ = a1;
@@ -1945,48 +2983,68 @@ class Park {
             zb1_ = ib3;
             zb2_ = b1;
             zb3_ = b2;
-            push(static_cast<float>(static_cast<int32_t>(a3)) * scale, static_cast<float>(static_cast<int32_t>(b3)) * scale);
+            push(static_cast<float>(static_cast<int32_t>(a3)) * cic_scale_, static_cast<float>(static_cast<int32_t>(b3)) * cic_scale_);
+            if (done_) break;
         }
         ia1_ = ia1, ia2_ = ia2, ia3_ = ia3, ib1_ = ib1, ib2_ = ib2, ib3_ = ib3;
-        n4_ = 0;
+        dec4_ = dec;
     }
 
-    /* One CIC output sample (the host tests' input). The first 3 R-sample
-     * groups are the CIC's start-up: not used. */
-    void push(float i, float q) {
-        if (done_) return;
-        const uint32_t n = n_++;
-        if (n < 3) return;
-        eng_.push({i, q});
-        if (n + 1 == n_loc_) {
-            eng_.end_locate();
-            eng_.begin_measure();
-        } else if (n + 1 >= n_end_) {
-            done_ = true;
+    SIGDET_MS_COLD void start_capture() {
+        eng_.end_locate();
+        const float fs_w = eng_.fs_w();
+        uint32_t n = static_cast<uint32_t>(fs_w * static_cast<float>(ms_ - loc_ms_) * 1e-3f);
+        cap_n_ = n < kStoreN ? n : kStoreN;
+        /* int8 scale: the receiver's noise at ~4 LSB rms a component (its own
+         * quantisation then adds 0.5 %), at most 24 LSB rms for the whole
+         * working band (14 dB to full scale) */
+        const float sn = std::sqrt(0.5f * eng_.working_noise()), sw = std::sqrt(0.5f * eng_.working_power());
+        float sc = 4.0f / (sn > 1e-12f ? sn : 1e-12f);
+        const float sc2 = 24.0f / (sw > 1e-12f ? sw : 1e-12f);
+        if (sc2 < sc) sc = sc2;
+        scale_ = sc;
+        eng_.begin_capture();
+        capture_ = true;
+    }
+
+    void store(cpx y) {
+        if (nst_ >= kStoreN) return;
+        int32_t re = iround(y.re * scale_), im = iround(y.im * scale_);
+        if (re > 127 || re < -127 || im > 127 || im < -127) {
+            ++sat_;
+            re = clampi(re, -127, 127);
+            im = clampi(im, -127, 127);
         }
+        st_[2 * nst_] = static_cast<int8_t>(re);
+        st_[2 * nst_ + 1] = static_cast<int8_t>(im);
+        ++nst_;
     }
 
-    bool done() const { return done_; }
-    uint32_t r() const { return r_; }
-    uint32_t ms() const { return ms_; }
-    const Engine& engine() const { return eng_; }
-
-    /* The end analysis (once, after done()) and the vector. */
-    SIGDET_MS_COLD void finish(fv::FeatureVector& v) {
-        eng_.end_measure();
-        eng_.pack(tag_, v);
+    static uint32_t near_full(uint32_t w) {
+        const uint32_t neg = ((w & 0x80808080u) >> 7) * 0xFFu;
+        return ((w ^ neg) + 0x08080808u) & 0x80808080u;
+    }
+    static uint32_t popcount32(uint32_t v) {
+        uint32_t n = 0;
+        while (v) {
+            v &= v - 1;
+            n++;
+        }
+        return n;
     }
 
-   private:
     Engine eng_{};
     uint8_t tag_{0};
-    uint32_t ms_{0}, r_{kRMax}, n_loc_{0}, n_end_{0}, n_{0};
     bool done_{true};
-    size_t n4_{0};
+    bool capture_{false};
+    uint32_t ms_{0}, loc_ms_{0}, r_{kRMax}, n_loc_{0}, n_end_{0}, n_{0};
+    float cic_scale_{1.0f / 32768.0f};
+    float scale_{1.0f};
+    uint32_t nst_{0}, cap_n_{0}, sat_{0}, clip_{0}, drops_{0};
     uint32_t dec4_{0};
     uint32_t ia1_{0}, ia2_{0}, ia3_{0}, ib1_{0}, ib2_{0}, ib3_{0};
     uint32_t za1_{0}, za2_{0}, za3_{0}, zb1_{0}, zb2_{0}, zb3_{0};
-    int16_t a4_[k4]{}, b4_[k4]{};
+    int8_t st_[2 * kStoreN]{};
 };
 
 }  // namespace ms

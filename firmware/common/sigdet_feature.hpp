@@ -157,6 +157,9 @@ enum : uint16_t {
      * (the moment test below passed). Clear with G_DISC set: the kurtosis is
      * unmeasured (no evidence either way), not 0. pack() sets it. */
     G_DKURT = 1u << 14,
+    /* not a group: the park lost input buffers (the M4 fell behind), so
+     * every value may be corrupt; the M0 must not match this vector */
+    G_DROP = 1u << 15,
 };
 
 /* M3 discriminator kurtosis: measured only when the moment means something,
@@ -430,13 +433,26 @@ inline int art_add_clock(ArtefactSpec& a, uint64_t clock_hz, uint64_t park_hz, u
     return n;
 }
 
-/* Sync search (step E, not on the device yet): the PC matcher multiplies
- * every chance count by this margin before its significance tests (real
- * slicer streams are not independent symbols: runs inflate chance hits
- * several-fold), and counts sps / L of the clock phases as independent
- * positions (L the slicer's moving-average length, clamped to 2..phases).
- * The device's slicers and integer matcher take both as they are. */
+/* Sync search (M11): the device's slicers (sigdet_measure.hpp) report each
+ * template's best score, hits and the independent positions tried
+ * (sync_trials below); the matcher multiplies every chance count by this
+ * margin before its significance tests (real slicer streams are not
+ * independent symbols: runs inflate chance hits several-fold). The PC
+ * matcher does; the M0's integer matcher (step E) must take both as they
+ * are. */
 constexpr uint32_t kSyncModelMargin = 4;
+
+/* The independent template positions a slicer tried (SyncScore::trials),
+ * the same integer formula in the firmware engine and the PC core: evals
+ * comparisons over the 8 clock phases, of which sps / 2^ma count as
+ * independent (2^ma the slicer's moving-average length; clamped to 2..8),
+ * times the polarities tried (pol: 1 for NRZI, else 2). The share in Q16. */
+inline uint32_t sync_trials(uint32_t evals, float sps, int ma, uint32_t pol) {
+    float ind = sps / static_cast<float>(1 << ma);
+    ind = ind < 2.0f ? 2.0f : (ind > 8.0f ? 8.0f : ind);
+    const uint32_t q = static_cast<uint32_t>(ind * 65536.0f + 0.5f);
+    return static_cast<uint32_t>((static_cast<uint64_t>(evals) * q * pol) >> 19); /* / (8 << 16) */
+}
 
 /* The app's request for one park (M0 -> M4, by pointer in the config
  * message; the M4 copies it while it handles the message). The confirm list

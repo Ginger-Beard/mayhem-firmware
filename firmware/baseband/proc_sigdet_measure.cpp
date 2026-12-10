@@ -43,13 +43,16 @@ void SigdetMeasureProcessor::execute(const buffer_c8_t& buffer) {
             settle_left_--;
             hop_skips_++;
         } else {
-            meter_.feed(reinterpret_cast<const int8_t*>(buffer.p), buffer.count, park_);
-            park_.cic();
-            sigdet::MeterReport r;
-            if (meter_.take(r)) park_clip0_ += r.clip;
+            if (!park_started_) { /* drops count from the park's first buffer */
+                park_started_ = true;
+                park_missed0_ = shared_memory.m4_buffer_missed;
+            }
+            park_.feed(reinterpret_cast<const int8_t*>(buffer.p), buffer.count, shift_up_);
             park_cycles_ += DWT->CYCCNT - start;
             if (park_.done()) {
-                send_measure(); /* the end analysis runs here, once: a few ms */
+                /* input buffers lost while the park read samples: the vector is flagged */
+                park_.note_drops(static_cast<uint16_t>(shared_memory.m4_buffer_missed - park_missed0_));
+                send_measure(); /* every measurement runs here, once, from the stored samples */
                 mode_ = SignatureDetectConfigMessage::MODE_IDLE;
             }
         }
@@ -67,10 +70,9 @@ void SigdetMeasureProcessor::apply_config() {
         mode_ = SignatureDetectConfigMessage::MODE_IDLE;
         return;
     }
-    meter_.configure(2); /* any boxcar: only the 4-sums are used */
     park_.begin(req_);
     park_cycles_ = 0;
-    park_clip0_ = 0;
+    park_started_ = false;
     settle_left_ = settle_buffers;
     mode_ = SignatureDetectConfigMessage::MODE_MEASURE;
 }
@@ -80,14 +82,15 @@ void SigdetMeasureProcessor::send_measure() {
     const uint32_t start = DWT->CYCCNT;
     auto& m = measure_message;
     park_.finish(m.fv);
-    park_cycles_ += DWT->CYCCNT - start;
-    if (park_clip0_) m.fv.flags |= sigdet::fv::F_CLIP;
+    m.finish_cycles = DWT->CYCCNT - start;
     m.t_ms = t_ms_;
     m.cycles = park_cycles_;
-    m.ms = static_cast<uint16_t>(park_.ms());
+    m.ms = static_cast<uint16_t>(park_.run_ms());
     m.r = static_cast<uint8_t>(park_.r());
     m.settle = settle_buffers;
-    m.clip = park_clip0_;
+    m.clip = park_.clip();
+    m.drops = static_cast<uint16_t>(park_.drops() > 0xFFFFu ? 0xFFFFu : park_.drops());
+    m.stored = static_cast<uint16_t>(park_.stored());
     push(m);
 }
 
@@ -165,7 +168,7 @@ void SigdetMeasureProcessor::on_message(const Message* const message) {
         case Message::ID::RxFs4Config:
             /* Below fs/4 the receiver tunes above the target (the target at
              * -fs/4): shift the other way. */
-            meter_.set_shift_up(reinterpret_cast<const RxFs4ConfigMessage*>(message)->direction == RxFs4Direction::Up);
+            shift_up_ = reinterpret_cast<const RxFs4ConfigMessage*>(message)->direction == RxFs4Direction::Up;
             break;
 
         default:

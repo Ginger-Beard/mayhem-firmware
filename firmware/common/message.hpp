@@ -2614,11 +2614,14 @@ struct SignatureDetectMeasureMessage : public Message {
         : Message{ID::SignatureDetectMeasure} {}
 
     uint32_t t_ms{0};
-    uint32_t cycles{0};    // M4 cycles of the park's work (CIC, engine, end analysis): load = cycles / (ms x 200 000)
-    uint16_t ms{0};        // the park's length as run
-    uint8_t r{0};          // CIC decimation of the 1 Msps 4-sums
-    uint8_t settle{0};     // DMA buffers skipped after the retune
-    uint32_t clip{0};      // raw I / Q samples at |x| >= 120 during the park
+    uint32_t cycles{0};         // M4 cycles while the park read samples (front, locate, capture): load = cycles / (ms x 200 000)
+    uint32_t finish_cycles{0};  // M4 cycles of the measurement from the stored samples (after the park, not real time)
+    uint16_t ms{0};             // the park's length as run (locate + captured stretch)
+    uint8_t r{0};               // CIC decimation of the 1 Msps 4-sums
+    uint8_t settle{0};          // DMA buffers skipped after the retune
+    uint32_t clip{0};           // raw I / Q samples at |x| >= 120 during the park (one word pair in 8 checked)
+    uint16_t drops{0};          // input buffers lost during the park (fv.groups G_DROP when > 0)
+    uint16_t stored{0};         // working-rate samples measured
     sigdet::fv::FeatureVector fv{};
 };
 static_assert(sizeof(SignatureDetectMeasureMessage) <= Message::MAX_SIZE, "SignatureDetectMeasureMessage");

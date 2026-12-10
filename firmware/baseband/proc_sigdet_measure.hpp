@@ -25,7 +25,6 @@
 #include "baseband_processor.hpp"
 #include "baseband_thread.hpp"
 
-#include "sigdet_meter.hpp"
 #include "sigdet_measure.hpp"
 
 #include "message.hpp"
@@ -38,10 +37,12 @@
  * park). The app loads it as it loads PSDM for a verification park:
  * - SignatureDetectConfig MODE_MEASURE with meas (the request, copied here
  *   while the message is handled): 4 Msps, the target at +fs/4 (tuned by
- *   the M0); one settle buffer; the meter's 4-sums into the park
- *   (sigdet_measure.hpp Park: CIC by R from the request's width, locate
- *   slice, measure slice); at its end the analysis (a few ms, once) and one
- *   SignatureDetectMeasureMessage with the feature vector, then idle.
+ *   the M0); one settle buffer; the samples into the park (sigdet_measure.hpp
+ *   Park: 4-sum and CIC by R from the request's width, locate slice, capture
+ *   slice into a store; nothing heavier while samples come in); at its end
+ *   every measurement from the store (once, ~0.1-0.4 s; the input is not
+ *   read meanwhile) and one SignatureDetectMeasureMessage with the feature
+ *   vector, flagged when buffers were lost during the park, then idle.
  * - Any other mode: idle.
  * - SignatureDetectStatsMessage every 500 ms, as PSDM (load, drops, mode,
  *   queue counters, the lent RAM, which this image never touches). */
@@ -69,10 +70,11 @@ class SigdetMeasureProcessor : public BasebandProcessor {
 
     uint8_t mode_{SignatureDetectConfigMessage::MODE_IDLE};
     uint8_t settle_left_{0};
-    sigdet::PowerMeter meter_{};
+    bool shift_up_{false}; /* RxFs4Config: the target at -fs/4 */
     sigdet::ms::Park park_{};
     uint32_t park_cycles_{0};
-    uint32_t park_clip0_{0};
+    bool park_started_{false};
+    uint16_t park_missed0_{0};
 
     /* Counters, baseband thread. */
     uint16_t drops_base_{0};

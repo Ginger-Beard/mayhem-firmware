@@ -355,19 +355,53 @@ class Nco {
     bool active_ = false;
 };
 
-/* Goertzel on a real input: power of one frequency. */
+/* Goertzel on a real input: power of one frequency, in Reinsch's form for
+ * low frequencies: with lam = 4 sin^2(pi f / fs) = 2 - 2 cos(w), the state
+ * is s (the classic s1) and d = s1 - s2, so the coefficient keeps its full
+ * relative precision where 2 cos(w) is within an ulp or two of 2 (a 1 kHz
+ * tone at a 250 kS/s working rate: one ulp of 2 cos(w) moved it ~0.1 Hz,
+ * half a tone bin of a 4 s park). The PC core uses the same form. Plain
+ * data (set() before use), so arrays of it can share a union. */
 struct Goertzel {
-    float coef = 0.0f, s1 = 0.0f, s2 = 0.0f;
+    float lam, s, d;
     SIGDET_MS_COLD void set(float f, float fs) {
-        coef = 2.0f * fcos(kTwoPi * f / fs);
-        s1 = s2 = 0.0f;
+        float x = kPi * f / fs; /* sin(x)^2 = sin(|x| folded into [0, pi/2]) ^ 2 */
+        x -= kPi * fround(x / kPi);
+        const float sn = sin_q(x < 0.0f ? -x : x);
+        lam = 4.0f * sn * sn;
+        s = d = 0.0f;
     }
     void push(float x) {
-        const float s0 = x + coef * s1 - s2;
-        s2 = s1;
-        s1 = s0;
+        d += x - lam * s; /* s_n - s_{n-1} */
+        s += d;
     }
-    float power() const { return s1 * s1 + s2 * s2 - coef * s1 * s2; }
+    /* s1^2 + s2^2 - 2 cos(w) s1 s2 = d^2 + lam s1 s2 */
+    float power() const { return d * d + lam * s * (s - d); }
+    void restart() { s = d = 0.0f; }
+};
+
+/* Goertzel integrated incoherently over segments: the frequency resolution
+ * is 1/segment, so a grid spaced a fraction of that cannot step over the
+ * peak. end_segment() adds the segment's power and restarts (a near-DC bin
+ * over a long segment can overflow float: not added). */
+struct SegGoertzel {
+    Goertzel g;
+    float acc;
+    SIGDET_MS_COLD void set(float f, float fs) {
+        g.set(f, fs);
+        acc = 0.0f;
+    }
+    void push(float x) { g.push(x); }
+    void end_segment() {
+        const float p = g.power();
+        if (std::isfinite(p)) acc += p;
+        g.restart();
+    }
+    float power() const {
+        const float p = g.power();
+        const float r = acc + (std::isfinite(p) ? p : 0.0f);
+        return std::isfinite(r) ? r : 0.0f;
+    }
 };
 
 /* ------------------------------------------------------------------ helpers on fixed arrays */
