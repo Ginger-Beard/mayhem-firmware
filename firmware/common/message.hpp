@@ -2628,6 +2628,8 @@ struct SignatureDetectMeasureMessage : public Message {
     uint16_t drops_pre{0};      // input buffers lost before the store began (locate, the switch): harmless, for the log
     uint8_t repark_r{0};        // != 0: nothing measured (fv.groups 0); park again at this R (width 250 kHz / R), centred on fv.centre_hz
     uint8_t sync_pass{0};       // 1: the extra SYNC pass's answer (MODE_MEASURE_SYNC): sync holds it, the rest is the park's as sent before
+    uint16_t m4_stack_free{0};  // words of PSDX's process stack never written since the image started (after this park's measurement)
+    uint32_t m4_core_free{0};   // bytes of PSDX's heap region never claimed (chCoreStatus: the processor and the DMA buffer are taken)
     sigdet::fv::FeatureVector fv{};
     sigdet::fv::SyncResult sync{};  // sync_pass only (sync.version 0: no stored park)
 };

@@ -24,6 +24,7 @@
 #include "portapack_shared_memory.hpp"
 #include "event_m4.hpp"
 #include "hal.h"
+#include "debug.hpp"
 
 #include <cstring>
 
@@ -114,6 +115,10 @@ void SigdetMeasureProcessor::send_measure() {
     m.drops_pre = static_cast<uint16_t>(park_.drops_pre() > 0xFFFFu ? 0xFFFFu : park_.drops_pre());
     m.repark_r = static_cast<uint8_t>(park_.repark_r());
     m.stored = static_cast<uint16_t>(park_.stored());
+    /* the image's real margins, after the deepest work it does (the measurement just above) */
+    const uint32_t stk = get_free_stack_space();
+    m.m4_stack_free = static_cast<uint16_t>(stk > 0xFFFFu ? 0xFFFFu : stk);
+    m.m4_core_free = static_cast<uint32_t>(chCoreStatus());
     push(m);
 }
 

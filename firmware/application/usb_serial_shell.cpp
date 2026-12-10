@@ -28,6 +28,7 @@
 #include "irq_controls.hpp"
 
 #include "portapack.hpp"
+#include "radio.hpp"
 #include "portapack_hal.hpp"
 #include "gpio.hpp"
 using namespace gpio_control;
@@ -1487,6 +1488,39 @@ static void cmd_radioinfo(BaseSequentialStream* chp, int argc, char* argv[]) {
     chprintf(chp, "clock_manager.sampling_frequency_ok: %u (errors %u)\r\n",
              (unsigned)portapack::clock_manager.sampling_frequency_ok(),
              (unsigned)portapack::clock_manager.sampling_frequency_errors());
+#if defined(PRALINE) && defined(EXTAPP_DEBUG)
+    /* test builds: the cached receive-chain state other apps leave behind (no bus access) */
+    {
+        const auto s = radio::debug::get_rx_chain_state();
+        chprintf(chp, "rx_chain: fs %u resampling_n %u quarter_shift %u dir %u fast_retune %u aa_override %u aa_pin %u q_pin %u mixer_inv %u\r\n",
+                 (unsigned)portapack::clock_manager.get_sampling_frequency(), (unsigned)portapack::clock_manager.get_resampling_n(),
+                 (unsigned)radio::debug::get_cached_quarter_shift(), (unsigned)radio::debug::get_cached_direction(), (unsigned)s.fast_retune,
+                 (unsigned)s.aa_override, (unsigned)s.aa_pin, (unsigned)s.q_pin, (unsigned)s.mixer_invert);
+        chprintf(chp, "rx_chain: max2831 mode %u dirty 0x%04x lpf_desired %u reg8 0x%04x reg11 0x%04x reg12 0x%04x lna %d vga %d amp %u\r\n",
+                 (unsigned)s.max2831_mode, (unsigned)s.max2831_dirty, (unsigned)s.lpf_desired_hz, (unsigned)s.reg8, (unsigned)s.reg11,
+                 (unsigned)s.reg12, (int)radio::debug::get_cached_lna_gain(), (int)radio::debug::get_cached_vga_gain(),
+                 (unsigned)radio::debug::get_cached_rf_amp());
+        /* the RF / AFE control pins as the MCU sees them now: SCU function, direction (o/i), level (reads only) */
+        struct NamedPin {
+            const char* name;
+            gpio_control::PinMap m;
+        };
+        static constexpr NamedPin pins[] = {
+            {"aa_en", gpio_control::map_aa_en}, {"mix_byp", gpio_control::map_mix_bypass}, {"lpf", gpio_control::map_lpf},
+            {"tx_en", gpio_control::map_tx_enable}, {"amp_en", gpio_control::map_rf_amp_enable}, {"mix_en", gpio_control::map_rf5072_mix_en},
+            {"283x_en", gpio_control::map_max283x_enable}, {"rxtx", gpio_control::map_max2831_rxtx_enable}, {"rxhp", gpio_control::map_max2831_rxhp},
+            {"2831_ld", gpio_control::map_max2831_ld}, {"vaa_en", gpio_control::map_VAA_en}, {"en_1v2", gpio_control::map_en_1v2},
+            {"clkin", gpio_control::map_clkin_ctrl}, {"bias", gpio_control::map_ant_bias}};
+        chprintf(chp, "rx_pins:");
+        for (const auto& np : pins) {
+            const uint32_t sfs = LPC_SCU->SFSP[np.m.scu_port][np.m.scu_pin];
+            const bool out = (LPC_GPIO->DIR[np.m.gpio_port] >> np.m.gpio_pad) & 1;
+            const bool lvl = (LPC_GPIO->PIN[np.m.gpio_port] >> np.m.gpio_pad) & 1;
+            chprintf(chp, " %s %u%c%u", np.name, (unsigned)(sfs & 7), out ? 'o' : 'i', (unsigned)lvl);
+        }
+        chprintf(chp, "\r\n");
+    }
+#endif
     return;
 }
 

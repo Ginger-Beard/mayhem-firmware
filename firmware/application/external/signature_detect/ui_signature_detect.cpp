@@ -5069,6 +5069,8 @@ void SignatureDetectView::on_measure(const SignatureDetectMeasureMessage& messag
     m.stored = message.stored;
     m.drops_pre = message.drops_pre;
     m.repark_r = message.repark_r;
+    m.m4_stk = message.m4_stack_free;
+    m.m4_core = message.m4_core_free;
     m.done = true;
 }
 
@@ -5216,6 +5218,7 @@ void SignatureDetectView::meas_log(const char* cut, uint32_t ms) {
             f.s(";m4_pct=").d(m.ms ? static_cast<int32_t>(m.cycles / (m.ms * 2000u)) : 0);
             f.s(";drops=").d(m.drops).s(";drops_pre=").d(m.drops_pre).s(";stored=").d(m.stored);
             f.s(";finish_ms=").d(static_cast<int32_t>(m.finish_cycles / 200000u));
+            f.s(";m4_core=").d(static_cast<int32_t>(m.m4_core)).s(";m4_stk=").d(m.m4_stk);
             if (m.reparks) f.s(";reparked=1;off_hz=").d(m.off_hz);
         }
         if (!m.repark_r) meas_log_rules(f);

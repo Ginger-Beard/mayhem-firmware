@@ -557,6 +557,8 @@ class SignatureDetectView : public View {
         uint32_t f_khz, cycles, finish_cycles, clip;
         int32_t off_hz; /* a re-park's offset from f_khz (the first park's located centre) */
         uint32_t conf_bytes, match_bytes;
+        uint32_t m4_core; /* PSDX: heap region never claimed, bytes (after the park's measurement) */
+        uint16_t m4_stk;  /* PSDX: process stack never written, words */
         uint16_t ms, drops, stored, drops_pre;
         uint16_t conf_reads, match_reads, conf_ms, match_ms;
         uint16_t judged, nfired, nbad; /* the match: rules judged, fired, lines rejected */

@@ -218,6 +218,13 @@ class MAX2831 : public MAX283x {
 
     void set_rssi_mux(const uint8_t mode);
 
+    /* cached state for diagnostics (no SPI access): register copies, the
+     * not-yet-written mask, the LPF bandwidth asked for, the mode */
+    uint16_t cached_reg(const size_t reg) const { return reg < reg_count ? _regs[reg] : 0; }
+    uint16_t dirty_mask() const { return _regs_dirty; }
+    uint32_t desired_lpf_bw() const { return _desired_lpf_bw; }
+    uint8_t mode_code() const { return static_cast<uint8_t>(_mode); }
+
    private:
     spi::arbiter::Target& _target;
     Mode _mode{Mode::Standby};

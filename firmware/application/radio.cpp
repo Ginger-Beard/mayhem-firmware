@@ -535,6 +535,22 @@ int_fast8_t get_cached_vga_gain() {
 uint8_t get_cached_quarter_shift() {
     return cached_quarter_shift;
 }
+
+RxChainState get_rx_chain_state() {
+    RxChainState r{};
+    r.fast_retune = fast_retune;
+    r.aa_override = rx_aa_override_active;
+    r.aa_pin = (LPC_GPIO->PIN[1] >> 7) & 1;
+    r.q_pin = (LPC_GPIO->PIN[0] >> 13) & 1;
+    r.mixer_invert = mixer_invert;
+    r.max2831_mode = second_if_max2831.mode_code();
+    r.max2831_dirty = second_if_max2831.dirty_mask();
+    r.lpf_desired_hz = second_if_max2831.desired_lpf_bw();
+    r.reg8 = second_if_max2831.cached_reg(8);
+    r.reg11 = second_if_max2831.cached_reg(11);
+    r.reg12 = second_if_max2831.cached_reg(12);
+    return r;
+}
 #endif
 
 namespace first_if {

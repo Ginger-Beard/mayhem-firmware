@@ -137,6 +137,22 @@ int_fast8_t get_cached_vga_gain();
 /* FPGA RX quarter-rate shift currently programmed, in gateware encoding:
  * 0b00 none, 0b11 up, 0b01 down. */
 uint8_t get_cached_quarter_shift();
+
+/* The receive chain's cached state in one snapshot, for diagnostics: no SPI or
+ * I2C access, only what the firmware believes it programmed (and two GPIO
+ * input reads: the AA-filter enable and the Q-invert line). */
+struct RxChainState {
+    bool fast_retune;
+    bool aa_override;  /* the last RX LPF call forced the external AA filter in or out */
+    bool aa_pin;       /* GPIO1[7] (AA_EN) as read back */
+    bool q_pin;        /* GPIO0[13] (SGPIO12, Q invert) as read back */
+    bool mixer_invert;
+    uint8_t max2831_mode;
+    uint16_t max2831_dirty;
+    uint32_t lpf_desired_hz;
+    uint16_t reg8, reg11, reg12; /* MAX2831 register copies: LPF / RX gain / VGA */
+};
+RxChainState get_rx_chain_state();
 #endif
 
 namespace sgpio {
