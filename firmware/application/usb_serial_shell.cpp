@@ -1350,8 +1350,8 @@ extern "C" uint8_t __heap_end__[];
  * Summary line: free = free-list bytes, frags = free blocks, largest = the
  * largest free block, core = core memory not yet carved (chCoreStatus),
  * fit = the largest single allocation that would succeed now (a free-list
- * block or, failing that, a fresh carve from core: chHeapAlloc never merges a
- * top free block with core), used / blocks = allocated bytes and blocks, walk
+ * block, a fresh carve from core, or the highest free block grown in place
+ * from core when it ends where the core begins), used / blocks = allocated bytes and blocks, walk
  * = whether the block walk from the heap base reached the carve point.
  * map: from block START, up to 32 blocks in address order: index, F(ree) or
  * U(sed), offset from the heap base, size, and for a used block its first
@@ -1372,6 +1372,8 @@ static void cmd_heapinfo(BaseSequentialStream* chp, int argc, char* argv[]) {
     size_t frags = 0, total = 0, largest = 0;
     size_t used = 0, blocks = 0, wfree = 0;
     bool list_ok = true, walk_ok = true;
+    uintptr_t last_end = 0;
+    size_t last_size = 0;
 
     chHeapLockDefault();
     const size_t core = chCoreStatus();
@@ -1385,6 +1387,8 @@ static void cmd_heapinfo(BaseSequentialStream* chp, int argc, char* argv[]) {
         frags++;
         total += p->h.size;
         if (p->h.size > largest) largest = p->h.size;
+        last_end = a + H + p->h.size;
+        last_size = p->h.size;
     }
     const heap_header* next_free = list_ok ? chHeapFreeListDefault() : nullptr;
     uintptr_t a = base;
@@ -1414,7 +1418,10 @@ static void cmd_heapinfo(BaseSequentialStream* chp, int argc, char* argv[]) {
     }
     chHeapUnlockDefault();
 
-    const size_t fit = std::max(largest, core >= H ? core - H : (size_t)0);
+    size_t fit = std::max(largest, core >= H ? core - H : (size_t)0);
+    /* chHeapAlloc grows the highest free block in place from the core when
+     * it ends where the core begins (diag/heap-info-37 allocator change). */
+    if (list_ok && last_end == top && last_size + core > fit) fit = last_size + core;
     chprintf(chp, "heap: free=%u frags=%u largest=%u core=%u fit=%u used=%u blocks=%u walk=%s base=0x%x top=0x%x\r\n",
              (unsigned)total, (unsigned)frags, (unsigned)largest, (unsigned)core, (unsigned)fit, (unsigned)used,
              (unsigned)blocks, (walk_ok && list_ok && a == top && wfree == total) ? "ok" : "BAD",

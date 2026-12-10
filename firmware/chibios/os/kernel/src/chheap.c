@@ -130,13 +130,14 @@ void chHeapInit(MemoryHeap *heapp, void *buf, size_t size) {
  * @api
  */
 void *chHeapAlloc(MemoryHeap *heapp, size_t size) {
-  union heap_header *qp, *hp, *fp;
+  union heap_header *qp, *hp, *fp, *pp;
 
   if (heapp == NULL)
     heapp = &default_heap;
 
   size = MEM_ALIGN_NEXT(size);
   qp = &heapp->h_free;
+  pp = NULL;
   H_LOCK(heapp);
 
   while (qp->h.u.next != NULL) {
@@ -161,7 +162,29 @@ void *chHeapAlloc(MemoryHeap *heapp, size_t size) {
       H_UNLOCK(heapp);
       return (void *)(hp + 1);
     }
+    pp = qp;
     qp = hp;
+  }
+
+  /* PortaPack: no free block is big enough. The free list is in address
+     order, so qp is the highest free block; when it ends where the core
+     memory begins (a block freed at the top never goes back to the core),
+     it grows in place from the core instead of a new block being carved
+     above it, so the two together serve the request. Without this a heap
+     with, say, 9 KB free at the top and 7 KB of core fails an 8.7 KB
+     request. Only for a heap fed by the core allocator (the default heap). */
+  if ((pp != NULL) && (heapp->h_provider == chCoreAlloc)) {
+    void *p;
+    chSysLock();
+    p = chCoreAllocAtI((uint8_t *)(qp + 1) + qp->h.size, size - qp->h.size);
+    chSysUnlock();
+    if (p != NULL) {
+      pp->h.u.next = qp->h.u.next;
+      qp->h.u.heap = heapp;
+      qp->h.size = size;
+      H_UNLOCK(heapp);
+      return (void *)(qp + 1);
+    }
   }
 
   H_UNLOCK(heapp);

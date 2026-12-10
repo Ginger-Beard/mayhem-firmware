@@ -81,6 +81,7 @@ extern "C" {
   void _core_init(void);
   void *chCoreAlloc(size_t size);
   void *chCoreAllocI(size_t size);
+  void *chCoreAllocAtI(void *p, size_t size);
   size_t chCoreStatus(void);
 #ifdef __cplusplus
 }

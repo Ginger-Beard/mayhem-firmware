@@ -123,6 +123,28 @@ void *chCoreAllocI(size_t size) {
 }
 
 /**
+ * @brief   Allocates a memory block at a given address (PortaPack).
+ * @details Only when @p p is where the free core memory begins: a heap
+ *          block that ends there grows in place (chHeapAlloc).
+ *
+ * @param[in] p         the address the block must start at.
+ * @param[in] size      the size of the block to be allocated.
+ * @return              @p p, or NULL (not at the top, or not enough core).
+ *
+ * @iclass
+ */
+void *chCoreAllocAtI(void *p, size_t size) {
+
+  chDbgCheckClassI();
+
+  size = MEM_ALIGN_NEXT(size);
+  if (((uint8_t *)p != nextmem) || ((size_t)(endmem - nextmem) < size))
+    return NULL;
+  nextmem += size;
+  return p;
+}
+
+/**
  * @brief   Core memory status.
  *
  * @return              The size, in bytes, of the free core memory.
