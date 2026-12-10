@@ -743,6 +743,9 @@ void SignatureDetectView::usb_release() {
 }
 
 void SignatureDetectView::focus() {
+#if SIGDET_DEBUG
+    meas_alloc(); /* the Meas box ticked in the Debug view, which has just gone */
+#endif
     if (list_.empty())
         button_setup_.focus();
     else
@@ -4738,20 +4741,33 @@ void SignatureDetectView::switch_measure_image() {
 }
 
 /* The Meas box: the park's storage exists only while it is ticked (freed at
- * once, or when a park that is under way ends). The receiver's own lines
- * (ARTEFACT.TXT) are read into it here, once a tick. */
+ * once, or when a park that is under way ends). Ticked, it is made when the
+ * Debug view has gone (meas_alloc); here only whether it would fit now, with
+ * that view still on the heap (the box goes back to unticked when not). */
 void SignatureDetectView::set_meas(bool on) {
     meas_on_ = on && measure_image_ok();
     if (meas_on_ && !meas_) {
-        meas_ = std::make_unique<MeasPark>(); /* value-initialised: zeroed */
-        meas_on_ = meas_ != nullptr;
-        if (meas_) {
-            meas_->mst = kMstNone;
-            meas_read_art();
-        }
+        meas_on_ = heap_fits(0, sizeof(MeasPark));
     } else if (!meas_on_ && meas_ && phase_band_ != kMeas) {
         meas_.reset();
     }
+}
+
+/* The ticked box's storage, from focus() once the Debug view (where it is
+ * ticked) is freed: made while that view was still there, the block sat above
+ * it and left its ~1.3 KB a hole below while the box stayed ticked (Receive
+ * menu > Sig Detect: largest free 1,288 B, fit ~6,000). The receiver's own
+ * lines (ARTEFACT.TXT) are read into it here, once a tick. Parks wait for it
+ * (every measure path checks meas_). */
+void SignatureDetectView::meas_alloc() {
+    if (!meas_on_ || meas_ || debug_) return;
+    if (!heap_fits(0, sizeof(MeasPark))) { /* operator new would stop the device */
+        meas_on_ = false;
+        return;
+    }
+    meas_ = std::make_unique<MeasPark>(); /* value-initialised: zeroed */
+    meas_->mst = kMstNone;
+    meas_read_art();
 }
 
 namespace {

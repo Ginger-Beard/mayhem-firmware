@@ -585,6 +585,7 @@ class SignatureDetectView : public View {
     bool meas_image_{false}; /* PSDX loaded: the next switch_image() loads PSDT or PSDM */
     std::unique_ptr<MeasPark> meas_{};
     void set_meas(bool on);
+    void meas_alloc();
 #else
     /* A release build (no Debug view): the defaults, for good. */
     static constexpr uint8_t dump_band_{kBle};
