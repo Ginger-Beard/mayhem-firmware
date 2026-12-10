@@ -3809,6 +3809,39 @@ void DetailView::focus() {
     button_map_.focus();
 }
 
+#if SIGDET_DEBUG
+/* Test builds: the last measure park on this row, when it was this one. Line 7: the rule that named
+ * it ('*': family grade) or the best rule that did not, with "agree of measured" (keys that matched
+ * of those matched or missed); line 9 (instead of the band plan): the runner-up. */
+void DetailView::show_meas(uint8_t rule, uint8_t chan) {
+    namespace rl = sigdet::rules;
+    const SignatureDetectView::MeasPark* m = main_.meas_.get();
+    if (!m || m->rule != rule || m->chan != chan || m->mst == SignatureDetectView::kMstNone) return;
+    const Color dim = Theme::getInstance()->fg_medium->foreground;
+    Fmt f{lines_[7].text, sizeof(lines_[7].text)};
+    lines_[7].color = dim;
+    if (m->mst == rl::ST_NONE) {
+        f.s("Rules: none cover this freq");
+    } else if (m->mst != rl::ST_OK) {
+        f.s(m->mst == rl::ST_NOMATCH ? "Rules: vector not matchable" : "Rules: file not read");
+    } else if (!m->nverdicts) {
+        f.s("Rules: none judged");
+    } else {
+        const rl::Verdict& b = m->best;
+        f.s(b.fired ? "Named " : "Not named: best ").s(b.label);
+        if (b.fired && b.grade == 2) f.c('*');
+        f.c(' ').d(b.agree).s(" of ").d(b.agree + b.miss);
+        if (b.fired) lines_[7].color = Color::green();
+        if (m->nverdicts >= 2) {
+            const rl::Verdict& r2 = m->second;
+            Fmt g{lines_[9].text, sizeof(lines_[9].text)};
+            g.s("2nd ").s(r2.label).s(r2.fired ? " (fired) " : " ").d(r2.agree).s(" of ").d(r2.agree + r2.miss);
+            lines_[9].color = dim;
+        }
+    }
+}
+#endif
+
 void DetailView::refresh() {
     const Entity* e = main_.tracker_.find_key(key_);
     if (e) key_ = e->id; /* renamed (folded into its older entity): follow it */
@@ -4088,6 +4121,9 @@ void DetailView::refresh() {
                     line(7).s(vx->nosig >= kVfyMaxNosig ? "not verified; no more parks" : "again at its next hit");
                 }
                 for (size_t i = 6; i < 8; i++) lines_[i].color = col;
+#if SIGDET_DEBUG
+                show_meas(e->why, chan < 0 ? kVfyOneFreq : static_cast<uint8_t>(chan));
+#endif
             } else {
                 line(6).s("?: energy at this frequency");
                 line(7).s("only; protocol not checked");
@@ -4108,7 +4144,7 @@ void DetailView::refresh() {
             line(4).s("valid: ").s(sig_valid_name(r.valid));
         }
         line(8).s("frames ").d(e->frames).s(" first ").d(main_.now_s() - e->first_s).s("s ago");
-        if (c && nb && e->why < c->nnb) {
+        if (c && nb && e->why < c->nnb && !lines_[9].text[0]) {
             if (const auto* seg = main_.band_segment(nb_key_khz(c->nb[e->why], e->mac))) {
                 line(9).s("Band plan: ").s(seg->label);
                 lines_[9].color = Color::cyan();
@@ -4615,13 +4651,14 @@ void SignatureDetectView::end_verify() {
     const bool meas = meas_on_ && meas_ && x && x->used && sig_ready() && x->rule < sig_mem_->cls.nnb;
     const uint32_t meas_f = meas ? x->f_khz : 0;
     const uint8_t meas_rule = meas ? x->rule : 0;
+    const uint8_t meas_chan = meas ? x->chan : kVfyOneFreq;
 #endif
     vfy_cur_ = -1;
     vfy_done_ = false;
     phase_t0_ = chTimeNow();
 #if SIGDET_DEBUG
     if (meas) {
-        start_measure(meas_f, meas_rule); /* the same row, frequency and width: VFY and MEAS side by side */
+        start_measure(meas_f, meas_rule, meas_chan); /* the same row, frequency and width: VFY and MEAS side by side */
         return;
     }
 #endif
@@ -4630,6 +4667,14 @@ void SignatureDetectView::end_verify() {
 
 /* The row's label from its entry: the rule's label (and channel), the mark. */
 void SignatureDetectView::vfy_label(const VfyEntry& x, char* out, size_t cap) const {
+#if SIGDET_DEBUG
+    if (meas_named(x.rule, x.chan)) { /* the last measure park on this row named it: that label stays */
+        Fmt f{out, cap};
+        f.s(meas_->best.label);
+        if (meas_->best.grade == 2) f.c('*');
+        return;
+    }
+#endif
     const NbRule& r = sig_mem_->cls.nb[x.rule];
     const char mark = vfy_mark(VfyTable::show(x, now_s()));
     if (x.chan != kVfyOneFreq) {
@@ -4689,38 +4734,275 @@ void SignatureDetectView::switch_measure_image() {
 }
 
 /* The Meas box: the park's storage exists only while it is ticked (freed at
- * once, or when a park that is under way ends). */
+ * once, or when a park that is under way ends). The receiver's own lines
+ * (ARTEFACT.TXT) are read into it here, once a tick. */
 void SignatureDetectView::set_meas(bool on) {
     meas_on_ = on && measure_image_ok();
     if (meas_on_ && !meas_) {
         meas_ = std::make_unique<MeasPark>(); /* value-initialised: zeroed */
         meas_on_ = meas_ != nullptr;
+        if (meas_) {
+            meas_->mst = kMstNone;
+            meas_read_art();
+        }
     } else if (!meas_on_ && meas_ && phase_band_ != kMeas) {
         meas_.reset();
     }
 }
 
-void SignatureDetectView::start_measure(uint32_t f_khz, uint8_t rule) {
+namespace {
+/* The rule file's read function (sigdet_rules.hpp ReadFn): seek and read, -1 on an error. */
+int32_t sd_read(void* ctx, uint32_t pos, void* dst, uint32_t n) {
+    File& f = *static_cast<File*>(ctx);
+    if (!f.seek(pos)) return -1;
+    const auto r = f.read(dst, n);
+    if (!r) return -1;
+    return static_cast<int32_t>(r.value());
+}
+/* A transient heap block, freed when it goes out of scope; null when the heap has no room (the global
+ * operator new would stop the device instead). */
+template <typename T>
+class HeapBlock {
+   public:
+    HeapBlock()
+        : p_{nullptr} {
+        void* m = chHeapAlloc(nullptr, sizeof(T));
+        if (m) p_ = new (m) T{};
+    }
+    ~HeapBlock() {
+        if (p_) {
+            p_->~T();
+            chHeapFree(p_);
+        }
+    }
+    HeapBlock(const HeapBlock&) = delete;
+    HeapBlock& operator=(const HeapBlock&) = delete;
+    T* operator->() { return p_; }
+    explicit operator bool() const { return p_ != nullptr; }
+
+   private:
+    T* p_;
+};
+/* The transient work blocks (heap, freed before the function returns: never on the UI stack, never
+ * kept). The File carries FatFs's 512-byte sector buffer. */
+struct ArtWork {
+    File f{};
+    char buf[64]{};
+    char line[96]{};
+};
+struct ConfirmBlock {
+    File f{};
+    sigdet::rules::ConfirmWork w{};
+};
+struct MatchBlock {
+    File f{};
+    sigdet::rules::Matcher m{};
+};
+}  // namespace
+
+/* /SIGDET/ARTEFACT.TXT (sigdet_art_text.hpp) into the measure block: a missing file is no descriptor. */
+__attribute__((noinline)) void SignatureDetectView::meas_read_art() {
+    MeasPark& m = *meas_;
+    m.art = sigdet::art::File{};
+    m.art_file = false;
+    HeapBlock<ArtWork> w;
+    if (!w) return;
+    char path[40];
+    Fmt{path, sizeof(path)}.s(sd_root()).s("/ARTEFACT.TXT");
+    if (w->f.open(std::filesystem::path{path, path + strlen(path)}).is_valid()) return;
+    m.art_file = true;
+    size_t n = 0;
+    bool skip = false;
+    for (size_t total = 0; total < 8192;) {
+        const auto r = w->f.read(w->buf, sizeof(w->buf));
+        if (!r || r.value() == 0) break;
+        total += r.value();
+        for (size_t i = 0; i < r.value(); i++) {
+            const char c = w->buf[i];
+            if (c == '\n') {
+                if (!skip) sigdet::art::parse_line(w->line, n, m.art);
+                else if (m.art.bad < 255) m.art.bad++;
+                n = 0;
+                skip = false;
+            } else if (n < sizeof(w->line)) {
+                w->line[n++] = c;
+            } else {
+                skip = true; /* longer than any entry: counted as bad */
+            }
+        }
+    }
+    if (n && !skip) sigdet::art::parse_line(w->line, n, m.art);
+}
+
+/* The park's descriptor: the file's entries for this park's input rate and tuning. */
+void SignatureDetectView::meas_art(uint64_t park_hz) {
+    MeasPark& m = *meas_;
+    m.req.art = sigdet::fv::ArtefactSpec{};
+    m.art_st = 0;
+    if (!m.art.n) return;
+    const bool ok = sigdet::art::for_park(m.art, park_hz, sigdet::art::park_fs(m.req.bw_hz), kMeasLoOffHz, m.req.art);
+    m.art_st = m.req.art.version ? (ok ? 1 : 2) : 0;
+}
+
+/* The confirm list of the rules covering the park (/SIGDET/SIGS/<class>.SDR): header, zone, the
+ * list, the slot map; the file is opened and closed here (per park: a new file on the card is read
+ * at the next park). width_hz: the finder's width (the NB rule's). */
+__attribute__((noinline)) void SignatureDetectView::meas_confirm(uint32_t width_hz) {
+    namespace rl = sigdet::rules;
+    MeasPark& m = *meas_;
+    m.rules_st = kRsNoFile;
+    m.rerr = rl::E_OK;
+    m.info = rl::ConfirmInfo{};
+    m.conf_reads = 0;
+    m.conf_bytes = 0;
+    m.conf_ms = 0;
+    for (int j = 0; j < sigdet::fv::kMaxSync; j++) m.map.tpl[j] = rl::kNoTpl;
+    if (!sig_file_) return;
+    const systime_t t0 = chTimeNow();
+    HeapBlock<ConfirmBlock> b;
+    if (!b) {
+        m.rules_st = kRsBad;
+        m.rerr = rl::E_BUF;
+        return;
+    }
+    {
+        char path[48];
+        Fmt{path, sizeof(path)}.s(sd_root()).s("/SIGS/").s(sig_name_.c_str()).s(".SDR");
+        if (b->f.open(std::filesystem::path{path, path + strlen(path)}).is_valid()) return;
+    }
+    rl::Source src{sd_read, &b->f, 0, 0};
+    rl::Err e = rl::open(src, m.hdr, m.row, sizeof(m.row));
+    if (e == rl::E_OK) {
+        if (!rl::find_zone(src, m.hdr, m.f_khz, m.zone, e)) {
+            m.rules_st = e == rl::E_OK ? kRsNoZone : kRsBad;
+        } else {
+            e = rl::build_confirm(src, m.hdr, m.zone, m.f_khz, width_hz, m.row, sizeof(m.row), b->w, m.req, m.map, m.info);
+            m.rules_st = e == rl::E_OK ? kRsOk : kRsBad;
+        }
+    } else {
+        m.rules_st = kRsBad;
+    }
+    m.rerr = e;
+    if (m.rules_st != kRsOk) { /* a list left half built is no list */
+        m.req.nb = m.req.nl = m.req.nt = m.req.ns = 0;
+        for (int j = 0; j < sigdet::fv::kMaxSync; j++) m.map.tpl[j] = rl::kNoTpl;
+    }
+    m.conf_reads = static_cast<uint16_t>(src.reads > 65535 ? 65535 : src.reads);
+    m.conf_bytes = src.bytes;
+    m.conf_ms = static_cast<uint16_t>(chTimeNow() - t0);
+}
+
+/* The vector against the rules covering the park (end_measure only: the file opened, every rule
+ * of the zone streamed through the row buffer, closed). The best two verdicts stay in the block. */
+__attribute__((noinline)) void SignatureDetectView::meas_match() {
+    namespace rl = sigdet::rules;
+    MeasPark& m = *meas_;
+    m.mst = kMstNone;
+    m.merr = rl::E_OK;
+    m.nverdicts = 0;
+    m.judged = m.nfired = m.nbad = 0;
+    m.match_reads = 0;
+    m.match_bytes = 0;
+    m.match_ms = 0;
+    if (m.rules_st != kRsOk && m.rules_st != kRsNoZone) return;
+    const systime_t t0 = chTimeNow();
+    HeapBlock<MatchBlock> b;
+    if (!b) {
+        m.mst = rl::ST_FILE;
+        m.merr = rl::E_BUF;
+        return;
+    }
+    rl::Source src{sd_read, &b->f, 0, 0};
+    if (m.rules_st == kRsNoZone) {
+        b->m.begin_none();
+    } else {
+        char path[48];
+        Fmt{path, sizeof(path)}.s(sd_root()).s("/SIGS/").s(sig_name_.c_str()).s(".SDR");
+        if (b->f.open(std::filesystem::path{path, path + strlen(path)}).is_valid()) {
+            m.mst = rl::ST_FILE;
+            m.merr = rl::E_READ;
+            return;
+        }
+        b->m.begin(src, m.zone, m.f_khz, m.fv, m.req, m.map, m.row, sizeof(m.row), true);
+    }
+    b->m.run();
+    const rl::MatchResult& res = b->m.result();
+    m.mst = res.st;
+    m.merr = res.err;
+    m.nverdicts = b->m.verdicts();
+    m.best = res.best;
+    m.second = res.second;
+    m.judged = res.rules;
+    m.nfired = res.fired;
+    m.nbad = res.bad;
+    m.match_reads = static_cast<uint16_t>(src.reads > 65535 ? 65535 : src.reads);
+    m.match_bytes = src.bytes;
+    m.match_ms = static_cast<uint16_t>(chTimeNow() - t0);
+}
+
+/* The last measure park on this row named it (a fired verdict). */
+bool SignatureDetectView::meas_named(uint8_t rule, uint8_t chan) const {
+    return meas_ && meas_->mst == sigdet::rules::ST_OK && meas_->nverdicts && meas_->best.fired && meas_->rule == rule &&
+           meas_->chan == chan;
+}
+
+/* A named park: the row's label becomes the rule's ('*': family grade); otherwise the label stays. */
+void SignatureDetectView::meas_show() {
+    const MeasPark& m = *meas_;
+    if (meas_named(m.rule, m.chan)) {
+        uint8_t mac[6];
+        nb_key(m.rule, m.chan == kVfyOneFreq ? -1 : m.chan, mac);
+        const Entity* e = tracker_.find_addr(mac);
+        if (e) {
+            if (Entity* w = tracker_.find_key(e->id)) {
+                Fmt f{w->label, sizeof(w->label)};
+                f.s(m.best.label);
+                if (m.best.grade == 2) f.c('*');
+            }
+            list_.set_dirty();
+        }
+    }
+    if (detail_) detail_->refresh();
+}
+
+void SignatureDetectView::start_measure(uint32_t f_khz, uint8_t rule, uint8_t chan) {
     const NbRule& r = sig_mem_->cls.nb[rule];
     MeasPark& m = *meas_;
     m.tag++;
     m.done = false;
     m.f_khz = f_khz;
     m.rule = rule;
+    m.chan = chan;
     m.off_hz = 0;
     m.reparks = 0;
+    m.mst = kMstNone;
+    m.nverdicts = 0;
+    m.req = sigdet::fv::MeasureRequest{};
+    m.req.version = sigdet::fv::kRequestVersion;
+    /* the confirm list of the rules covering f (none without a rule file), then the width: the
+     * widest of the NB rule's, the obw= of the rules whose width fits it (within x2) and their
+     * FIND window's bw= */
+    const uint32_t rule_bw = static_cast<uint32_t>(r.bw_khz) * 1000u;
+    meas_confirm(rule_bw);
+    uint32_t bw = rule_bw;
+    uint16_t park = kMeasParkMs;
+    if (m.rules_st == kRsOk) {
+        if (m.info.obw_fit_hz > bw) bw = m.info.obw_fit_hz;
+        if (m.info.find_bw_hz > bw) bw = m.info.find_bw_hz;
+        if (m.info.park_ms)
+            park = m.info.park_ms < kMeasRuleParkMin ? kMeasRuleParkMin : (m.info.park_ms > kMeasRuleParkMax ? kMeasRuleParkMax : m.info.park_ms);
+    }
+    m.req.bw_hz = bw;
+    m.req.park_ms = park;
+    m.req.tag = m.tag;
+    meas_art(static_cast<uint64_t>(f_khz) * 1000u);
     phase_band_ = kMeas;
     phase_t0_ = chTimeNow();
-    phase_dwell_ms_ = kMeasParkDwellMs;
+    phase_dwell_ms_ = park + kMeasDwellExtraMs;
     receiver_model.set_sampling_rate(sampling_rate);
     if (sweep_) sweep_->invalidate_rates();
     switch_measure_image();
     receiver_model.set_target_frequency(static_cast<rf::Frequency>(f_khz) * 1000);
-    m.req = sigdet::fv::MeasureRequest{};
-    m.req.version = sigdet::fv::kRequestVersion; /* no device-artefact descriptor yet (art.version 0) */
-    m.req.bw_hz = static_cast<uint32_t>(r.bw_khz) * 1000u;
-    m.req.park_ms = kMeasParkMs;
-    m.req.tag = m.tag;
     baseband::set_signature_detect_measure(m.req);
     refresh_status();
 }
@@ -4741,6 +5023,8 @@ void SignatureDetectView::on_measure(const SignatureDetectMeasureMessage& messag
     m.done = true;
 }
 
+/* The park is over (the vector is in, or the dwell ran out): a re-park when the M4 asks for one (no
+ * match: the vector is a locate-only one), else the rules on the vector, the MEAS rows, the label. */
 void SignatureDetectView::end_measure() {
     if (meas_ && meas_->done && meas_->repark_r && !meas_->reparks && meas_on_) {
         repark_measure();
@@ -4749,7 +5033,9 @@ void SignatureDetectView::end_measure() {
     switch_image(false);
     const uint32_t ms = chTimeNow() - phase_t0_; /* both switches and the park */
     if (meas_) {
+        if (meas_->done && !meas_->repark_r) meas_match();
         meas_log(meas_->done ? nullptr : "timeout", ms);
+        meas_show();
         meas_->done = false;
     }
     if (!meas_on_) meas_.reset(); /* unticked during the park */
@@ -4758,7 +5044,8 @@ void SignatureDetectView::end_measure() {
 }
 
 /* The park asked to be run again (R = 2 with half-bands is not real time on the M4): once, at once,
- * PSDX still loaded, centred on the located centre, at the R it named (a width of 250 kHz / R).
+ * PSDX still loaded, centred on the located centre, at the R it named (a width of 250 kHz / R), with
+ * the same confirm list (the descriptor for the new tuning and rate).
  * The first park's row says verdict=repark; the second one's carries off_hz. */
 void SignatureDetectView::repark_measure() {
     MeasPark& m = *meas_;
@@ -4769,10 +5056,53 @@ void SignatureDetectView::repark_measure() {
     m.done = false;
     m.req.bw_hz = 250000u / m.repark_r;
     m.req.tag = m.tag;
+    const uint64_t park_hz = static_cast<uint64_t>(static_cast<int64_t>(m.f_khz) * 1000 + m.off_hz);
+    meas_art(park_hz);
     phase_t0_ = chTimeNow();
-    phase_dwell_ms_ = kMeasParkDwellMs;
-    receiver_model.set_target_frequency(static_cast<rf::Frequency>(m.f_khz) * 1000 + m.off_hz);
+    phase_dwell_ms_ = m.req.park_ms + kMeasDwellExtraMs;
+    receiver_model.set_target_frequency(static_cast<rf::Frequency>(park_hz));
     baseband::set_signature_detect_measure(m.req);
+}
+
+/* The MEAS row's rule fields: the rule file and the confirm list the request carried (rules=, conf=
+ * want= lost=, the width and park asked, reads), the descriptor (art=), and the match (match=, the
+ * best verdict rid= rlabel= fired= grade= agree=<agree>/<agree + miss> unmeas= na=, the runner-up
+ * rid2= ..., rules judged and fired, reads, bytes, match_ms). */
+void SignatureDetectView::meas_log_rules(Fmt& f) const {
+    namespace rl = sigdet::rules;
+    const MeasPark& m = *meas_;
+    static constexpr const char* kRs[] = {"nofile", "bad", "nozone", "ok"};
+    static constexpr const char* kMst[] = {"ok", "none", "nomatch", "vector", "file"};
+    f.s(";rules=").s(m.rules_st < 4 ? kRs[m.rules_st] : "?");
+    if (m.rules_st == kRsBad) f.s(";rerr=").d(m.rerr);
+    if (m.rules_st == kRsOk) {
+        const rl::ConfirmInfo& i = m.info;
+        f.s(";conf=b").d(m.req.nb).c('l').d(m.req.nl).c('t').d(m.req.nt).c('s').d(m.req.ns);
+        f.s(";want=").d(i.want_b).c('/').d(i.want_l).c('/').d(i.want_t).c('/').d(i.want_s);
+        f.s(";lost=").d(i.lost_b).c('/').d(i.lost_l).c('/').d(i.lost_t).c('/').d(i.lost_s);
+        f.s(";cover=").d(i.rules).s(";cbad=").d(i.bad).s(";robw=").d(static_cast<int32_t>(i.obw_fit_hz)).c('/').d(static_cast<int32_t>(i.obw_hz)).s(";fbw=").d(static_cast<int32_t>(i.find_bw_hz));
+        f.s(";rpark=").d(i.park_ms);
+    }
+    if (m.rules_st != kRsNoFile)
+        f.s(";req_bw=").d(static_cast<int32_t>(m.req.bw_hz)).s(";req_ms=").d(m.req.park_ms).s(";conf_reads=").d(m.conf_reads).s(";conf_bytes=").d(static_cast<int32_t>(m.conf_bytes)).s(";conf_ms=").d(m.conf_ms);
+    f.s(";art=").d(m.art_st);
+    if (m.art_st) f.c(':').d(m.req.art.nrf).c('/').d(m.req.art.nmod).c('/').d((m.req.art.flags & sigdet::fv::ART_DC) ? 1 : 0);
+    if (m.art_file) f.s(";art_file=").d(m.art.n).c('/').d(m.art.bad).c('/').d(m.art.lost);
+    if (m.mst == kMstNone) return;
+    f.s(";match=").s(m.mst < 5 ? kMst[m.mst] : "?");
+    if (m.merr) f.s(";merr=").d(m.merr);
+    f.s(";judged=").d(m.judged).s(";nfired=").d(m.nfired).s(";mbad=").d(m.nbad);
+    if (m.nverdicts >= 1) {
+        const rl::Verdict& b = m.best;
+        f.s(";rid=").d(b.id).s(";rlabel=").s(b.label, Fmt::Esc::Kv).s(";fired=").d(b.fired).s(";grade=").d(b.grade);
+        f.s(";agree=").d(b.agree).c('/').d(b.agree + b.miss).s(";unmeas=").d(b.unmeas).s(";na=").d(b.na);
+    }
+    if (m.nverdicts >= 2) {
+        const rl::Verdict& b = m.second;
+        f.s(";rid2=").d(b.id).s(";rlabel2=").s(b.label, Fmt::Esc::Kv).s(";fired2=").d(b.fired).s(";grade2=").d(b.grade);
+        f.s(";agree2=").d(b.agree).c('/').d(b.agree + b.miss).s(";unmeas2=").d(b.unmeas);
+    }
+    f.s(";match_reads=").d(m.match_reads).s(";match_bytes=").d(static_cast<int32_t>(m.match_bytes)).s(";match_ms=").d(m.match_ms);
 }
 
 /* MEAS: one measure park, the main values of its feature vector (sigdet_feature.hpp: Hz, Bd and ms
@@ -4821,6 +5151,7 @@ void SignatureDetectView::meas_log(const char* cut, uint32_t ms) {
             f.s(";finish_ms=").d(static_cast<int32_t>(m.finish_cycles / 200000u));
             if (m.reparks) f.s(";reparked=1;off_hz=").d(m.off_hz);
         }
+        if (!m.repark_r) meas_log_rules(f);
         f.s(";total_ms=").d(static_cast<int32_t>(ms));
         put_pos_src(f);
         log_line(row);

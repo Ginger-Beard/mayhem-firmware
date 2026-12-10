@@ -60,6 +60,10 @@
 #include "sigdet_open.hpp"
 #include "sigdet_resume.hpp"
 #include "sigdet_vfy_sched.hpp"
+#if SIGDET_DEBUG
+#include "sigdet_rules.hpp"    /* the measure park's rule file and matcher (test builds only) */
+#include "sigdet_art_text.hpp" /* the receiver's own lines (/SIGDET/ARTEFACT.TXT) */
+#endif
 
 #include <memory>
 #endif
@@ -520,19 +524,51 @@ class SignatureDetectView : public View {
     static constexpr uint16_t kMeasParkMs = 600;
     /* the park, both image switches and the measurement after it (~1 s from an 18,688-sample store) */
     static constexpr uint16_t kMeasParkDwellMs = kMeasParkMs + 1900;
+    static constexpr uint16_t kMeasDwellExtraMs = kMeasParkDwellMs - kMeasParkMs;
+    /* the rules' park= (the longest of those covering the frequency), clamped */
+    static constexpr uint16_t kMeasRuleParkMin = 300;
+    static constexpr uint16_t kMeasRuleParkMax = 2000;
     /* Allocated only while the Meas box is ticked: the request (the M4
      * copies it while the config message is handled), the vector, the log
-     * row (off the UI stack) and the park's figures. */
+     * row (off the UI stack) and the park's figures. With a rule file
+     * (/SIGDET/SIGS/<class>.SDR, sigdet_rules.hpp) the request carries the
+     * confirm list of the rules covering the frequency, and the vector is
+     * matched against them when the park ends (end_measure only); the
+     * receiver's own lines (/SIGDET/ARTEFACT.TXT) are read once, when the
+     * box is ticked, and reduced to each park's descriptor. */
     struct MeasPark {
         sigdet::fv::MeasureRequest req;
         sigdet::fv::FeatureVector fv;
-        char row[512];
+        char row[768]; /* the log row (with the rule fields ~650 characters); before it is built, the rule file's read buffer */
+        sigdet::rules::Header hdr;
+        sigdet::rules::Zone zone;
+        sigdet::rules::ConfirmMap map;
+        sigdet::rules::ConfirmInfo info;
+        sigdet::rules::Verdict best, second;
+        sigdet::art::File art;
         uint32_t f_khz, cycles, finish_cycles, clip;
         int32_t off_hz; /* a re-park's offset from f_khz (the first park's located centre) */
+        uint32_t conf_bytes, match_bytes;
         uint16_t ms, drops, stored, drops_pre;
-        uint8_t tag, rule, r, repark_r, reparks;
+        uint16_t conf_reads, match_reads, conf_ms, match_ms;
+        uint16_t judged, nfired, nbad; /* the match: rules judged, fired, lines rejected */
+        uint8_t tag, rule, chan, r, repark_r, reparks;
+        uint8_t rules_st;  /* kRs*: the rule file for this park */
+        uint8_t rerr;      /* rules::Err of the file (open, zone, confirm list) */
+        uint8_t mst;       /* rules::Status of the match; kMstNone: no match ran */
+        uint8_t merr;      /* rules::Err of the match */
+        uint8_t nverdicts; /* 0, 1 or 2 valid in best / second */
+        uint8_t art_st;    /* the park's descriptor: 0 none, 1 complete, 2 an entry did not fit */
         bool done;
+        bool art_file; /* ARTEFACT.TXT was read */
     };
+    enum : uint8_t { kRsNoFile = 0,
+                     kRsBad,
+                     kRsNoZone,
+                     kRsOk };
+    static constexpr uint8_t kMstNone = 0xFF;
+    /* the measure park's LO from the park frequency (the target at +fs/4 of 4 Msps): art::for_park */
+    static constexpr int32_t kMeasLoOffHz = -1000000;
     bool meas_on_{false};
     bool meas_image_{false}; /* PSDX loaded: the next switch_image() loads PSDT or PSDM */
     std::unique_ptr<MeasPark> meas_{};
@@ -865,11 +901,18 @@ class SignatureDetectView : public View {
 #if SIGDET_DEBUG
     bool measure_image_ok() const;
     void switch_measure_image();
-    void start_measure(uint32_t f_khz, uint8_t rule);
+    void start_measure(uint32_t f_khz, uint8_t rule, uint8_t chan);
     void end_measure();
     void repark_measure();
     void on_measure(const SignatureDetectMeasureMessage& message);
     void meas_log(const char* cut, uint32_t ms);
+    void meas_log_rules(Fmt& f) const;
+    void meas_read_art();
+    void meas_confirm(uint32_t width_hz);
+    void meas_match();
+    void meas_art(uint64_t park_hz);
+    void meas_show();
+    bool meas_named(uint8_t rule, uint8_t chan) const;
 #endif
     void vfy_apply(const VfyEntry& x, bool dropped);
     void vfy_label(const VfyEntry& x, char* out, size_t cap) const;
@@ -998,6 +1041,9 @@ class DetailView : public View {
     void refresh();
 
    private:
+#if SIGDET_DEBUG
+    void show_meas(uint8_t rule, uint8_t chan);
+#endif
     static constexpr size_t kRows = 12;
 
     SignatureDetectView& main_;

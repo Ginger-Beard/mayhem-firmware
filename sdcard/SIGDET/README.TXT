@@ -883,8 +883,53 @@ flags, family and shape numbers, mod mask, snr_cdb, centre_hz, fs_w, obw3,
 obw20, obw99 Hz, flat_m, line_m, line_cdb, kappa_m, dkurt_m, dev Hz, tones,
 shift_chz, baud_chz (up to 3, /), bursts, duty_m, period_us, burst_us, R, clip,
 park_ms, m4_pct, total_ms) and two MEASFV rows (fv1=, fv2=: the whole feature
-vector, firmware/common/sigdet_feature.hpp, as hex). Nothing is named from it
-yet; the rows are for comparing with the VFY row before them.
+vector, firmware/common/sigdet_feature.hpp, as hex).
+
+With a rule file next to the class (/SIGDET/SIGS/<CLASS>.SDR, test builds only)
+the park asks for the confirm measurements of the rules whose frequency windows
+hold the row's frequency (their symbol rates, lags, tones and up to 2 SYNC
+templates) and the vector is matched against those rules when the park ends:
+a rule that fires names the row (its label replaces the row's label, with '*'
+when it names a family, not one system), and the Detection view shows the rule
+and how many of its measured keys agreed ("Named P25 Phase 1 4 of 4"), and the
+runner-up on the line of the band plan. The park's width is the widest of the
+row's rule, the obw= of the covering rules whose width is within x2 of it and
+their FIND window's bw=; its length the longest park= of those rules (300 to
+2000 ms; 600 ms without one). The MEAS row then also carries: rules= (ok,
+nofile, nozone: no rule covers the frequency, bad + rerr=), conf=b<n>l<n>t<n>s<n>
+(rates, lags, tones, SYNC slots asked), want= and lost= (asked for, left out:
+rates/lags/tones/SYNC), cover= (rules covering), cbad= (lines rejected), robw=
+(the fitting / widest obw= Hz), fbw=, rpark=, req_bw=, req_ms=, conf_reads=,
+conf_bytes=, conf_ms=; art= (0 no descriptor, 1 sent, 2 an entry did not fit,
+then :<rf lines>/<mod lines>/<dc>) and art_file= (entries/bad/lost); match=
+(ok, none, nomatch: a dropped or re-park vector, vector, file; merr=), judged=,
+nfired=, mbad=, the best rule rid= rlabel= fired= grade= (1 system, 2 family)
+agree=<agreed>/<agreed + missed> unmeas= (keys whose measurement did not run)
+na=, the runner-up rid2= rlabel2= fired2= grade2= agree2= unmeas2=,
+match_reads=, match_bytes=, match_ms=. The rule file is generated on a PC from
+the ID / SYNC / FIND rule set (mayhem-build sigid_host sigid_sdr_gen; the format
+is described in firmware/common/sigdet_rules.hpp): text, one record a line,
+each line ending in ";HH", its CRC-8. It is read per park, a few hundred bytes
+to a few KB, never kept in memory; delete it to park without rules.
+
+/SIGDET/ARTEFACT.TXT (test builds only): the receiver's own lines, read once
+when Meas is ticked and attached to every measure park, reduced to that park's
+tuning and input rate (the park's input is 1 MHz / R, R = 32 down to 2 for the
+width). One entry a line, '#' starts a comment, numbers with at most two
+decimals:
+  dc[,<half Hz>]                 the LO's own line (the measure park's LO is
+                                 1 MHz below the park: outside every park band)
+  rf,<Hz>,<half Hz>              a line at <Hz> from the park frequency
+  rfabs,<Hz>,<half Hz>           a line at an absolute frequency
+  clock,<Hz>,<half Hz>           every harmonic of a clock
+  mod,<Hz>,<tolerance Hz>,<k>    a line of the modulation spectra and its
+                                 harmonics up to k (a symbol rate there is a
+                                 receiver line, not the signal's)
+  ,fs=<rate> after any entry: only for that input rate.
+At most 12 entries; up to 8 RF lines and 4 mod lines go into one park. The
+test packages' file comes from Capture recordings (mayhem-build sigid_host
+sigid_art_sd.py from artefacts/hackrf_portapack_capture.txt); delete it to
+measure without it.
 
 /SETTINGS/position.ini is meant for every Mayhem app (the GPS receiver app's
 "Save pos" writes it with source 2, "HackRF GPS"). Same format as the apps'
