@@ -89,6 +89,11 @@ extern "C" {
   void *chHeapAlloc(MemoryHeap *heapp, size_t size);
   void chHeapFree(void *p);
   size_t chHeapStatus(MemoryHeap *heapp, size_t *sizep);
+#if !CH_USE_MALLOC_HEAP
+  void chHeapLockDefault(void);
+  void chHeapUnlockDefault(void);
+  const union heap_header *chHeapFreeListDefault(void);
+#endif
 #ifdef __cplusplus
 }
 #endif

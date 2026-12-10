@@ -143,7 +143,11 @@ bool reload_bundled_baseband() {
 }
 
 /* static */ std::vector<ExternalItemsMenuLoader::GridItemEx> ExternalItemsMenuLoader::load_external_items(app_location_t app_location, NavigationView& nav) {
+    /* clear() alone keeps the buffer of the biggest menu seen (32 items: 512 B)
+     * allocated for good wherever the heap had room then, between blocks that
+     * come and go: let it go, the menu being loaded allocates its own. */
     bitmaps.clear();
+    bitmaps.shrink_to_fit();
 
     std::vector<GridItemEx> external_apps;
 

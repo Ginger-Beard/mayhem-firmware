@@ -29,7 +29,7 @@ extern "C" {
 #include <hackrf_usb/usb_endpoint.h>
 }
 
-#include <queue>
+#include <cstddef>
 #include <vector>
 
 static Thread* thread_usb_event = NULL;
@@ -41,8 +41,42 @@ struct usb_bulk_buffer_t {
     bool completed;
 };
 
-std::queue<usb_bulk_buffer_t*> usb_bulk_buffer_queue;
-std::queue<usb_bulk_buffer_t*> usb_bulk_buffer_spare;
+/* A fixed ring in place of std::queue. The scheduled queue never holds more
+ * than 8 transfers and the spares never more than the transfers ever made
+ * (at most 9 between two resets: a new one is made only when no spare is
+ * left). std::queue's std::deque freed its 512-byte node buffer and allocated
+ * a new one every 128 transfers, so every ~128 USB packets from the host two
+ * 512-byte blocks were placed again wherever the M0 heap had room at that
+ * moment (often in the middle of the space an app had just used, splitting
+ * it), and reset_transfer_queues(), which runs in the USB interrupt on a bus
+ * suspend, could free heap memory there. No heap use here now. */
+class TransferRing {
+   public:
+    bool empty() const { return n_ == 0; }
+    size_t size() const { return n_; }
+    usb_bulk_buffer_t* front() const { return buf_[head_]; }
+    void push(usb_bulk_buffer_t* p) {
+        if (n_ < kCap) {
+            buf_[(head_ + n_) % kCap] = p;
+            n_++;
+        }
+    }
+    void pop() {
+        if (n_) {
+            head_ = (head_ + 1) % kCap;
+            n_--;
+        }
+    }
+
+   private:
+    static constexpr size_t kCap = 16;
+    usb_bulk_buffer_t* buf_[kCap]{};
+    size_t head_{0};
+    size_t n_{0};
+};
+
+TransferRing usb_bulk_buffer_queue;
+TransferRing usb_bulk_buffer_spare;
 
 void serial_bulk_transfer_complete(void* user_data, unsigned int bytes_transferred) {
     usb_bulk_buffer_t* transfer_data = (usb_bulk_buffer_t*)user_data;
