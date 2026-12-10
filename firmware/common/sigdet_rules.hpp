@@ -69,8 +69,8 @@
  * - a key whose measurement groups did not run (FeatureVector::groups) is
  *   UNMEASURED, never MISS (the PC, whose vectors have every group, says MISS
  *   for an empty ACF / timing / tone / chirp result); acf= without the blind
- *   autocorrelation also when none of its lags was in the request (the
- *   targeted lag did not run for it);
+ *   autocorrelation also when none of its lags was measured (not in the
+ *   request, or not usable at the working rate);
  * - a vector of another version or size, with a "do not match" bit
  *   (kNoMatchGroups, kNoMatchFlags: G_DROP today), or with no measurement
  *   group at all (a re-park request) gets no verdict.
@@ -786,12 +786,12 @@ inline KS judge_acf(const Ctx& c, Cur v, bool& bad) {
     const int32_t n8 = 8 * static_cast<int32_t>(c.v->acf_noise_r4);
     const int32_t floor_r4 = n8 > 200 ? n8 : 200; /* max(0.02, 8 x noise) */
     int w = -1;
-    bool asked = false; /* one of the rule's lags is in the request (a targeted lag was measured for it) */
+    bool asked = false; /* one of the rule's lags was measured (in the request and usable at the working rate) */
     {
         AltIter it(v, '/', 1);
         Alt a;
         while (it.next(a)) {
-            for (int j = 0; j < ncl && !asked && !a.range; ++j) asked = mth::near_rel(cl_val(c, j), a.lo, 1, 1000);
+            for (int j = 0; j < ncl && !asked && !a.range; ++j) asked = c.v->cl_r4[j] != fv::kLagNone && mth::near_rel(cl_val(c, j), a.lo, 1, 1000);
             if (w >= 0 || a.range || !lobe_ok(c, a.lo)) continue;
             for (int j = 0; j < ncl && w < 0; ++j)
                 if (mth::near_rel(cl_val(c, j), a.lo, 1, 1000) && c.v->cl_r4[j] >= floor_r4 && cl_dominant_at(c, j, a.lo, ncl)) w = it.n - 1;
@@ -801,8 +801,8 @@ inline KS judge_acf(const Ctx& c, Cur v, bool& bad) {
             return KS_NONE;
         }
     }
-    /* no blind autocorrelation and none of the rule's lags asked (none at all, or other rules' lags filled the
-     * request): not measured, not a miss */
+    /* no blind autocorrelation and none of the rule's lags measured (none asked, other rules' lags filled the
+     * request, or the lag is not usable at the working rate: kLagNone): not measured, not a miss */
     if (!(c.g & fv::G_ACF) && !asked) return KS_UNMEAS;
     /* blind lags: 1 % or half a sample (|x - v| fs <= 5e11) */
     const uint64_t fs = c.v->fs_w_hz;
