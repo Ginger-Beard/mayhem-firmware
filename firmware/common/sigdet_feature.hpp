@@ -311,9 +311,118 @@ struct SyncSpec {
 };
 static_assert(sizeof(SyncSpec) == 24, "SyncSpec layout");
 
+/* The receiver's own lines (device artefacts) for one park: the compact,
+ * integer form of the PC core's descriptor (mayhem-build sigid_host
+ * sigid_artefacts.hpp, ArtefactSet), already reduced to this park by the
+ * sender (input-axis lines only, the fs= entries of the text form resolved,
+ * absolute lines such as clock harmonics converted with art_add_clock()).
+ * The input axis is Hz from the park's frequency (the engine's DC: the
+ * meter's 4-sum puts the target there).
+ * - RF line: masked in every averaged spectrum (its bins are not band, floor,
+ *   peak or carrier) and, when inside 0.49 x the input rate, notched in time
+ *   (the first kArtNotch lines).
+ * - ART_DC: the complex mean of the locate slice is removed before the NCO
+ *   (an LO line at 0 Hz) and +-dc_half_hz (at least a bin) is masked.
+ * - mod line: a frequency of the modulation spectra (transition, envelope;
+ *   later the demodulated tones and lags) with harmonics 1..kmax: a blind
+ *   symbol-rate candidate on one is dropped.
+ * version 0 = no descriptor; a version or count the engine does not know is
+ * ignored as a whole (the park runs without one). */
+constexpr uint8_t kArtVersion = 1;
+constexpr int kArtRf = 8;
+constexpr int kArtMod = 4;
+constexpr int kArtNotch = 4;
+enum : uint8_t { ART_DC = 0x01 };
+struct ArtefactSpec {
+    uint8_t version;     /* kArtVersion; 0 = none */
+    uint8_t nrf;         /* <= kArtRf */
+    uint8_t nmod;        /* <= kArtMod */
+    uint8_t flags;       /* ART_DC */
+    uint16_t dc_half_hz; /* Hz; 0 = one spectrum bin */
+    uint16_t rsv;
+    int32_t rf[kArtRf];         /* (offset Hz, signed, |.| < 2^19) << 12 | half width Hz (0..4095) */
+    uint32_t mod_base[kArtMod]; /* fundamental centi-Hz (< 2^24: 167 kHz) << 8 | kmax (1..255) */
+    uint16_t mod_tol[kArtMod];  /* tolerance on the fundamental, centi-Hz (harmonic k: k x tol) */
+};
+static_assert(sizeof(ArtefactSpec) == 64, "ArtefactSpec layout");
+
+constexpr int32_t kArtRfMaxHz = (1 << 19) - 1;
+inline int32_t art_rf_hz(int32_t e) { return e >> 12; } /* arithmetic shift (GCC) */
+inline uint16_t art_rf_half(int32_t e) { return static_cast<uint16_t>(e & 0xFFF); }
+inline uint32_t art_mod_chz(uint32_t e) { return e >> 8; }
+inline uint8_t art_mod_kmax(uint32_t e) { return static_cast<uint8_t>(e & 0xFFu); }
+
+/* Integer builders (the M0 has no FPU). An RF line overlapping one already
+ * listed widens it (as ArtefactSet::add_rf); false when full or out of range. */
+inline bool art_add_rf(ArtefactSpec& a, int32_t hz, uint32_t half_hz) {
+    if (hz > kArtRfMaxHz || hz < -kArtRfMaxHz) return false;
+    if (half_hz > 4095u) half_hz = 4095u;
+    for (int i = 0; i < a.nrf; ++i) {
+        const int32_t h0 = art_rf_hz(a.rf[i]);
+        const uint32_t w0 = art_rf_half(a.rf[i]);
+        const int32_t d = hz > h0 ? hz - h0 : h0 - hz;
+        if (static_cast<uint32_t>(d) <= w0 + half_hz) {
+            if (half_hz > w0) a.rf[i] = static_cast<int32_t>((static_cast<uint32_t>(h0) << 12) | half_hz);
+            return true;
+        }
+    }
+    if (a.nrf >= kArtRf) return false;
+    a.rf[a.nrf++] = static_cast<int32_t>((static_cast<uint32_t>(hz) << 12) | half_hz);
+    if (!a.version) a.version = kArtVersion;
+    return true;
+}
+inline bool art_add_mod(ArtefactSpec& a, uint32_t base_chz, uint32_t tol_chz, uint32_t kmax) {
+    if (base_chz == 0 || base_chz >= (1u << 24)) return false;
+    if (tol_chz > 65535u) tol_chz = 65535u;
+    kmax = kmax < 1u ? 1u : (kmax > 255u ? 255u : kmax);
+    for (int i = 0; i < a.nmod; ++i) {
+        const uint32_t b0 = art_mod_chz(a.mod_base[i]);
+        const uint32_t d = base_chz > b0 ? base_chz - b0 : b0 - base_chz;
+        if (d <= a.mod_tol[i] + tol_chz) {
+            if (kmax > art_mod_kmax(a.mod_base[i])) a.mod_base[i] = (b0 << 8) | kmax;
+            return true;
+        }
+    }
+    if (a.nmod >= kArtMod) return false;
+    a.mod_base[a.nmod] = (base_chz << 8) | kmax;
+    a.mod_tol[a.nmod] = static_cast<uint16_t>(tol_chz);
+    a.nmod++;
+    if (!a.version) a.version = kArtVersion;
+    return true;
+}
+inline void art_set_dc(ArtefactSpec& a, uint32_t half_hz) {
+    a.flags |= ART_DC;
+    if (half_hz > 65535u) half_hz = 65535u;
+    if (half_hz > a.dc_half_hz) a.dc_half_hz = static_cast<uint16_t>(half_hz);
+    if (!a.version) a.version = kArtVersion;
+}
+/* every harmonic of a clock (Hz) inside +-span_hz of the park frequency
+ * (span: half the input rate, or 500 kHz when the rate is not known yet);
+ * returns the lines added */
+inline int art_add_clock(ArtefactSpec& a, uint64_t clock_hz, uint64_t park_hz, uint32_t span_hz, uint32_t half_hz) {
+    if (!clock_hz) return 0;
+    const uint64_t lo = park_hz > span_hz ? park_hz - span_hz : 0;
+    int n = 0;
+    for (uint64_t k = (lo + clock_hz - 1) / clock_hz; k * clock_hz <= park_hz + span_hz; ++k)
+        if (k >= 1 && art_add_rf(a, static_cast<int32_t>(static_cast<int64_t>(k * clock_hz) - static_cast<int64_t>(park_hz)), half_hz)) ++n;
+    return n;
+}
+
+/* Sync search (step E, not on the device yet): the PC matcher multiplies
+ * every chance count by this margin before its significance tests (real
+ * slicer streams are not independent symbols: runs inflate chance hits
+ * several-fold), and counts sps / L of the clock phases as independent
+ * positions (L the slicer's moving-average length, clamped to 2..phases).
+ * The device's slicers and integer matcher take both as they are. */
+constexpr uint32_t kSyncModelMargin = 4;
+
 /* The app's request for one park (M0 -> M4, by pointer in the config
  * message; the M4 copies it while it handles the message). The confirm list
- * is what the class file's rules covering the frequency ask for. */
+ * is what the class file's rules covering the frequency ask for.
+ * version 2 (176 bytes): the version byte (was rsv, 0 in the 112-byte
+ * version 1) and the artefact descriptor. A request whose version the M4
+ * does not know is measured without its descriptor. */
+constexpr uint8_t kRequestVersion = 2;
 struct MeasureRequest {
     uint32_t bw_hz;      /* widest width expected (the finder's or the rules'), Hz */
     uint16_t park_ms;    /* whole park, ms */
@@ -321,16 +430,20 @@ struct MeasureRequest {
     uint16_t groups;     /* G_* wanted; 0 = every group the image has */
     uint8_t tag;         /* copied into the result */
     uint8_t nb, nl, nt, ns;
-    uint8_t rsv[9];
+    uint8_t version;     /* kRequestVersion */
+    uint8_t rsv[8];
     uint16_t baud[kMaxBaud]; /* lf16 Bd */
     uint16_t lag[kMaxLag];   /* lf16 ms */
     uint16_t tone[kMaxTone]; /* lf16 Hz */
     uint8_t tone_at[kMaxTone]; /* ToneAt */
     SyncSpec sync[kMaxSync];
+    ArtefactSpec art;    /* the receiver's own lines; art.version 0 = none */
 };
-static_assert(sizeof(MeasureRequest) == 112, "MeasureRequest layout");
+static_assert(sizeof(MeasureRequest) == 176, "MeasureRequest layout");
+static_assert(offsetof(MeasureRequest, version) == 15, "MeasureRequest layout");
 static_assert(offsetof(MeasureRequest, baud) == 24, "MeasureRequest layout");
 static_assert(offsetof(MeasureRequest, sync) == 64, "MeasureRequest layout");
+static_assert(offsetof(MeasureRequest, art) == 112, "MeasureRequest layout");
 
 /* ------------------------------------------------------------------ math
  * log2 and exp2 without libm (the M4 images link none: its log10f alone is

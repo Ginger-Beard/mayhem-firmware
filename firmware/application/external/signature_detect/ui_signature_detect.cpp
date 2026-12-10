@@ -4635,6 +4635,7 @@ void SignatureDetectView::start_measure(uint32_t f_khz, uint8_t rule) {
     switch_measure_image();
     receiver_model.set_target_frequency(static_cast<rf::Frequency>(f_khz) * 1000);
     meas_req_ = sigdet::fv::MeasureRequest{};
+    meas_req_.version = sigdet::fv::kRequestVersion; /* no device-artefact descriptor yet (art.version 0) */
     meas_req_.bw_hz = static_cast<uint32_t>(r.bw_khz) * 1000u;
     meas_req_.park_ms = kMeasParkMs;
     meas_req_.tag = meas_tag_;
