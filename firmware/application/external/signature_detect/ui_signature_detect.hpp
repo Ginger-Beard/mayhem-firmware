@@ -512,18 +512,22 @@ class SignatureDetectView : public View {
      * frequency over the rule's width, its feature vector in a MEAS row (the
      * main values) and a MEASFV row (the whole vector, hex). */
     static constexpr uint16_t kMeasParkMs = 600;
+    /* Allocated only while the Meas box is ticked: the request (the M4
+     * copies it while the config message is handled), the vector, the log
+     * row (off the UI stack) and the park's figures. */
+    struct MeasPark {
+        sigdet::fv::MeasureRequest req;
+        sigdet::fv::FeatureVector fv;
+        char row[512];
+        uint32_t f_khz, cycles, finish_cycles, clip;
+        uint16_t ms, drops, stored;
+        uint8_t tag, rule, r;
+        bool done;
+    };
     bool meas_on_{false};
     bool meas_image_{false}; /* PSDX loaded: the next switch_image() loads PSDT or PSDM */
-    bool meas_done_{false};
-    uint8_t meas_tag_{0};
-    uint8_t meas_rule_{0};
-    uint32_t meas_f_khz_{0};
-    uint32_t meas_cycles_{0};
-    uint32_t meas_clip_{0};
-    uint16_t meas_ms_{0};
-    uint8_t meas_r_{0};
-    sigdet::fv::MeasureRequest meas_req_{};
-    sigdet::fv::FeatureVector meas_fv_{};
+    std::unique_ptr<MeasPark> meas_{};
+    void set_meas(bool on);
 #else
     /* A release build (no Debug view): the defaults, for good. */
     static constexpr uint8_t dump_band_{kBle};
