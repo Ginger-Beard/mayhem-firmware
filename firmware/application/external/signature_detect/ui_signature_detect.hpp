@@ -518,6 +518,8 @@ class SignatureDetectView : public View {
      * frequency over the rule's width, its feature vector in a MEAS row (the
      * main values) and a MEASFV row (the whole vector, hex). */
     static constexpr uint16_t kMeasParkMs = 600;
+    /* the park, both image switches and the measurement after it (~1 s from an 18,688-sample store) */
+    static constexpr uint16_t kMeasParkDwellMs = kMeasParkMs + 1900;
     /* Allocated only while the Meas box is ticked: the request (the M4
      * copies it while the config message is handled), the vector, the log
      * row (off the UI stack) and the park's figures. */
@@ -526,8 +528,9 @@ class SignatureDetectView : public View {
         sigdet::fv::FeatureVector fv;
         char row[512];
         uint32_t f_khz, cycles, finish_cycles, clip;
-        uint16_t ms, drops, stored;
-        uint8_t tag, rule, r;
+        int32_t off_hz; /* a re-park's offset from f_khz (the first park's located centre) */
+        uint16_t ms, drops, stored, drops_pre;
+        uint8_t tag, rule, r, repark_r, reparks;
         bool done;
     };
     bool meas_on_{false};
@@ -849,6 +852,7 @@ class SignatureDetectView : public View {
     void switch_measure_image();
     void start_measure(uint32_t f_khz, uint8_t rule);
     void end_measure();
+    void repark_measure();
     void on_measure(const SignatureDetectMeasureMessage& message);
     void meas_log(const char* cut, uint32_t ms);
 #endif

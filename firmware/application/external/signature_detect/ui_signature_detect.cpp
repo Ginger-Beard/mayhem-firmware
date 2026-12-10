@@ -4602,7 +4602,7 @@ void SignatureDetectView::on_verify(const SignatureDetectVerifyMessage& message)
 /* ---------------------------------------------------------------- measure park preview (debug)
  * After a verification park, with the debug Meas box ticked: PSDX loaded, 4 Msps at the row's
  * frequency, MODE_MEASURE for kMeasParkMs over the rule's width (sigdet_measure.hpp); the frame
- * handler ends it when the vector is in (end_measure) or after kMeasParkMs + 1 s. */
+ * handler ends it when the vector is in (end_measure) or after kMeasParkDwellMs. */
 
 bool SignatureDetectView::measure_image_ok() const {
     const auto* chunk = reinterpret_cast<const spi_flash::chunk_t*>(spi_flash::images.base());
@@ -4640,9 +4640,11 @@ void SignatureDetectView::start_measure(uint32_t f_khz, uint8_t rule) {
     m.done = false;
     m.f_khz = f_khz;
     m.rule = rule;
+    m.off_hz = 0;
+    m.reparks = 0;
     phase_band_ = kMeas;
     phase_t0_ = chTimeNow();
-    phase_dwell_ms_ = kMeasParkMs + 1000;
+    phase_dwell_ms_ = kMeasParkDwellMs;
     receiver_model.set_sampling_rate(sampling_rate);
     if (sweep_) sweep_->invalidate_rates();
     switch_measure_image();
@@ -4667,10 +4669,16 @@ void SignatureDetectView::on_measure(const SignatureDetectMeasureMessage& messag
     m.clip = message.clip;
     m.drops = message.drops;
     m.stored = message.stored;
+    m.drops_pre = message.drops_pre;
+    m.repark_r = message.repark_r;
     m.done = true;
 }
 
 void SignatureDetectView::end_measure() {
+    if (meas_ && meas_->done && meas_->repark_r && !meas_->reparks && meas_on_) {
+        repark_measure();
+        return;
+    }
     switch_image(false);
     const uint32_t ms = chTimeNow() - phase_t0_; /* both switches and the park */
     if (meas_) {
@@ -4680,6 +4688,24 @@ void SignatureDetectView::end_measure() {
     if (!meas_on_) meas_.reset(); /* unticked during the park */
     phase_t0_ = chTimeNow();
     next_phase();
+}
+
+/* The park asked to be run again (R = 2 with half-bands is not real time on the M4): once, at once,
+ * PSDX still loaded, centred on the located centre, at the R it named (a width of 250 kHz / R).
+ * The first park's row says verdict=repark; the second one's carries off_hz. */
+void SignatureDetectView::repark_measure() {
+    MeasPark& m = *meas_;
+    meas_log(nullptr, chTimeNow() - phase_t0_);
+    m.reparks++;
+    m.off_hz = m.fv.centre_hz;
+    m.tag++;
+    m.done = false;
+    m.req.bw_hz = 250000u / m.repark_r;
+    m.req.tag = m.tag;
+    phase_t0_ = chTimeNow();
+    phase_dwell_ms_ = kMeasParkDwellMs;
+    receiver_model.set_target_frequency(static_cast<rf::Frequency>(m.f_khz) * 1000 + m.off_hz);
+    baseband::set_signature_detect_measure(m.req);
 }
 
 /* MEAS: one measure park, the main values of its feature vector (sigdet_feature.hpp: Hz, Bd and ms
@@ -4703,6 +4729,9 @@ void SignatureDetectView::meas_log(const char* cut, uint32_t ms) {
         f.s(",dB>floor,,,class=").s(sig_name_.c_str(), Fmt::Esc::Kv).s(";rule=").d(m.rule);
         if (cut) {
             f.s(";verdict=cut;why=").s(cut);
+        } else if (m.repark_r) {
+            f.s(";verdict=repark;repark_R=").d(m.repark_r).s(";centre_hz=").d(v.centre_hz).s(";fs_w=").d(static_cast<int32_t>(v.fs_w_hz));
+            f.s(";obw99=").d(hz(v.obw99)).s(";snr_cdb=").d(v.snr_cdb).s(";R=").d(m.r).s(";drops_pre=").d(m.drops_pre);
         } else {
             f.s(";fv=").d(v.version).s(";groups=").d(v.groups).s(";flags=").d(v.flags).s(";family=").d(v.family);
             f.s(";shape=").d(v.shape).s(";mod=").d(static_cast<int32_t>(v.mod_mask)).s(";snr_cdb=").d(v.snr_cdb);
@@ -4721,13 +4750,15 @@ void SignatureDetectView::meas_log(const char* cut, uint32_t ms) {
             f.s(";burst_us=").d(static_cast<int32_t>(1000.0f * fv::lf16_value(v.burst) + 0.5f));
             f.s(";R=").d(m.r).s(";clip=").d(static_cast<int32_t>(m.clip)).s(";park_ms=").d(m.ms);
             f.s(";m4_pct=").d(m.ms ? static_cast<int32_t>(m.cycles / (m.ms * 2000u)) : 0);
-            f.s(";drops=").d(m.drops).s(";stored=").d(m.stored).s(";finish_ms=").d(static_cast<int32_t>(m.finish_cycles / 200000u));
+            f.s(";drops=").d(m.drops).s(";drops_pre=").d(m.drops_pre).s(";stored=").d(m.stored);
+            f.s(";finish_ms=").d(static_cast<int32_t>(m.finish_cycles / 200000u));
+            if (m.reparks) f.s(";reparked=1;off_hz=").d(m.off_hz);
         }
         f.s(";total_ms=").d(static_cast<int32_t>(ms));
         put_pos_src(f);
         log_line(row);
     }
-    if (cut) return;
+    if (cut || m.repark_r) return;
     /* two rows of half the vector each (a whole one is ~550 characters with the row's head) */
     static constexpr char kHex[] = "0123456789ABCDEF";
     const uint8_t* b = reinterpret_cast<const uint8_t*>(&v);
