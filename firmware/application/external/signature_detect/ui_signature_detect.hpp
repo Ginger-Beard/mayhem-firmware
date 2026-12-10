@@ -697,9 +697,11 @@ class SignatureDetectView : public View {
     static void on_scan_event(void* ctx, const ScanEvent& e);
     void scan_event(const ScanEvent& e);
     void report_scan(Tracker::Event ev, const Entity& e);
+    void scan_json(bool drop, const ScanEvent& s);
     void scan_row(const char* event, const ScanEvent& e, const char* drop_why = nullptr, bool requeued = false);
     void on_slice(const SpecAnSliceMessage& message);
     void on_rf(RfEngine::Event ev, const RfTrack& t);
+    void rf_row(RfEngine::Event ev, const RfTrack& t);
     static void on_rf_event(void* ctx, RfEngine::Event ev, const RfTrack& t);
     static void dump_line(void* ctx, const char* line);
     /* USB line that never blocks: queued (sigdet_usbq.hpp), sent from the
@@ -714,6 +716,7 @@ class SignatureDetectView : public View {
     uint32_t usb_dropped_{0};
 #if SIGDET_DEBUG
     void stat_line();
+    void dump_dwell(uint8_t b, uint16_t ms);
 #endif
     void log_line(const char* line);
     /* A row built in a char array by Fmt (which stops at the array's end): a
@@ -731,6 +734,7 @@ class SignatureDetectView : public View {
     void open_log();
     void close_log();
     void stop_row(const char* why);
+    void stop_line(const char* why);
     bool drop_stop_{false}; /* report_sig / report_scan write the log stop's summaries (why=stop) */
     /* ";pos_src=gps|manual|map|saved_gps;pos_age_s=N" after the detail of a
      * row that carries the own position (nothing without one). */
@@ -757,6 +761,12 @@ class SignatureDetectView : public View {
     void scan_classes();
     void select_class(size_t index);
     void load_class();
+    void read_class(SigParser& parser);
+    bool old_settings(bool settings_loaded);
+    static bool old_settings_file();
+    void old_fox_keys();
+    SettingBindings settings_keys(bool old);
+    void wire_ui();
     /* The class's GAIN line (SigGain): its gains while it is selected; the
      * user's own back with a class without one, and on leaving the app. */
     void apply_class_gain();
@@ -769,8 +779,9 @@ class SignatureDetectView : public View {
     uint8_t mode() const;       /* opt_.mode bits as the class has them */
     uint16_t band_mask() const; /* RfBand bits swept */
     void sig_dwell_end(uint16_t ms);
+    void survey_dwell(uint8_t band);
     void nb_raster_end(size_t i, uint16_t ms);
-    void nb_chans_row(size_t i, const char* map, uint16_t on);
+    void nb_chans_row(size_t i, const uint8_t* hit, uint16_t on);
     void report_sig(Tracker::Event ev, const Entity& e);
     /* Fox hunt view. */
     void open_track(const TrackTarget& t);
@@ -787,14 +798,18 @@ class SignatureDetectView : public View {
      * view_key: what to open again (the Fox Hunt on t, or the Detection view
      * of view_key). */
     void listen(const TrackTarget& t, uint8_t screen = RS_FOX, Entity::Key view_key = Entity::invalid_key);
+    void listen_row(const TrackTarget& t, sigdet::Listen l, uint64_t f_hz);
     sigdet::Listen listen_for(const TrackTarget& t);
     /* Open in app (sigdet_open.hpp): the app a detection's "open" button
      * opens (None: no button), whether it can now, and the hand-off itself
      * (from the Detection view of key: that view has gone first). */
     sigdet::OpenApp open_for(const Entity& e);
     void open_in(sigdet::OpenApp app, Entity::Key key);
+    void open_capture(const Entity& e, Entity::Key key);
+    bool capture_ok(const Entity& e) const;
     void open_fox_in(sigdet::OpenApp app, const TrackTarget& t);
     void pivot_to(sigdet::OpenApp app, const TrackTarget& t, uint16_t bw, const char* name, uint8_t screen, Entity::Key key, const TrackTarget* fox);
+    void pivot_row(sigdet::OpenApp app, const TrackTarget& t, uint16_t bw, const char* name, uint64_t f_hz);
     uint16_t open_bw_khz(const Entity& e) const;
     /* What every hand-off does before this app goes: the LISTEN / PIVOT row
      * is written by the caller; then RF tracks and scan findings become
@@ -836,7 +851,7 @@ class SignatureDetectView : public View {
     uint32_t sig_crc_{0}; /* CRC-32 of the class file as loaded (load_class) */
     /* Capture (IQ for the PC tool): this app closes, its capture view opens
      * with the stock capture baseband, RecordView and waterfall. */
-    void capture(CaptureContext c, uint8_t screen = RS_LIST, Entity::Key view_key = Entity::invalid_key, const TrackTarget* fox = nullptr);
+    void capture(const CaptureContext& c, uint8_t screen = RS_LIST, Entity::Key view_key = Entity::invalid_key, const TrackTarget* fox = nullptr);
     void capture_base(CaptureContext& c, const char* kind, const char* label, uint32_t row_ms) const;
     bool capture_of(const Entity& e, CaptureContext& c) const;
     void capture_of_target(const TrackTarget& t, CaptureContext& c) const;
