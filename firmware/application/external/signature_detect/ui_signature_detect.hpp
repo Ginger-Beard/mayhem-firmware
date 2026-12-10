@@ -760,6 +760,8 @@ class SignatureDetectView : public View {
     void load_class();
     void read_class(SigParser& parser);
     bool old_settings(bool settings_loaded);
+    static bool old_settings_file();
+    void old_fox_keys();
     SettingBindings settings_keys(bool old);
     void wire_ui();
     /* The class's GAIN line (SigGain): its gains while it is selected; the

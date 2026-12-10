@@ -663,8 +663,7 @@ __attribute__((noinline)) bool SignatureDetectView::old_settings(bool settings_l
     /* First start after the rename (Drone Detect -> Signature Detect): the
      * old settings file, read into the same fields and the radio model. */
     /* only when that file is there: the manager writes its file when it goes out of scope */
-    static constexpr char kOldSettings[] = "/SETTINGS/rx_drone_detect.ini";
-    if (!settings_loaded && file_exists(std::filesystem::path{kOldSettings, kOldSettings + sizeof(kOldSettings) - 1})) {
+    if (!settings_loaded && old_settings_file()) {
         /* The manager in the row buffer, not in this frame (it saves its file
          * from its destructor: FatFs under it). No row is being built while
          * the view is constructed (sigdet_rowbuf.hpp). */
@@ -673,17 +672,26 @@ __attribute__((noinline)) bool SignatureDetectView::old_settings(bool settings_l
         settings_loaded = old->loaded();
         old->~SettingsManager();
     }
-    /* The fox hunt keys were trk_khz / trk_opt before 2026-12 ("Track"):
-     * read the old ones (read only) when the new ones are absent; only the
-     * new ones are written back. */
-    if (fox_khz_ == kNoSetting || fox_opt_ == kNoSetting) {
-        uint32_t old_khz = kNoSetting, old_opt = kNoSetting;
-        SettingBindings old_keys{{"trk_khz"sv, &old_khz}, {"trk_opt"sv, &old_opt}};
-        load_settings("rx_sig_detect"sv, old_keys);
-        if (fox_khz_ == kNoSetting) fox_khz_ = old_khz;
-        if (fox_opt_ == kNoSetting) fox_opt_ = old_opt;
-    }
+    if (fox_khz_ == kNoSetting || fox_opt_ == kNoSetting) old_fox_keys();
     return settings_loaded;
+}
+
+/* The Drone Detect settings file is there (old_settings; out of line: the
+ * path is not in its frame). */
+__attribute__((noinline)) bool SignatureDetectView::old_settings_file() {
+    static constexpr char kOldSettings[] = "/SETTINGS/rx_drone_detect.ini";
+    return file_exists(std::filesystem::path{kOldSettings, kOldSettings + sizeof(kOldSettings) - 1});
+}
+
+/* The fox hunt keys were trk_khz / trk_opt before 2026-12 ("Track"):
+ * read the old ones (read only) when the new ones are absent; only the new
+ * ones are written back. Out of line (old_settings). */
+__attribute__((noinline)) void SignatureDetectView::old_fox_keys() {
+    uint32_t old_khz = kNoSetting, old_opt = kNoSetting;
+    SettingBindings old_keys{{"trk_khz"sv, &old_khz}, {"trk_opt"sv, &old_opt}};
+    load_settings("rx_sig_detect"sv, old_keys);
+    if (fox_khz_ == kNoSetting) fox_khz_ = old_khz;
+    if (fox_opt_ == kNoSetting) fox_opt_ = old_opt;
 }
 
 SignatureDetectView::~SignatureDetectView() {
