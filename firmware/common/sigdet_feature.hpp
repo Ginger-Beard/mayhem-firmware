@@ -180,6 +180,15 @@ inline bool dkurt_measurable(uint32_t n, float mean, float var) {
            mean * mean <= static_cast<float>(kDkurtMeanVar) * var;
 }
 
+/* M7 keying: the blocks the burst segmentation calls off are noise, i.e.
+ * their mean power is at most kKeyOffNoise8 / 8 = 1.5 x the noise floor (or
+ * the off level is >= 15 dB under the on level). A continuous signal whose
+ * short blocks spread over the threshold (an LSM control channel at ~5 dB
+ * in 0.16 ms blocks: off-state mean 1.8-2.1 x the floor) is not a burst
+ * train; keyed signals read 0.2-1.2. The same integer in both cores
+ * (sigid_features.hpp repeats it; the host test checks they are equal). */
+constexpr uint32_t kKeyOffNoise8 = 12;
+
 /* FeatureVector::flags */
 enum : uint8_t {
     F_FOUND = 0x01,       /* an occupied band was found (else snr is an upper bound) */
