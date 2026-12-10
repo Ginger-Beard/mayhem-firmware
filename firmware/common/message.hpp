@@ -2340,6 +2340,7 @@ struct SignatureDetectConfigMessage : public Message {
     static constexpr uint8_t MODE_DRONEID = 6;       // 15.36 Msps DJI DroneID burst detector (presence only), LO on the DroneID centre (HackRF Pro only)
     static constexpr uint8_t MODE_VERIFY = 9;        // 4 Msps verification park (PSDM only, sigdet_verify.hpp): verify=mod at the target over vfy_bw_hz for vfy_ms, one SignatureDetectVerifyMessage, then idle; channel: the app's tag
     static constexpr uint8_t MODE_MEASURE = 10;      // 4 Msps measure park (PSDX, test builds only: sigdet_measure.hpp): meas, the request, copied while the M4 handles this message; one SignatureDetectMeasureMessage, then idle; channel: unused (the request's tag)
+    static constexpr uint8_t MODE_MEASURE_SYNC = 11; // the extra SYNC pass over the last measure park's stored samples (PSDX, after its SignatureDetectMeasureMessage, no new park): meas_sync, copied while the M4 handles this message; one SignatureDetectMeasureMessage with sync_pass = 1, then idle
     static constexpr uint8_t FLAG_PASS_ALL = 0x01;   // BLE: forward every CRC valid advert, not only Remote ID (never in MODE_DSSS)
     static constexpr uint8_t FLAG_RESET_STATS = 0x02;
     static constexpr uint8_t FLAG_CONJUGATE = 0x04;    // bring-up aid: mirror the spectrum (I/Q swapped)
@@ -2389,6 +2390,8 @@ struct SignatureDetectConfigMessage : public Message {
     /* MODE_MEASURE only: the park's request (width, length, confirm list), copied by the M4 while it handles this
      * message (the M0 waits for it): no lifetime beyond the call. */
     const sigdet::fv::MeasureRequest* meas{nullptr};
+    /* MODE_MEASURE_SYNC only: the templates to slice, copied by the M4 while it handles this message. */
+    const sigdet::fv::SyncRequest* meas_sync{nullptr};
 };
 
 // One Remote ID frame (or, with FLAG_PASS_ALL, any CRC valid BLE advert), by value. M4 -> M0.
@@ -2624,7 +2627,9 @@ struct SignatureDetectMeasureMessage : public Message {
     uint16_t stored{0};         // working-rate samples measured
     uint16_t drops_pre{0};      // input buffers lost before the store began (locate, the switch): harmless, for the log
     uint8_t repark_r{0};        // != 0: nothing measured (fv.groups 0); park again at this R (width 250 kHz / R), centred on fv.centre_hz
+    uint8_t sync_pass{0};       // 1: the extra SYNC pass's answer (MODE_MEASURE_SYNC): sync holds it, the rest is the park's as sent before
     sigdet::fv::FeatureVector fv{};
+    sigdet::fv::SyncResult sync{};  // sync_pass only (sync.version 0: no stored park)
 };
 static_assert(sizeof(SignatureDetectMeasureMessage) <= Message::MAX_SIZE, "SignatureDetectMeasureMessage");
 

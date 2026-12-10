@@ -46,6 +46,10 @@
  *   before it, in locate and at the switch, are counted apart), or with a
  *   re-park request instead of a measurement (R = 2 with half-bands), then
  *   idle.
+ * - MODE_MEASURE_SYNC with meas_sync (copied here): the extra SYNC pass over
+ *   the last park's stored samples (Park::sync_pass: the templates sliced as
+ *   the park's own, no new park, the input not read meanwhile), one
+ *   SignatureDetectMeasureMessage with sync_pass = 1, then idle.
  * - Any other mode: idle.
  * - SignatureDetectStatsMessage every 500 ms, as PSDM (load, drops, mode,
  *   queue counters, the lent RAM, which this image never touches). */
@@ -70,6 +74,7 @@ class SigdetMeasureProcessor : public BasebandProcessor {
     volatile bool config_pending_{false};
     uint8_t req_mode_{SignatureDetectConfigMessage::MODE_IDLE};
     sigdet::fv::MeasureRequest req_{};
+    sigdet::fv::SyncRequest sreq_{};
 
     uint8_t mode_{SignatureDetectConfigMessage::MODE_IDLE};
     uint8_t settle_left_{0};
@@ -103,6 +108,7 @@ class SigdetMeasureProcessor : public BasebandProcessor {
     void keep_time();
     void send_stats(uint32_t elapsed);
     void send_measure();
+    void send_sync_pass();
     template <typename T>
     bool push(const T& message);
 

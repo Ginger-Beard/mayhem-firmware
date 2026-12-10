@@ -430,17 +430,32 @@ struct ConfirmMap {
     uint8_t tpl[fv::kMaxSync];   /* template number, kNoTpl = none */
     uint32_t min_u[fv::kMaxSync]; /* micro */
 };
+/* The extra SYNC pass (fv::SyncRequest / fv::SyncResult, build_sync_pass): its templates' numbers and minimums,
+ * entry for entry, and the request and result themselves. */
+struct SyncExtra {
+    uint8_t tpl[fv::kMaxSyncX];    /* template number, kNoTpl = none */
+    uint32_t min_u[fv::kMaxSyncX]; /* micro */
+    const fv::SyncRequest* req;
+    const fv::SyncResult* res;
+};
+constexpr int kSlots = fv::kMaxSync + fv::kMaxSyncX; /* the vector's sync slots, then the extra pass's */
+/* grade of a rule every key of which matched but which the two-independent policy stops (one independent structure
+ * measurement besides mod=): not fired, shown as an unconfirmed ("weak") match */
+constexpr uint8_t kGradeWeak = 3;
+constexpr int kMaxPend = 8; /* rules a first match leaves for the extra SYNC pass */
 
 /* ---------------------------------------------------------------- judging one rule line */
 struct Ctx {
     const fv::FeatureVector* v;
     const fv::MeasureRequest* req;
     const ConfirmMap* map;
-    uint16_t g;        /* groups that ran */
-    uint8_t sync_use;  /* bit j: slot j has a usable result (score >= 0) */
-    uint8_t sync_ok;   /* bit j: score >= min, hits >= 1 and significant */
-    uint8_t sync_am;   /* bit j: an AM-demodulated template (not judged on IQ) */
-    bool two_indep;    /* the owner's policy: >= 2 independent structure matches */
+    const SyncExtra* x; /* the extra SYNC pass, or null */
+    uint16_t g;         /* groups that ran */
+    uint16_t sync_use;  /* bit j: slot j has a usable result (score >= 0); slots kMaxSync.. the extra pass's */
+    uint16_t sync_ok;   /* bit j: score >= min, hits >= 1 and significant */
+    uint16_t sync_am;   /* bit j: an AM-demodulated template (not judged on IQ) */
+    uint8_t slot_tpl[kSlots]; /* each slot's template, kNoTpl = none */
+    bool two_indep;     /* the owner's policy: >= 2 independent structure matches */
 };
 
 /* The measurement groups (not the validity bits G_DKURT, G_DROP). */
@@ -453,27 +468,41 @@ inline bool matchable(const fv::FeatureVector& v) {
            !(v.flags & kNoMatchFlags) && (v.groups & kMeasuredGroups) != 0;
 }
 
-/* The rule-independent part (once a vector): the sync slots' verdicts. */
-inline void prepare(Ctx& c, const fv::FeatureVector& v, const fv::MeasureRequest& req, const ConfirmMap& map, bool two_indep) {
+namespace detail {
+/* one slot's verdict bits */
+SIGDET_RULES_FRAME inline void judge_slot(Ctx& c, int j, uint8_t tpl, const fv::SyncSpec& s, const fv::SyncScore& r, uint32_t min_u) {
+    c.slot_tpl[j] = tpl;
+    if (s.demod == fv::AT_AM) c.sync_am = static_cast<uint16_t>(c.sync_am | (1u << j));
+    if (r.score_milli < 0) return;
+    c.sync_use = static_cast<uint16_t>(c.sync_use | (1u << j));
+    const bool bits_ok = (s.levels == 2 && s.nsym >= 1 && s.nsym <= 64) || (s.levels == 4 && s.nsym >= 1 && s.nsym <= 32);
+    if (!bits_ok || r.hits < 1 || static_cast<uint64_t>(r.score_milli) * 1000u < min_u) return;
+    const mth::SyncTpl t{s.pat, min_u, s.nsym, s.levels, s.code};
+    if (mth::sync_significant(t, r.score_milli, r.hits, r.trials, r.sp_pct)) c.sync_ok = static_cast<uint16_t>(c.sync_ok | (1u << j));
+}
+}  // namespace detail
+
+/* The rule-independent part (once a vector): the sync slots' verdicts (the vector's, then the extra pass's: x, or
+ * null). */
+inline void prepare(Ctx& c, const fv::FeatureVector& v, const fv::MeasureRequest& req, const ConfirmMap& map, bool two_indep,
+                    const SyncExtra* x = nullptr) {
     c.v = &v;
     c.req = &req;
     c.map = &map;
+    c.x = x;
     c.g = v.groups;
     c.two_indep = two_indep;
     c.sync_use = c.sync_ok = c.sync_am = 0;
-    if (!(c.g & fv::G_SYNC)) return;
-    const int ncs = v.ncs < fv::kMaxSync ? v.ncs : fv::kMaxSync;
-    for (int j = 0; j < ncs; ++j) {
-        if (map.tpl[j] == kNoTpl || j >= req.ns) continue;
-        const fv::SyncSpec& s = req.sync[j];
-        if (s.demod == fv::AT_AM) c.sync_am = static_cast<uint8_t>(c.sync_am | (1u << j));
-        const fv::SyncScore& r = v.cs[j];
-        if (r.score_milli < 0) continue;
-        c.sync_use = static_cast<uint8_t>(c.sync_use | (1u << j));
-        const bool bits_ok = (s.levels == 2 && s.nsym >= 1 && s.nsym <= 64) || (s.levels == 4 && s.nsym >= 1 && s.nsym <= 32);
-        if (!bits_ok || r.hits < 1 || static_cast<uint64_t>(r.score_milli) * 1000u < map.min_u[j]) continue;
-        const mth::SyncTpl t{s.pat, map.min_u[j], s.nsym, s.levels, s.code};
-        if (mth::sync_significant(t, r.score_milli, r.hits, r.trials, r.sp_pct)) c.sync_ok = static_cast<uint8_t>(c.sync_ok | (1u << j));
+    for (int j = 0; j < kSlots; ++j) c.slot_tpl[j] = kNoTpl;
+    if (c.g & fv::G_SYNC) {
+        const int ncs = v.ncs < fv::kMaxSync ? v.ncs : fv::kMaxSync;
+        for (int j = 0; j < ncs; ++j)
+            if (map.tpl[j] != kNoTpl && j < req.ns) detail::judge_slot(c, j, map.tpl[j], req.sync[j], v.cs[j], map.min_u[j]);
+    }
+    if (x && x->req && x->res && x->res->version == fv::kSyncPassVersion && x->res->tag == x->req->tag) {
+        const int n = x->res->ns < x->req->ns ? x->res->ns : x->req->ns;
+        for (int i = 0; i < n && i < fv::kMaxSyncX; ++i)
+            if (x->tpl[i] != kNoTpl) detail::judge_slot(c, fv::kMaxSync + i, x->tpl[i], x->req->sync[i], x->res->cs[i], x->min_u[i]);
     }
 }
 
@@ -485,6 +514,8 @@ struct RuleEval {
     uint8_t fired, grade; /* grade 1 id, 2 family */
     uint8_t baud_alt, shift_alt; /* the alternative that matched (cross-product label), 0xFF none */
     uint8_t st[K_COUNT];  /* each key's state (KS_NONE: not given) */
+    uint8_t untested;     /* sync=: its templates in no slot (the vector's or the extra pass's) */
+    uint8_t would;        /* not fired, and would fire if an untested sync template matched (build_sync_pass) */
     uint16_t id;
     Cur label;
 };
@@ -964,10 +995,10 @@ inline KS judge_chirp(const Ctx& c, Cur v, bool& lora, bool& bad) {
     return ok ? KS_MATCH : KS_MISS;
 }
 
-inline KS judge_sync(const Ctx& c, Cur v, bool& bad) {
+inline KS judge_sync(const Ctx& c, Cur v, uint8_t& untested, bool& bad) {
+    untested = 0;
     if (eq(v, "x")) return KS_UNMEAS; /* no template the file knows */
     bool any = false, ok = false;
-    const int ncs = (c.g & fv::G_SYNC) ? clampn(c.v->ncs, fv::kMaxSync) : 0;
     Cur h, t;
     int n = 0;
     for (;;) {
@@ -977,11 +1008,15 @@ inline KS judge_sync(const Ctx& c, Cur v, bool& bad) {
             bad = true;
             return KS_NONE;
         }
-        for (int j = 0; j < ncs; ++j) {
-            if (c.map->tpl[j] != idx || ((c.sync_am >> j) & 1u) || !((c.sync_use >> j) & 1u)) continue;
+        bool slotted = false;
+        for (int j = 0; j < kSlots; ++j) {
+            if (c.slot_tpl[j] != idx) continue;
+            slotted = true;
+            if (((c.sync_am >> j) & 1u) || !((c.sync_use >> j) & 1u)) continue;
             any = true;
             if ((c.sync_ok >> j) & 1u) ok = true;
         }
+        if (!slotted) ++untested;
         if (!more) break;
         v = t;
     }
@@ -1019,10 +1054,29 @@ SIGDET_RULES_FRAME inline KS judge_key(const Ctx& c, int key, Cur v, uint8_t xf,
         case K_PW: return judge_timing(c, key, v, bad);
         case K_TONE: return judge_tone(c, v, bad);
         case K_CHIRP: return judge_chirp(c, v, lora, bad);
-        case K_SYNC: return judge_sync(c, v, bad);
+        case K_SYNC: return judge_sync(c, v, r.untested, bad);
         case K_FRAME: return KS_UNMEAS; /* no frame receiver behind the rules yet */
         default: bad = true; return KS_NONE;
     }
+}
+
+/* the PC's decision from the key counts: need=<n>, need=k<mask>, else every key measured and agreeing (>= 2); then
+ * the two-independent policy (plain: the decision without it) */
+inline bool decide(uint8_t agree, uint8_t miss, uint8_t unmeas, uint32_t matched, uint8_t need_n, uint32_t need_mask, bool two_indep,
+                   bool& plain) {
+    bool fired;
+    if (need_n) fired = agree >= need_n;
+    else if (need_mask) fired = (need_mask & ~matched) == 0 && agree >= 2 && miss == 0;
+    else fired = miss == 0 && unmeas == 0 && agree >= 2;
+    plain = fired;
+    if (fired && two_indep) {
+        uint32_t groups = 0;
+        for (int k = 0; k < K_COUNT; ++k)
+            if ((matched >> k) & 1u) groups |= 1u << indep_group(k);
+        groups &= ~1u;
+        fired = (groups & (groups - 1)) != 0; /* at least two groups */
+    }
+    return fired;
 }
 
 /* windows "lo-hi[/lo-hi...]" (kHz): -1 malformed, else whether one holds f */
@@ -1113,19 +1167,9 @@ inline bool judge_line(const Ctx& c, Cur body, uint32_t f_khz, RuleEval& r, bool
         }
     }
     /* the PC's decision */
-    bool fired;
-    if (need_n) fired = r.agree >= need_n;
-    else if (need_mask) fired = (need_mask & ~r.matched) == 0 && r.agree >= 2 && r.miss == 0;
-    else fired = r.miss == 0 && r.unmeas == 0 && r.agree >= 2;
+    bool plain = false;
+    r.fired = decide(r.agree, r.miss, r.unmeas, r.matched, need_n, need_mask, c.two_indep, plain) ? 1 : 0;
     const uint32_t m = r.matched;
-    if (fired && c.two_indep) {
-        uint32_t groups = 0;
-        for (int k = 0; k < K_COUNT; ++k)
-            if ((m >> k) & 1u) groups |= 1u << indep_group(k);
-        groups &= ~1u;
-        fired = (groups & (groups - 1)) != 0; /* at least two groups */
-    }
-    r.fired = fired;
     if (grade) {
         r.grade = grade;
     } else {
@@ -1134,6 +1178,15 @@ inline bool judge_line(const Ctx& c, Cur body, uint32_t f_khz, RuleEval& r, bool
                           ((m & ((1u << K_SHIFT) | (1u << K_TONES))) ? 1 : 0);
         r.grade = (decisive || indep >= 2) ? 1 : 2;
     }
+    if (!r.fired && plain) r.grade = kGradeWeak; /* every key agrees, one independent measurement: unconfirmed */
+    /* an untested sync template could still name it: the rule as if the sync key had matched */
+    const uint8_t ss = r.st[K_SYNC];
+    if (!r.fired && (r.present & (1u << K_SYNC)) && r.untested && (ss == KS_UNMEAS || ss == KS_MISS)) {
+        bool p2 = false;
+        const uint8_t a2 = static_cast<uint8_t>(r.agree + 1), m2 = static_cast<uint8_t>(r.miss - (ss == KS_MISS ? 1 : 0));
+        const uint8_t u2 = static_cast<uint8_t>(r.unmeas - (ss == KS_UNMEAS ? 1 : 0));
+        r.would = decide(a2, m2, u2, r.matched | (1u << K_SYNC), need_n, need_mask, c.two_indep, p2) ? 1 : 0;
+    }
     return true;
 }
 
@@ -1141,7 +1194,7 @@ inline bool judge_line(const Ctx& c, Cur body, uint32_t f_khz, RuleEval& r, bool
 struct Verdict {
     uint32_t ofs; /* the line's file offset (the app re-reads kind / open / listen there) */
     uint16_t id;
-    uint8_t fired, grade;          /* grade 1 id, 2 family */
+    uint8_t fired, grade;          /* grade 1 id, 2 family; not fired: kGradeWeak = every key agreed, one independent */
     uint8_t agree, miss, unmeas, na; /* "agree of agree + miss measured" */
     uint8_t baud_alt, shift_alt;    /* the alternatives that matched (label suffix), 0xFF */
     char label[kLabelLen];
@@ -1162,11 +1215,13 @@ struct MatchResult {
     Verdict best, second;
 };
 
-/* ranking: fired, then id grade over family, then keys matched, then fewer misses, then priority (file order) */
+/* ranking: fired, then id grade over family, then (not fired) a weak match, then keys matched, then fewer misses, then
+ * priority (file order) */
 inline bool better(const RuleEval& a, const Verdict& b, bool have_b) {
     if (!have_b) return true;
     if (a.fired != b.fired) return a.fired > b.fired;
     if (a.fired && a.grade != b.grade) return a.grade < b.grade;
+    if (!a.fired && (a.grade == kGradeWeak) != (b.grade == kGradeWeak)) return a.grade == kGradeWeak; /* a weak match next */
     if (a.agree != b.agree) return a.agree > b.agree;
     return a.miss < b.miss;
 }
@@ -1195,10 +1250,11 @@ inline void to_verdict(const RuleEval& r, uint32_t ofs, Verdict& v) {
 class Matcher {
    public:
     void begin(Source& src, const Zone& z, uint32_t f_khz, const fv::FeatureVector& v, const fv::MeasureRequest& req,
-               const ConfirmMap& map, char* buf, uint16_t cap, bool two_indep = true) {
+               const ConfirmMap& map, char* buf, uint16_t cap, bool two_indep = true, const SyncExtra* x = nullptr) {
         std::memset(&res_, 0, sizeof(res_));
         f_ = f_khz;
         done_ = false;
+        npend_ = 0;
         if (!(v.version == fv::kVersion && v.size4 == sizeof(fv::FeatureVector) / 4)) {
             res_.st = ST_VECTOR;
             done_ = true;
@@ -1209,7 +1265,7 @@ class Matcher {
             done_ = true;
             return;
         }
-        prepare(ctx_, v, req, map, two_indep);
+        prepare(ctx_, v, req, map, two_indep, x);
         rd_.begin(&src, buf, cap, z.ofs, z.ofs + z.len);
         have_ = 0;
     }
@@ -1243,6 +1299,7 @@ class Matcher {
             }
             ++res_.rules;
             if (r.fired) ++res_.fired;
+            if (r.would && npend_ < kMaxPend) pend_[npend_++] = r.id;
             if (better(r, res_.best, have_ >= 1)) {
                 res_.second = res_.best;
                 to_verdict(r, ofs, res_.best);
@@ -1260,8 +1317,13 @@ class Matcher {
     }
     const MatchResult& result() const { return res_; }
     uint8_t verdicts() const { return have_; } /* 0, 1 or 2 valid in result() */
+    /* the rules (ids, priority order) that would fire if an untested sync template matched: build_sync_pass */
+    uint8_t pending() const { return npend_; }
+    const uint16_t* pending_ids() const { return pend_; }
 
    private:
+    uint16_t pend_[kMaxPend]{};
+    uint8_t npend_{0};
     Ctx ctx_{};
     LineReader rd_{};
     MatchResult res_{};
@@ -1291,13 +1353,13 @@ struct ConfirmWork {
     } s[kPoolS];
     uint8_t nb, nl, nt, ns;
     uint8_t over_b, over_l, over_t, over_s; /* candidates the pools could not hold */
-    uint8_t pick_q[fv::kMaxSync], pick_r[fv::kMaxSync], npick; /* sync slots: template (pool index), rate index */
+    uint8_t pick_q[fv::kMaxSync], npick; /* sync slots: template (pool index) */
 };
 struct ConfirmInfo {
     Err err;
     uint16_t rules;   /* rules covering f */
     uint16_t bad;     /* lines rejected */
-    uint8_t want_b, want_l, want_t, want_s; /* distinct values asked for (a sync: one per template and rate) */
+    uint8_t want_b, want_l, want_t, want_s; /* distinct values asked for (a sync: one per template, its rates in one slot) */
     uint8_t lost_b, lost_l, lost_t, lost_s; /* of which left out (did not fit 4 / 4 / 8 / 2) */
     uint16_t park_ms; /* the longest park= of those rules (0: none) */
     uint32_t obw_hz;  /* the widest obw= of those rules, top of its tolerance (0: none) */
@@ -1432,6 +1494,44 @@ SIGDET_RULES_FRAME inline Err confirm_rules_pass(Source& src, const Zone& z, uin
     info.bad = static_cast<uint16_t>(info.bad + rd.long_lines);
     return rd.err();
 }
+/* an S line's fields after "S,<i>," */
+struct SLine {
+    uint64_t pat, min_n, audio_n;
+    uint32_t v[3]; /* nsym, levels, code */
+    uint32_t demod;
+    uint16_t rate[4];
+    uint8_t n; /* rates */
+};
+SIGDET_RULES_FRAME inline bool parse_sline(Cur rest, SLine& o) {
+    Cur name, rates, fs;
+    bool ok = split(rest, ',', name, rest) && split(rest, ',', rates, rest);
+    for (int k = 0; k < 3 && ok; ++k) ok = split(rest, ',', fs, rest) && to_u32(fs, o.v[k]); /* nsym, levels, code */
+    ok = ok && split(rest, ',', fs, rest) && to_hex(fs, o.pat) && split(rest, ',', fs, rest) && to_nano(fs, o.min_n) &&
+         split(rest, ',', fs, rest) && to_u32(fs, o.demod) && to_nano(rest, o.audio_n);
+    ok = ok && (o.v[1] == 2 || o.v[1] == 4) && o.v[0] >= 1 && o.v[0] <= (o.v[1] == 2 ? 64u : 32u) && o.v[2] <= 2 && o.min_n <= 1000000000ull &&
+         o.demod <= 1;
+    o.n = 0;
+    AltIter it(rates, '/', 1, 4);
+    Alt a;
+    while (it.next(a))
+        if (!a.range && a.lo) o.rate[o.n++] = mth::lf16_from_nano(a.lo);
+    return ok && !it.bad;
+}
+/* a slot's spec from an S line's fields: the first rate, the others as alternatives (the M4 slices at the one the
+ * blind rate picks), the minimum in micro (min_u) and percent */
+SIGDET_RULES_FRAME inline void fill_spec(fv::SyncSpec& sp, const SLine& o, uint32_t& min_u) {
+    sp = fv::SyncSpec{};
+    sp.pat = o.pat;
+    sp.rate = o.rate[0];
+    for (int k = 1; k < o.n && k < 4; ++k) sp.rate_alt[k - 1] = o.rate[k];
+    sp.audio_hz = mth::lf16_from_nano(o.audio_n);
+    sp.nsym = static_cast<uint8_t>(o.v[0]);
+    sp.levels = static_cast<uint8_t>(o.v[1]);
+    sp.code = static_cast<uint8_t>(o.v[2]);
+    sp.demod = fv::AT_ANY;
+    min_u = static_cast<uint32_t>(o.min_n / 1000u);
+    sp.min_pct = static_cast<uint8_t>((min_u + 5000u) / 10000u);
+}
 /* one S line: its template number, then (fill) the spec of every slot picked for it */
 SIGDET_RULES_FRAME inline bool confirm_sync_line(Cur body, bool fill, ConfirmWork& w, fv::MeasureRequest& req, ConfirmMap& map) {
     Cur f, rest = body;
@@ -1441,38 +1541,15 @@ SIGDET_RULES_FRAME inline bool confirm_sync_line(Cur body, bool fill, ConfirmWor
     for (int i = 0; i < w.ns; ++i)
         if (w.s[i].idx == idx) q = i;
     if (q < 0) return true;
-    Cur name, rates, fs;
-    uint32_t v[3], demod;
-    uint64_t pat, min_n, audio_n;
-    bool ok = split(rest, ',', name, rest) && split(rest, ',', rates, rest);
-    for (int k = 0; k < 3 && ok; ++k) ok = split(rest, ',', fs, rest) && to_u32(fs, v[k]); /* nsym, levels, code */
-    ok = ok && split(rest, ',', fs, rest) && to_hex(fs, pat) && split(rest, ',', fs, rest) && to_nano(fs, min_n) &&
-         split(rest, ',', fs, rest) && to_u32(fs, demod) && to_nano(rest, audio_n);
-    ok = ok && (v[1] == 2 || v[1] == 4) && v[0] >= 1 && v[0] <= (v[1] == 2 ? 64u : 32u) && v[2] <= 2 && min_n <= 1000000000ull && demod <= 1;
-    uint16_t rate[4] = {0, 0, 0, 0};
-    uint8_t n = 0;
-    AltIter it(rates, '/', 1, 4);
-    Alt a;
-    while (it.next(a))
-        if (!a.range && a.lo) rate[n++] = mth::lf16_from_nano(a.lo);
-    if (!ok || it.bad) return false;
+    SLine o;
+    if (!parse_sline(rest, o)) return false;
     if (!fill) {
-        w.s[q].nrates = demod == 1 ? 0 : n; /* AM-demodulated templates are not judged on IQ: no slot */
+        w.s[q].nrates = o.demod == 1 ? 0 : o.n; /* AM-demodulated templates are not judged on IQ: no slot */
         return true;
     }
     for (int s = 0; s < w.npick; ++s) {
-        if (w.pick_q[s] != q || w.pick_r[s] >= n) continue;
-        fv::SyncSpec& sp = req.sync[s];
-        sp = fv::SyncSpec{};
-        sp.pat = pat;
-        sp.rate = rate[w.pick_r[s]];
-        sp.audio_hz = mth::lf16_from_nano(audio_n);
-        sp.nsym = static_cast<uint8_t>(v[0]);
-        sp.levels = static_cast<uint8_t>(v[1]);
-        sp.code = static_cast<uint8_t>(v[2]);
-        sp.demod = fv::AT_ANY;
-        map.min_u[s] = static_cast<uint32_t>(min_n / 1000u);
-        sp.min_pct = static_cast<uint8_t>((map.min_u[s] + 5000u) / 10000u);
+        if (w.pick_q[s] != q || o.n == 0) continue;
+        fill_spec(req.sync[s], o, map.min_u[s]);
         map.tpl[s] = static_cast<uint8_t>(idx);
     }
     return true;
@@ -1495,8 +1572,8 @@ SIGDET_RULES_FRAME inline Err confirm_sync_pass(Source& src, const Header& h, bo
  * zone's block once, the SYNC section twice (when a rule names a template)
  * and the FIND section once. width_hz: the finder's width estimate (0:
  * none): rules whose obw= is off by more than x2 go last. Sync slots: one
- * per template and rate, breadth first (every template's first rate, then
- * the second rates ...); AM-demodulated templates get none. */
+ * per template in priority order, its rates in the slot (the M4 slices at the
+ * one the blind symbol rate picks); AM-demodulated templates get none. */
 inline Err build_confirm(Source& src, const Header& h, const Zone& z, uint32_t f_khz, uint32_t width_hz, char* buf,
                          uint16_t cap, ConfirmWork& w, fv::MeasureRequest& req, ConfirmMap& map, ConfirmInfo& info) {
     using namespace detail;
@@ -1537,12 +1614,8 @@ inline Err build_confirm(Source& src, const Header& h, const Zone& z, uint32_t f
             }
         info.err = confirm_sync_pass(src, h, false, buf, cap, w, req, map, info); /* rate counts */
         if (info.err != E_OK) return info.err;
-        for (int round = 0; round < 4 && w.npick < fv::kMaxSync; ++round)
-            for (int q = 0; q < w.ns && w.npick < fv::kMaxSync; ++q)
-                if (round < w.s[q].nrates) {
-                    w.pick_q[w.npick] = static_cast<uint8_t>(q);
-                    w.pick_r[w.npick++] = static_cast<uint8_t>(round);
-                }
+        for (int q = 0; q < w.ns && w.npick < fv::kMaxSync; ++q) /* one slot a template, its rates in it */
+            if (w.s[q].nrates) w.pick_q[w.npick++] = static_cast<uint8_t>(q);
         if (w.npick) {
             info.err = confirm_sync_pass(src, h, true, buf, cap, w, req, map, info); /* the picked slots */
             if (info.err != E_OK) return info.err;
@@ -1558,13 +1631,172 @@ inline Err build_confirm(Source& src, const Header& h, const Zone& z, uint32_t f
                 }
         }
         uint32_t want = w.over_s;
-        for (int q = 0; q < w.ns; ++q) want += w.s[q].nrates;
+        for (int q = 0; q < w.ns; ++q) want += w.s[q].nrates ? 1u : 0u;
         info.want_s = static_cast<uint8_t>(want > 255 ? 255 : want);
         info.lost_s = static_cast<uint8_t>(info.want_s > req.ns ? info.want_s - req.ns : 0);
     }
     Find fw;
     Err fe;
     if (find_window(src, h, f_khz, buf, cap, fw, fe)) info.find_bw_hz = fw.bw_hz;
+    return E_OK;
+}
+
+/* ---------------------------------------------------------------- the extra SYNC pass */
+
+/* Scratch of build_sync_pass (caller memory, ~70 B). */
+struct SyncPassWork {
+    static constexpr int kPool = 12;
+    struct Tpl {
+        uint16_t key;   /* rate-compatible first (0x8000 clear), then the rule's priority and the template's place */
+        uint8_t idx;
+        uint8_t nrates; /* 0: AM-demodulated, not found or bad */
+    } s[kPool];
+    uint8_t ns, over;
+    uint8_t pick[fv::kMaxSyncX], npick;
+    uint16_t meas[8]; /* lf16 rates the vector measured (refined, blind >= 6 dB, confirm lines >= 10 dB) */
+    uint8_t nmeas;
+};
+
+namespace detail {
+constexpr int32_t kSyncRateCodes = 105; /* lf16 codes of 3 % (8192 log10 1.03): a template rate "measured" */
+/* one R line: a pending rule's templates (not already in the vector's slots) into the pool; -1 malformed */
+SIGDET_RULES_FRAME inline int sync_rule(Cur body, uint32_t f_khz, const uint16_t* ids, uint8_t nid, const ConfirmMap& map, uint16_t rank,
+                                        SyncPassWork& w) {
+    Cur f, rest = body;
+    uint32_t id;
+    if (!split(rest, ',', f, rest) || !eq(f, "R") || !split(rest, ',', f, rest) || !to_u32(f, id) || !split(rest, ',', f, rest)) return -1;
+    if (windows_hold(f, f_khz) <= 0) return 0;
+    bool want = false;
+    for (int i = 0; i < nid; ++i) want = want || ids[i] == id;
+    if (!want) return 0;
+    split(rest, ',', f, rest); /* x */
+    split(rest, ',', f, rest); /* label */
+    while (!rest.empty()) {
+        Cur kv, k, v;
+        split(rest, ',', kv, rest);
+        if (!split(kv, '=', k, v) || !eq(k, "sync") || eq(v, "x")) continue;
+        Cur h, t;
+        for (int i = 0; i < 4; ++i) {
+            const bool more = split(v, '/', h, t);
+            uint32_t idx;
+            if (to_u32(h, idx) && idx < kNoTpl) {
+                bool in_vec = false;
+                for (int j = 0; j < fv::kMaxSync; ++j) in_vec = in_vec || map.tpl[j] == idx;
+                const uint16_t key = cand_key(false, i, rank);
+                int q = -1;
+                for (int j = 0; j < w.ns; ++j)
+                    if (w.s[j].idx == idx) q = j;
+                if (in_vec) {
+                    /* sliced in the park already (at the rate the blind rate picked) */
+                } else if (q >= 0) {
+                    if (key < w.s[q].key) w.s[q].key = key;
+                } else if (w.ns < SyncPassWork::kPool) {
+                    w.s[w.ns++] = {key, static_cast<uint8_t>(idx), 0};
+                } else if (w.over < 255) {
+                    ++w.over;
+                }
+            }
+            if (!more) break;
+            v = t;
+        }
+    }
+    return 1;
+}
+/* one S line: (fill 0) its rates, demod and whether a rate was measured; (fill 1) the spec of its slot */
+SIGDET_RULES_FRAME inline bool sync_pass_line(Cur body, bool fill, SyncPassWork& w, fv::SyncRequest& rq, SyncExtra& x) {
+    Cur f, rest = body;
+    uint32_t idx;
+    if (!split(rest, ',', f, rest) || !eq(f, "S") || !split(rest, ',', f, rest) || !to_u32(f, idx)) return false;
+    int q = -1;
+    for (int i = 0; i < w.ns; ++i)
+        if (w.s[i].idx == idx) q = i;
+    if (q < 0) return true;
+    SLine o;
+    if (!parse_sline(rest, o)) return false;
+    if (!fill) {
+        w.s[q].nrates = o.demod == 1 ? 0 : o.n; /* AM-demodulated templates are not judged on IQ */
+        bool hit = w.nmeas == 0; /* nothing measured: no rate preference */
+        for (int r = 0; r < o.n && !hit; ++r)
+            for (int m = 0; m < w.nmeas && !hit; ++m) {
+                const int32_t d = static_cast<int32_t>(o.rate[r]) - static_cast<int32_t>(w.meas[m]);
+                hit = (d < 0 ? -d : d) <= kSyncRateCodes;
+            }
+        if (!hit) w.s[q].key = static_cast<uint16_t>(w.s[q].key | 0x8000u);
+        return true;
+    }
+    for (int s = 0; s < w.npick; ++s) {
+        if (w.pick[s] != q || o.n == 0) continue;
+        fill_spec(rq.sync[s], o, x.min_u[s]);
+        x.tpl[s] = static_cast<uint8_t>(idx);
+    }
+    return true;
+}
+}  // namespace detail
+
+/* The extra SYNC pass's request: the templates of the rules a first match left pending (Matcher::pending: they would
+ * fire if an untested template matched), those already in the vector's slots left out, AM-demodulated ones too;
+ * templates with a rate within 3 % of a rate the vector measured (the refined rate, a blind candidate >= 6 dB, a
+ * confirm line >= 10 dB) first, then the rules' priority; at most kMaxSyncX, each with its rates. rq.ns 0: nothing
+ * to slice (no pass). Reads the zone's block once and the SYNC section twice. */
+inline Err build_sync_pass(Source& src, const Header& h, const Zone& z, uint32_t f_khz, const uint16_t* ids, uint8_t nid,
+                           const fv::FeatureVector& v, const fv::MeasureRequest& req, const ConfirmMap& map, char* buf, uint16_t cap,
+                           SyncPassWork& w, fv::SyncRequest& rq, SyncExtra& x, uint8_t tag) {
+    using namespace detail;
+    std::memset(&w, 0, sizeof(w));
+    rq = fv::SyncRequest{};
+    rq.version = fv::kSyncPassVersion;
+    rq.tag = tag;
+    for (int j = 0; j < fv::kMaxSyncX; ++j) {
+        x.tpl[j] = kNoTpl;
+        x.min_u[j] = 0;
+    }
+    x.req = &rq;
+    x.res = nullptr;
+    if (!nid) return E_OK;
+    /* what the vector measured */
+    if ((v.groups & fv::G_CBAUD) && v.baud_ref && v.baud_ref_hdb >= 12) w.meas[w.nmeas++] = v.baud_ref;
+    for (int i = 0; (v.groups & fv::G_BAUD) && i < v.nbaud && i < 3; ++i)
+        if (v.baud_hdb[i] >= 12 && v.baud[i]) w.meas[w.nmeas++] = v.baud[i];
+    for (int j = 0; (v.groups & fv::G_CBAUD) && j < v.ncb && j < req.nb && j < fv::kMaxBaud && w.nmeas < 8; ++j)
+        if (v.cb_hdb[j] >= 20 && req.baud[j]) w.meas[w.nmeas++] = req.baud[j];
+    LineReader rd;
+    rd.begin(&src, buf, cap, z.ofs, z.ofs + z.len);
+    Cur line, body;
+    uint32_t ofs;
+    uint16_t rank = 0;
+    while (rd.next(line, ofs)) {
+        if (!crc_ok(line, body)) continue;
+        if (sync_rule(body, f_khz, ids, nid, map, rank, w) != 0) ++rank;
+    }
+    if (rd.err() != E_OK) return rd.err();
+    if (!w.ns) return E_OK;
+    for (int pass = 0; pass < 2; ++pass) {
+        if (pass == 1) {
+            for (int i = 1; i < w.ns; ++i) /* by key: rate-compatible first, then priority */
+                for (int j = i; j > 0 && w.s[j].key < w.s[j - 1].key; --j) {
+                    const SyncPassWork::Tpl t = w.s[j];
+                    w.s[j] = w.s[j - 1];
+                    w.s[j - 1] = t;
+                }
+            for (int q = 0; q < w.ns && w.npick < fv::kMaxSyncX; ++q)
+                if (w.s[q].nrates) w.pick[w.npick++] = static_cast<uint8_t>(q);
+            if (!w.npick) return E_OK;
+        }
+        rd.begin(&src, buf, cap, h.sync_ofs, h.ztab_ofs);
+        while (rd.next(line, ofs))
+            if (crc_ok(line, body)) sync_pass_line(body, pass == 1, w, rq, x);
+        if (rd.err() != E_OK) return rd.err();
+    }
+    for (int s = 0; s < w.npick; ++s) /* a slot whose line went bad stays empty: compact */
+        if (x.tpl[s] != kNoTpl) {
+            if (s != rq.ns) {
+                rq.sync[rq.ns] = rq.sync[s];
+                x.tpl[rq.ns] = x.tpl[s];
+                x.min_u[rq.ns] = x.min_u[s];
+                x.tpl[s] = kNoTpl;
+            }
+            ++rq.ns;
+        }
     return E_OK;
 }
 

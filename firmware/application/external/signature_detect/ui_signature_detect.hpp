@@ -528,6 +528,8 @@ class SignatureDetectView : public View {
     /* the rules' park= (the longest of those covering the frequency), clamped */
     static constexpr uint16_t kMeasRuleParkMin = 300;
     static constexpr uint16_t kMeasRuleParkMax = 2000;
+    /* the extra SYNC pass: the M4 slices up to 8 templates over the store (~50-150 ms) */
+    static constexpr uint16_t kMeasSyncDwellMs = 1000;
     /* Allocated only while the Meas box is ticked: the request (the M4
      * copies it while the config message is handled), the vector, the log
      * row (off the UI stack) and the park's figures. With a rule file
@@ -545,6 +547,12 @@ class SignatureDetectView : public View {
         sigdet::rules::ConfirmMap map;
         sigdet::rules::ConfirmInfo info;
         sigdet::rules::Verdict best, second;
+        /* the extra SYNC pass (after the park, PSDX still loaded, from its store): the rules the first match left
+         * pending (they would fire if an untested SYNC template matched), the request built for them, its answer */
+        uint16_t pend[sigdet::rules::kMaxPend];
+        sigdet::fv::SyncRequest sreq;
+        sigdet::fv::SyncResult sres;
+        sigdet::rules::SyncExtra sx;
         sigdet::art::File art;
         uint32_t f_khz, cycles, finish_cycles, clip;
         int32_t off_hz; /* a re-park's offset from f_khz (the first park's located centre) */
@@ -559,6 +567,8 @@ class SignatureDetectView : public View {
         uint8_t merr;      /* rules::Err of the match */
         uint8_t nverdicts; /* 0, 1 or 2 valid in best / second */
         uint8_t art_st;    /* the park's descriptor: 0 none, 1 complete, 2 an entry did not fit */
+        uint8_t npend;     /* rules pending after the first match */
+        uint8_t spass;     /* the extra SYNC pass: 0 none, 1 asked (waiting), 2 answered, 3 no answer in time */
         bool done;
         bool art_file; /* ARTEFACT.TXT was read */
     };
@@ -910,6 +920,7 @@ class SignatureDetectView : public View {
     void meas_read_art();
     void meas_confirm(uint32_t width_hz);
     void meas_match();
+    bool meas_sync_pass();
     void meas_art(uint64_t park_hz);
     void meas_show();
     bool meas_named(uint8_t rule, uint8_t chan) const;

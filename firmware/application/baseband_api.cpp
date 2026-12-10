@@ -527,6 +527,13 @@ void set_signature_detect_measure(const sigdet::fv::MeasureRequest& request) {
     send_message(&message);
 }
 
+/* MODE_MEASURE_SYNC (PSDX, after a measure park): the M4 copies the templates while it handles the message. */
+void set_signature_detect_measure_sync(const sigdet::fv::SyncRequest& request) {
+    SignatureDetectConfigMessage message{4000000, SignatureDetectConfigMessage::MODE_MEASURE_SYNC, request.tag, 0};
+    message.meas_sync = &request;
+    send_message(&message);
+}
+
 void set_signature_detect_dsss(uint8_t wifi_channel, int8_t slice_mhz, uint8_t flags) {
     SignatureDetectConfigMessage message{4000000, SignatureDetectConfigMessage::MODE_DSSS, wifi_channel, flags};
     message.slice_mhz = slice_mhz;

@@ -379,6 +379,8 @@ class Nco {
         cnt_ = 0;
         active_ = f_hz != 0.0f;
     }
+    /* the oscillator value the last mix() used */
+    cpx phase_prev() const { return active_ ? cmulc(w_, step_) : cpx{1.0f, 0.0f}; }
     cpx mix(cpx x) {
         if (!active_) return x;
         const cpx r = cmul(x, w_);

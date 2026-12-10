@@ -2226,7 +2226,7 @@ void SignatureDetectView::on_frame_sync() {
         if (vfy_done_ || now - phase_t0_ >= phase_dwell_ms_) end_verify();
 #if SIGDET_DEBUG
     } else if (phase_band_ == kMeas) {
-        if ((meas_ && meas_->done) || now - phase_t0_ >= phase_dwell_ms_) end_measure();
+        if ((meas_ && meas_->done && meas_->spass != 1) || now - phase_t0_ >= phase_dwell_ms_) end_measure();
 #endif
     } else if (now - phase_t0_ >= phase_dwell_ms_ || rf_full_) {
         next_phase(true); /* a verification park may come first (UI context: the image switch) */
@@ -4802,6 +4802,10 @@ struct MatchBlock {
     File f{};
     sigdet::rules::Matcher m{};
 };
+struct SyncPassBlock {
+    File f{};
+    sigdet::rules::SyncPassWork w{};
+};
 }  // namespace
 
 /* /SIGDET/ARTEFACT.TXT (sigdet_art_text.hpp) into the measure block: a missing file is no descriptor. */
@@ -4927,10 +4931,14 @@ __attribute__((noinline)) void SignatureDetectView::meas_match() {
             m.merr = rl::E_READ;
             return;
         }
-        b->m.begin(src, m.zone, m.f_khz, m.fv, m.req, m.map, m.row, sizeof(m.row), true);
+        m.sx.req = &m.sreq;
+        m.sx.res = &m.sres;
+        b->m.begin(src, m.zone, m.f_khz, m.fv, m.req, m.map, m.row, sizeof(m.row), true, m.spass == 2 ? &m.sx : nullptr);
     }
     b->m.run();
     const rl::MatchResult& res = b->m.result();
+    m.npend = b->m.pending();
+    for (int i = 0; i < m.npend && i < rl::kMaxPend; i++) m.pend[i] = b->m.pending_ids()[i];
     m.mst = res.st;
     m.merr = res.err;
     m.nverdicts = b->m.verdicts();
@@ -4942,6 +4950,33 @@ __attribute__((noinline)) void SignatureDetectView::meas_match() {
     m.match_reads = static_cast<uint16_t>(src.reads > 65535 ? 65535 : src.reads);
     m.match_bytes = src.bytes;
     m.match_ms = static_cast<uint16_t>(chTimeNow() - t0);
+}
+
+/* The extra SYNC pass (after the park's vector, PSDX still loaded): the first match; when it leaves rules that an
+ * untested SYNC template could still name, their templates (sigdet_rules.hpp build_sync_pass) go to the M4, which
+ * slices them over the park's store (no second park). true: asked, the answer ends the phase (end_measure again). */
+__attribute__((noinline)) bool SignatureDetectView::meas_sync_pass() {
+    namespace rl = sigdet::rules;
+    MeasPark& m = *meas_;
+    m.spass = 0;
+    meas_match();
+    if (m.mst != rl::ST_OK || !m.npend || m.rules_st != kRsOk) return false;
+    HeapBlock<SyncPassBlock> b;
+    if (!b) return false;
+    char path[48];
+    Fmt{path, sizeof(path)}.s(sd_root()).s("/SIGS/").s(sig_name_.c_str()).s(".SDR");
+    if (b->f.open(std::filesystem::path{path, path + strlen(path)}).is_valid()) return false;
+    rl::Source src{sd_read, &b->f, 0, 0};
+    m.tag++;
+    const rl::Err e = rl::build_sync_pass(src, m.hdr, m.zone, m.f_khz, m.pend, m.npend, m.fv, m.req, m.map, m.row, sizeof(m.row), b->w,
+                                          m.sreq, m.sx, m.tag);
+    if (e != rl::E_OK || !m.sreq.ns) return false;
+    m.sres = sigdet::fv::SyncResult{};
+    m.spass = 1;
+    phase_t0_ = chTimeNow();
+    phase_dwell_ms_ = kMeasSyncDwellMs;
+    baseband::set_signature_detect_measure_sync(m.sreq);
+    return true;
 }
 
 /* The last measure park on this row named it (a fired verdict). */
@@ -4981,6 +5016,8 @@ void SignatureDetectView::start_measure(uint32_t f_khz, uint8_t rule, uint8_t ch
     m.reparks = 0;
     m.mst = kMstNone;
     m.nverdicts = 0;
+    m.spass = 0;
+    m.npend = 0;
     m.req = sigdet::fv::MeasureRequest{};
     m.req.version = sigdet::fv::kRequestVersion;
     /* the confirm list of the rules covering f (none without a rule file), then the width: the
@@ -5012,7 +5049,15 @@ void SignatureDetectView::start_measure(uint32_t f_khz, uint8_t rule, uint8_t ch
 }
 
 void SignatureDetectView::on_measure(const SignatureDetectMeasureMessage& message) {
-    if (phase_band_ != kMeas || !meas_ || message.fv.tag != meas_->tag) return;
+    if (phase_band_ != kMeas || !meas_) return;
+    if (message.sync_pass) { /* the extra SYNC pass's answer */
+        if (meas_->spass == 1 && message.sync.tag == meas_->sreq.tag) {
+            meas_->sres = message.sync;
+            meas_->spass = 2;
+        }
+        return;
+    }
+    if (message.fv.tag != meas_->tag) return;
     MeasPark& m = *meas_;
     m.fv = message.fv;
     m.cycles = message.cycles;
@@ -5034,10 +5079,16 @@ void SignatureDetectView::end_measure() {
         repark_measure();
         return;
     }
+    bool matched = false; /* the first match is the result (no extra SYNC pass) */
+    if (meas_ && meas_->done && !meas_->repark_r && meas_on_ && meas_->spass == 0) {
+        if (meas_sync_pass()) return;
+        matched = true;
+    }
+    if (meas_ && meas_->spass == 1) meas_->spass = 3; /* asked, no answer in time: matched without it */
     switch_image(false);
-    const uint32_t ms = chTimeNow() - phase_t0_; /* both switches and the park */
+    const uint32_t ms = chTimeNow() - phase_t0_; /* both switches and the park (or the extra SYNC pass) */
     if (meas_) {
-        if (meas_->done && !meas_->repark_r) meas_match();
+        if (meas_->done && !meas_->repark_r && !matched) meas_match();
         meas_log(meas_->done ? nullptr : "timeout", ms);
         meas_show();
         meas_->done = false;
@@ -5107,6 +5158,18 @@ void SignatureDetectView::meas_log_rules(Fmt& f) const {
         f.s(";agree2=").d(b.agree).c('/').d(b.agree + b.miss).s(";unmeas2=").d(b.unmeas);
     }
     f.s(";match_reads=").d(m.match_reads).s(";match_bytes=").d(static_cast<int32_t>(m.match_bytes)).s(";match_ms=").d(m.match_ms);
+    /* the extra SYNC pass: pending rules, state, templates asked and those that hit (template number:hits) */
+    f.s(";pend=").d(m.npend).s(";spass=").d(m.spass);
+    if (m.spass >= 1) {
+        f.s(";sx=").d(m.sreq.ns);
+        if (m.spass == 2) {
+            f.s(";sxv=").d(m.sres.version).s(";sxhit=");
+            for (int i = 0; i < m.sreq.ns && i < sigdet::fv::kMaxSyncX; i++) {
+                if (i) f.c('/');
+                f.d(m.sx.tpl[i]).c(':').d(m.sres.cs[i].hits);
+            }
+        }
+    }
 }
 
 /* MEAS: one measure park, the main values of its feature vector (sigdet_feature.hpp: Hz, Bd and ms

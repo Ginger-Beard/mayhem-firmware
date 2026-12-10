@@ -331,17 +331,22 @@ static_assert(offsetof(FeatureVector, ncb) == 192, "layout");
 static_assert(offsetof(FeatureVector, cl_r4) == 212, "layout");
 static_assert(offsetof(FeatureVector, cs) == 220, "layout");
 
-/* One SYNC template of the request (the class file's SYNC line). */
+/* One SYNC template of the request (the class file's SYNC line). A template
+ * with several rates (POCSAG 512/1200/2400) takes one slot: the M4 slices it
+ * at every listed rate and reports the best rate's result, with the positions
+ * tried summed over the rates (each rate is a chance of its own), so neither
+ * the rate order nor a blind rate that misses (AFSK) matters. */
 struct SyncSpec {
     uint64_t pat;      /* 2 levels: bits, first sent in the highest used bit; 4 levels: 2 bits a symbol */
-    uint16_t rate;     /* lf16 Bd */
+    uint16_t rate;     /* lf16 Bd: the first (default) rate */
     uint16_t audio_hz; /* lf16 Hz: AFSK sub-carrier when demod = AT_AM */
     uint8_t nsym;      /* 1..64 (2 levels), 1..32 (4 levels) */
     uint8_t levels;    /* 2 or 4 */
     uint8_t code;      /* LineCode */
     uint8_t min_pct;   /* hit threshold, percent of symbols agreeing */
-    uint8_t demod;     /* ToneAt */
-    uint8_t rsv[7];
+    uint8_t demod;     /* ToneAt: AT_ANY (the discriminator, or the AFSK keying when the park finds two FM-audio tones keyed in turn); AT_AM AFSK on AM audio (not on IQ) */
+    uint8_t rsv;
+    uint16_t rate_alt[3]; /* lf16 Bd: the template's other rates (0 = none) */
 };
 static_assert(sizeof(SyncSpec) == 24, "SyncSpec layout");
 
@@ -467,9 +472,11 @@ inline uint32_t sync_trials(uint32_t evals, float sps, int ma, uint32_t pol) {
  * message; the M4 copies it while it handles the message). The confirm list
  * is what the class file's rules covering the frequency ask for.
  * version 2 (176 bytes): the version byte (was rsv, 0 in the 112-byte
- * version 1) and the artefact descriptor. A request whose version the M4
- * does not know is measured without its descriptor. */
-constexpr uint8_t kRequestVersion = 2;
+ * version 1) and the artefact descriptor. version 3 (same size): a SYNC
+ * template's other rates (SyncSpec::rate_alt; one slot per template). A
+ * request whose version the M4 does not know is measured without its
+ * descriptor and without the other rates. */
+constexpr uint8_t kRequestVersion = 3;
 struct MeasureRequest {
     uint32_t bw_hz;      /* widest width expected (the finder's or the rules'), Hz */
     uint16_t park_ms;    /* whole park, ms */
@@ -491,6 +498,33 @@ static_assert(offsetof(MeasureRequest, version) == 15, "MeasureRequest layout");
 static_assert(offsetof(MeasureRequest, baud) == 24, "MeasureRequest layout");
 static_assert(offsetof(MeasureRequest, sync) == 64, "MeasureRequest layout");
 static_assert(offsetof(MeasureRequest, art) == 112, "MeasureRequest layout");
+
+/* The extra SYNC pass (after a park, from the same stored samples: no second
+ * park). When the first park's match leaves rules that would fire if a SYNC
+ * template the request had no slot for matched (sigdet_rules.hpp:
+ * build_sync_pass), the M0 asks for those templates (up to kMaxSyncX, each
+ * with its rates as in MeasureRequest) and the M4 slices them over the store
+ * with the first pass's thresholds: SyncResult, one entry per request entry,
+ * scored exactly as the vector's (each entry equals the vector's slot result
+ * had the template been in the request's slots). The vector stays as it was. */
+constexpr int kMaxSyncX = 8;
+constexpr uint8_t kSyncPassVersion = 1;
+struct SyncRequest {
+    uint8_t version; /* kSyncPassVersion */
+    uint8_t tag;     /* copied into the result */
+    uint8_t ns;      /* templates (<= kMaxSyncX) */
+    uint8_t rsv;
+    SyncSpec sync[kMaxSyncX];
+};
+static_assert(sizeof(SyncRequest) == 200, "SyncRequest layout");
+struct SyncResult {
+    uint8_t version; /* kSyncPassVersion; 0: no stored park to slice (nothing measured) */
+    uint8_t tag;
+    uint8_t ns;      /* entries (the request's, clamped) */
+    uint8_t rsv;
+    SyncScore cs[kMaxSyncX];
+};
+static_assert(sizeof(SyncResult) == 100, "SyncResult layout");
 
 /* ------------------------------------------------------------------ math
  * log2 and exp2 without libm (the M4 images link none: its log10f alone is
@@ -622,6 +656,16 @@ inline uint8_t pct(float v) {
  * Lists longer than the vector's are cut (the strongest / first entries are
  * kept: every list is in that order). */
 
+/* One sync result (score, hits, trials, symbol shares: the engines' SyncRes
+ * or the PC's) as the vector and the extra pass carry it. */
+template <class S>
+SIGDET_FV_COLD inline void pack_sync(const S& r, SyncScore& s) {
+    s.score_milli = r.score < 0.0f ? kScoreNone : milli(r.score);
+    s.hits = r.hits;
+    s.trials = r.trials;
+    for (int k = 0; k < 4; k++) s.sp_pct[k] = pct(r.sp[k]);
+}
+
 template <class F>
 SIGDET_FV_COLD inline void pack(const F& f, uint16_t groups, uint8_t tag, FeatureVector& v) {
     v = FeatureVector{};
@@ -743,13 +787,7 @@ SIGDET_FV_COLD inline void pack(const F& f, uint16_t groups, uint8_t tag, Featur
     for (int i = 0; i < static_cast<int>(n_nct); i++) v.ct_hdb[i] = hdb(f.ct[i].db);
     v.ncs = f.ncs < kMaxSync ? f.ncs : kMaxSync;
     const uint8_t n_ncs = v.ncs;
-    for (int i = 0; i < static_cast<int>(n_ncs); i++) {
-        SyncScore& s = v.cs[i];
-        s.score_milli = f.cs[i].score < 0.0f ? kScoreNone : milli(f.cs[i].score);
-        s.hits = f.cs[i].hits;
-        s.trials = f.cs[i].trials;
-        for (int k = 0; k < 4; k++) s.sp_pct[k] = pct(f.cs[i].sp[k]);
-    }
+    for (int i = 0; i < static_cast<int>(n_ncs); i++) pack_sync(f.cs[i], v.cs[i]);
     if (f.ncb > kMaxBaud || f.ncl > kMaxLag || f.nct > kMaxTone || f.ncs > kMaxSync) v.flags |= F_CONF_TRUNC;
 }
 

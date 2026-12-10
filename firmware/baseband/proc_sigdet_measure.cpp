@@ -69,6 +69,9 @@ void SigdetMeasureProcessor::execute(const buffer_c8_t& buffer) {
                 mode_ = SignatureDetectConfigMessage::MODE_IDLE;
             }
         }
+    } else if (mode_ == SignatureDetectConfigMessage::MODE_MEASURE_SYNC) {
+        send_sync_pass(); /* from the store the last park left (no samples read) */
+        mode_ = SignatureDetectConfigMessage::MODE_IDLE;
     }
 
     const uint32_t cycles = DWT->CYCCNT - start;
@@ -79,6 +82,10 @@ void SigdetMeasureProcessor::execute(const buffer_c8_t& buffer) {
 
 void SigdetMeasureProcessor::apply_config() {
     config_pending_ = false;
+    if (req_mode_ == SignatureDetectConfigMessage::MODE_MEASURE_SYNC) {
+        mode_ = req_mode_;
+        return;
+    }
     if (req_mode_ != SignatureDetectConfigMessage::MODE_MEASURE) {
         mode_ = SignatureDetectConfigMessage::MODE_IDLE;
         return;
@@ -108,6 +115,18 @@ void SigdetMeasureProcessor::send_measure() {
     m.repark_r = static_cast<uint8_t>(park_.repark_r());
     m.stored = static_cast<uint16_t>(park_.stored());
     push(m);
+}
+
+/* The extra SYNC pass's answer: the park's message as sent, with the pass's results (sync.version 0: no store). */
+void SigdetMeasureProcessor::send_sync_pass() {
+    const uint32_t start = DWT->CYCCNT;
+    auto& m = measure_message;
+    park_.sync_pass(sreq_, m.sync);
+    m.sync_pass = 1;
+    m.finish_cycles = DWT->CYCCNT - start;
+    m.t_ms = t_ms_;
+    push(m);
+    m.sync_pass = 0;
 }
 
 void SigdetMeasureProcessor::keep_time() {
@@ -173,6 +192,11 @@ void SigdetMeasureProcessor::on_message(const Message* const message) {
             if (m.mode == SignatureDetectConfigMessage::MODE_MEASURE) {
                 if (m.meas)
                     req_ = *m.meas; /* the M0 waits while this handler runs */
+                else
+                    req_mode_ = SignatureDetectConfigMessage::MODE_IDLE;
+            } else if (m.mode == SignatureDetectConfigMessage::MODE_MEASURE_SYNC) {
+                if (m.meas_sync)
+                    sreq_ = *m.meas_sync;
                 else
                     req_mode_ = SignatureDetectConfigMessage::MODE_IDLE;
             }

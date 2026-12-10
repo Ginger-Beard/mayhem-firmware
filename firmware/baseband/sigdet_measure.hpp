@@ -161,6 +161,8 @@ struct Result {
     ConfVal cl[fv::kMaxLag]{};
     ConfTone ct[fv::kMaxTone]{};
     SyncRes cs[fv::kMaxSync]{};
+    /* confirm: two FM-audio tones keyed in turn (AFSK on FM): the carrier is FM (mod_mask gains MOD_FM) */
+    uint8_t afsk{0};
 };
 
 /* The park's device-artefact descriptor: fv::ArtefactSpec decoded to float,
@@ -204,15 +206,18 @@ struct Artefacts {
             if (std::fabs(f - rf[i].hz) <= rf[i].half_hz + bin) return true;
         return remove_dc && std::fabs(f) <= (dc_half_hz > bin ? dc_half_hz : bin);
     }
-    /* modulation-axis frequency f on a mod line's harmonic (res: the measurement's resolution) */
+    /* modulation-axis frequency f on mod line i's harmonic (res: the measurement's resolution) */
+    SIGDET_MS_COLD bool mod_hit_line(int i, float f, float res) const {
+        if (!(f > 0.0f) || i < 0 || i >= nmod) return false;
+        const float b = mod[i].base_hz;
+        const float k = fround(f / b);
+        if (k < 1.0f || k > mod[i].kmax) return false;
+        return std::fabs(f - k * b) <= k * mod[i].tol_hz + res;
+    }
+    /* on any mod line's harmonic */
     SIGDET_MS_COLD bool mod_hit(float f, float res) const {
-        if (!(f > 0.0f)) return false;
-        for (int i = 0; i < nmod; ++i) {
-            const float b = mod[i].base_hz;
-            const float k = fround(f / b);
-            if (k < 1.0f || k > mod[i].kmax) continue;
-            if (std::fabs(f - k * b) <= k * mod[i].tol_hz + res) return true;
-        }
+        for (int i = 0; i < nmod; ++i)
+            if (mod_hit_line(i, f, res)) return true;
         return false;
     }
     /* TODO(M8): lag_hit() (a blind ACF lag at 1..16 periods of a mod line) with the blind lags */
@@ -224,7 +229,9 @@ struct Artefacts {
 struct ConfList {
     struct Sync {
         uint64_t pat, pat_inv; /* the template and the other polarity */
-        float rate, min;       /* Bd; hit threshold, share of symbols agreeing */
+        float rate, min;       /* Bd (the first listed); hit threshold, share of symbols agreeing */
+        float rates[4];        /* every listed rate, rates[0] = rate (each sliced: slicers_init) */
+        uint8_t nrates;
         uint8_t nsym, levels, code, demod;
     };
     uint8_t nb{0}, nl{0}, nt{0}, ns{0};
@@ -247,21 +254,28 @@ struct ConfList {
                 tone_hz[nt] = fv::lf16_value(r.tone[i]);
                 tone_at[nt++] = r.tone_at[i];
             }
-        for (int i = 0; i < r.ns && i < fv::kMaxSync; ++i) {
-            const fv::SyncSpec& q = r.sync[i];
-            const int bits = q.levels == 4 ? 2 * q.nsym : q.nsym;
-            if ((q.levels != 2 && q.levels != 4) || q.nsym == 0 || bits > 64 || !q.rate) continue;
-            Sync& t = sync[ns++];
-            const uint64_t mask = bits >= 64 ? ~0ull : ((1ull << bits) - 1ull);
-            t.pat = q.pat & mask;
-            t.pat_inv = ~q.pat & mask; /* 4 levels: level 3 - l is l ^ 3 */
-            t.rate = fv::lf16_value(q.rate);
-            t.min = static_cast<float>(q.min_pct) / 100.0f;
-            t.nsym = q.nsym;
-            t.levels = q.levels;
-            t.code = q.code;
-            t.demod = q.demod;
-        }
+        for (int i = 0; i < r.ns && i < fv::kMaxSync; ++i)
+            if (decode_sync(r.sync[i], r.version == fv::kRequestVersion, sync[ns])) ++ns;
+    }
+    /* one template (alt: its other rates are valid, a request of this layout); false: not usable */
+    SIGDET_MS_COLD static bool decode_sync(const fv::SyncSpec& q, bool alt, Sync& t) {
+        const int bits = q.levels == 4 ? 2 * q.nsym : q.nsym;
+        if ((q.levels != 2 && q.levels != 4) || q.nsym == 0 || bits > 64 || !q.rate) return false;
+        t = Sync{};
+        const uint64_t mask = bits >= 64 ? ~0ull : ((1ull << bits) - 1ull);
+        t.pat = q.pat & mask;
+        t.pat_inv = ~q.pat & mask; /* 4 levels: level 3 - l is l ^ 3 */
+        t.rate = fv::lf16_value(q.rate);
+        t.rates[0] = t.rate;
+        t.nrates = 1;
+        for (int k = 0; alt && k < 3; ++k)
+            if (q.rate_alt[k]) t.rates[t.nrates++] = fv::lf16_value(q.rate_alt[k]);
+        t.min = static_cast<float>(q.min_pct) / 100.0f;
+        t.nsym = q.nsym;
+        t.levels = q.levels;
+        t.code = q.code;
+        t.demod = q.demod;
+        return true;
     }
 };
 
@@ -289,6 +303,8 @@ class Engine {
      * SYNC template's symbol shares kConfMinSym decided symbols (fewer read
      * a different value whenever one sample crosses the gate) */
     static constexpr uint32_t kConfMinOn = 1024;
+    /* AFSK on FM audio (afsk_setup) */
+    static constexpr float kAfMinHz = 250.0f, kAfMaxHz = 4000.0f, kAfMinSep = 300.0f, kAfMaxDiffDb = 12.0f;
     static constexpr uint32_t kConfMinSym = 64;
     static constexpr uint16_t kGroups = fv::G_SPEC | fv::G_DISC | fv::G_BAUD | fv::G_BLOCKS | fv::G_CHIRP | fv::G_AUDIO | fv::G_FAMILY;
 
@@ -590,6 +606,40 @@ class Engine {
         finish_confirm();
     }
 
+    /* The extra SYNC pass (after confirm(), over the same n samples): the nt
+     * templates t[] sliced as confirm() slices its own (the same channel
+     * filter, gate, discriminator, moving averages and thresholds from the
+     * same start), each result as it would have been in the request's slots;
+     * result() is not touched. */
+    template <class Src>
+    SIGDET_MS_COLD void sync_pass(const Src& src, uint32_t n, const ConfList::Sync* t, int nt, SyncRes* out) {
+        if (nt > fv::kMaxSyncX) nt = fv::kMaxSyncX;
+        notch_reset();
+        ch_reset();
+        ps_ = 0.0f;
+        on_lvl_ = conf_lvl0_;
+        on_n_ = conf_n0_;
+        disc_reset();
+        afsk_setup();
+        if (af_on_) af_reset(s_.af);
+        uint8_t nr[fv::kMaxSyncX], first[fv::kMaxSyncX];
+        for (int i = 0, used = 0; i < nt; ++i) {
+            first[i] = static_cast<uint8_t>(used);
+            nr[i] = static_cast<uint8_t>(slicers_init(s_.sl, used, kSlPoolX, t[i]));
+            used += nr[i];
+        }
+        for (int i = 0; i < kMaLens; ++i) s_.ma_sum[i] = 0.0f;
+        std::memset(s_.raw_ring, 0, sizeof(s_.raw_ring));
+        raw_pos_ = 0;
+        cidx_ = 0;
+        for (uint32_t k = 0; k < n; ++k) pass_sync(src(k), t, nt, nr, first);
+        for (int i = 0; i < nt; ++i) {
+            if (nr[i]) sync_result_n(&s_.sl[first[i]], nr[i], t[i], out[i]);
+            else out[i] = SyncRes{-1.0f, 0, 0, {0, 0, 0, 0}};
+        }
+        phase_ = IDLE;
+    }
+
    private:
     enum Phase : uint8_t { IDLE,
                            LOCATE,
@@ -687,6 +737,7 @@ class Engine {
     struct Slicer {
         float sps;
         bool usable;
+        bool audio; /* a 2-level template on the AFSK keying (audio mode), threshold 0 */
         int ma;
         float next[kSymPh];
         uint64_t hist[kSymPh];
@@ -699,6 +750,20 @@ class Engine {
         uint32_t sc[4]; /* decided symbols per level (phase 0) */
     };
 
+    /* AFSK on FM audio (confirm, extra SYNC pass): the two tones' mixer outputs over the last af_len_ samples (a
+     * boxcar one tone spacing long: it nulls each tone's product with the other), the keying value's delay line */
+    static constexpr int kAfLen = 128;
+    static constexpr int kAfDl = 128;
+    /* a template's listed rates, each sliced (the result: the best, the positions tried summed over them); a 2-level
+     * template in audio mode on both streams (the discriminator and the AFSK keying) */
+    static constexpr int kSlRates = 4;
+    static constexpr int kSlPoolC = fv::kMaxSync * kSlRates; /* 8: phase 1 needs at most 7 (hdlc_flag's 3 rates x 2 + one) */
+    static constexpr int kSlPoolX = 32;
+    struct AfBufs {
+        float ring[kAfLen]; /* the FM audio over the boxcar (the four sliding sums need only the input) */
+        float dl[kAfDl];
+    };
+
     /* The confirm stage's buffers: measure's are dead by then (the results
      * are in f_), so they share the space (decide_tones() at the end uses
      * MeasBufs::t.sm again, after every value below has been read). */
@@ -707,14 +772,24 @@ class Engine {
         SegGoertzel grid[kGrid], grid_ref[8];
         SegGoertzel cbg_f[fv::kMaxBaud][7], cbg_e[fv::kMaxBaud][7], cbg_l[fv::kMaxBaud][7];
         Goertzel tone1[fv::kMaxTone][kTonePts], tone2[fv::kMaxTone][kTonePts];
-        Slicer sl[fv::kMaxSync];
+        Slicer sl[kSlPoolC]; /* slot i: sl[sl_first_[i] ..] (sl_cnt_[i] of them) */
         float sym_h[kSymPh][kSymBins], sym_acc[kSymBins], sym_next[kSymPh];
         float raw_ring[128], ma_sum[kMaLens];
+        SegGoertzel cbg_a[fv::kMaxBaud][7]; /* the request's rates in the AFSK keying (audio mode) */
+        AfBufs af;
+    };
+
+    /* The extra SYNC pass (sync_pass): its slicers and moving averages only. */
+    struct SyncBufs {
+        Slicer sl[kSlPoolX];
+        float raw_ring[128], ma_sum[kMaLens];
+        AfBufs af;
     };
 
     union {
         MeasBufs m_;
         ConfBufs c_;
+        SyncBufs s_;
     };
 
     /* confirm state */
@@ -729,6 +804,27 @@ class Engine {
     Acc lag_p0_[fv::kMaxLag]{}, lag_p1_[fv::kMaxLag]{};
     uint32_t cn_on_{0}, cn_tot_{0}, cidx_{0};
     float thr_mid_{0}, thr_out_{0.5f};
+    /* the descriptor's mod lines this park shows (analyse_baud), and their line strength */
+    static constexpr int kCombHarm = 4;
+    static constexpr float kCombLineDb = 6.0f;
+    static constexpr float kCombMarginDb = 6.0f;
+    bool comb_seen_[fv::kArtMod]{};
+    float comb_db_[fv::kArtMod]{};
+    float conf_lvl0_{0.0f};
+    uint32_t conf_n0_{0};
+    uint8_t sl_nr_[fv::kMaxSync]{}, sl_first_[fv::kMaxSync]{}; /* each slot's slicers (rates x streams) in the pool */
+    /* AFSK on FM audio (afsk_setup): the two tones, their mixers, the boxcar, the keying value and its counts */
+    bool af_on_{false};
+    float af_hz_[2]{};
+    Nco af_nco_[4]{};
+    cpx af_back_[4]{}; /* e^{+j w L}: the oscillator L samples back, relative to now */
+    float af_f_[4]{};  /* the four mixer frequencies: the two tones, the references one spacing below and above */
+    int af_len_{1}, af_pos_{0}, af_dl_{1}, af_dpos_{0};
+    uint32_t af_n_{0};
+    cpx af_sum_[4]{};
+    float af_pw_[3]{}; /* on-sample power sums: lower tone, upper tone, references (mean of the two) */
+    float af_e_{0.0f}, af_tf_{0.0f};
+    uint32_t af_lo_{0}, af_hi_{0}, af_cnt_{0};
     int nframepk_{0};
     cpx amc_{0, 0};
     float amn_{0};
@@ -865,6 +961,8 @@ class Engine {
         notch_reset();
         ch_reset();
         ps_ = 0.0f;
+        conf_lvl0_ = on_lvl_; /* the gate's slow state as confirm finds it (the extra SYNC pass starts from it too) */
+        conf_n0_ = on_n_;
         cn_tot_ = cn_on_ = 0;
         disc_reset();
         /* refine grid around the strongest blind rate */
@@ -926,30 +1024,17 @@ class Engine {
                     c_.tone2[i][k].set(fq, fs_w_);
                 }
         }
+        /* AFSK on FM audio: the keying between two audio tones (the request's rates on it, 2-level slicers on it) */
+        afsk_setup();
+        if (af_on_) af_reset(c_.af);
+        for (int i = 0; af_on_ && i < ncb_; ++i)
+            for (int k = 0; k < 7; ++k) c_.cbg_a[i][k] = c_.cbg_f[i][k];
         /* SYNC slicers (the device measures IQ: a template on demodulated AM audio is not usable) */
         ncs_ = c.ns;
-        for (int i = 0; i < ncs_; ++i) {
-            Slicer& sl = c_.sl[i];
-            const ConfList::Sync& t = c.sync[i];
-            sl.sps = t.rate > 0.0f ? fs_w_ / t.rate : 0.0f;
-            sl.usable = sl.sps >= 2.0f && t.nsym > 0 && t.demod == fv::AT_ANY;
-            int L = 1, li = 0;
-            while (li + 1 < kMaLens && static_cast<float>(L * 2) <= 0.4f * sl.sps) {
-                L *= 2;
-                ++li;
-            }
-            sl.ma = li;
-            for (int ph = 0; ph < kSymPh; ++ph) {
-                sl.next[ph] = sl.sps * (static_cast<float>(ph) / static_cast<float>(kSymPh) + 1.0f);
-                sl.hist[ph] = 0;
-                sl.cnt[ph] = 0;
-                sl.prev[ph] = 0;
-            }
-            sl.best = 0.0f;
-            sl.hits = 0;
-            sl.idx = 0;
-            sl.evals = 0;
-            sl.sc[0] = sl.sc[1] = sl.sc[2] = sl.sc[3] = 0;
+        for (int i = 0, used = 0; i < ncs_; ++i) {
+            sl_first_[i] = static_cast<uint8_t>(used);
+            sl_nr_[i] = static_cast<uint8_t>(slicers_init(c_.sl, used, kSlPoolC, c.sync[i]));
+            used += sl_nr_[i];
         }
         compute_thresholds();
         /* symbol-synchronous histograms at the strongest blind rate; a
@@ -969,6 +1054,175 @@ class Engine {
         for (int i = 0; i < kMaLens; ++i) c_.ma_sum[i] = 0.0f;
         std::memset(c_.raw_ring, 0, sizeof(c_.raw_ring));
         raw_pos_ = 0;
+    }
+
+    /* AFSK on FM audio: the two strongest blind FM-audio lines (M10) in 250-4000 Hz at least 300 Hz apart, within
+     * 12 dB of each other, not a square wave's 1:3 or a tone's 1:2 (2 % either), are the candidate mark and space
+     * tones (else the request's FM tones when they are exactly one such pair); the confirm pass then follows which
+     * of the two carries the audio (af_step). Off without a pair. */
+    SIGDET_MS_COLD void afsk_setup() {
+        af_on_ = false;
+        const Result& F = f_;
+        int bi = -1, bj = -1;
+        float best = -1e9f;
+        for (int i = 0; i < F.nfm && i < 4; ++i)
+            for (int j = i + 1; j < F.nfm && j < 4; ++j) {
+                const float a = F.fm_tones[i].hz, b = F.fm_tones[j].hz;
+                const float lo = a < b ? a : b, hi = a < b ? b : a;
+                if (lo < kAfMinHz || hi > kAfMaxHz || hi - lo < kAfMinSep) continue;
+                if (std::fabs(F.fm_tones[i].db - F.fm_tones[j].db) > kAfMaxDiffDb) continue;
+                const float q = hi / lo;
+                if (std::fabs(q - 3.0f) <= 0.06f || std::fabs(q - 2.0f) <= 0.04f) continue;
+                const float w = F.fm_tones[i].db < F.fm_tones[j].db ? F.fm_tones[i].db : F.fm_tones[j].db;
+                if (w > best) {
+                    best = w;
+                    bi = i;
+                    bj = j;
+                }
+            }
+        float a = 0.0f, b = 0.0f;
+        if (bi >= 0) {
+            a = F.fm_tones[bi].hz;
+            b = F.fm_tones[bj].hz;
+        } else { /* fast AFSK with random data has no audio lines: the request's FM tones when they are one pair */
+            const ConfList& c = cfg_.conf;
+            int n = 0;
+            for (int i = 0; i < c.nt; ++i) {
+                if (c.tone_at[i] == fv::AT_AM || c.tone_hz[i] < kAfMinHz || c.tone_hz[i] > kAfMaxHz) continue;
+                if (n == 0) a = c.tone_hz[i];
+                else if (n == 1) b = c.tone_hz[i];
+                ++n;
+            }
+            if (n != 2 || std::fabs(a - b) < kAfMinSep) return;
+        }
+        af_hz_[0] = a < b ? a : b;
+        af_hz_[1] = a < b ? b : a;
+        af_len_ = clampi(iround(fs_w_ / (af_hz_[1] - af_hz_[0])), 4, kAfLen);
+        af_dl_ = clampi(af_len_ / 2, 1, kAfDl - 1);
+        af_on_ = true;
+    }
+    bool afsk_now() const {
+        return af_on_ && af_cnt_ >= kConfMinOn && af_lo_ * 10u >= af_cnt_ && af_hi_ * 10u >= af_cnt_ && (af_lo_ + af_hi_) * 10u >= 6u * af_cnt_;
+    }
+    SIGDET_MS_COLD void af_reset(AfBufs& b) {
+        const float sp = af_hz_[1] - af_hz_[0];
+        const float fr[4] = {af_hz_[0], af_hz_[1], af_hz_[0] - sp, af_hz_[1] + sp};
+        for (int k = 0; k < 4; ++k) {
+            af_f_[k] = fr[k] > 1.0f ? fr[k] : 1.0f;
+            af_nco_[k].set(af_f_[k], fs_w_);
+            const float a = kTwoPi * af_f_[k] * static_cast<float>(af_len_) / fs_w_;
+            af_back_[k] = {fcos(a), fsin(a)};
+            af_sum_[k] = {0, 0};
+        }
+        af_pw_[0] = af_pw_[1] = af_pw_[2] = 0.0f;
+        std::memset(&b, 0, sizeof(b));
+        af_pos_ = af_dpos_ = 0;
+        af_n_ = 0;
+        af_e_ = af_tf_ = 0.0f;
+        af_lo_ = af_hi_ = af_cnt_ = 0;
+    }
+    /* one working sample of the FM audio (the raw discriminator, 0 when the gate is off): each mixer's output summed
+     * over the boxcar (sliding: S += w(n) (x(n) - x(n - L) e^{+j w L}), so only the input is kept); the keying value
+     * af_e_ = (P_hi - P_lo) / (P_hi + P_lo) in [-1, 1]; its transitions af_tf_ = (e - e delayed half a boxcar)^2; the
+     * on-samples where one tone holds 80 % of the two */
+    void af_step(AfBufs& b, float d, bool on) {
+        const float x = on ? d : 0.0f, o = b.ring[af_pos_];
+        b.ring[af_pos_] = x;
+        if (++af_pos_ >= af_len_) af_pos_ = 0;
+        for (int k = 0; k < 4; ++k) {
+            const cpx z = af_nco_[k].mix({x - o * af_back_[k].re, -o * af_back_[k].im});
+            af_sum_[k].re += z.re;
+            af_sum_[k].im += z.im;
+        }
+        if ((++af_n_ & 4095u) == 0u) { /* re-sum against float drift: the oscillators' last L values, from now back */
+            for (int k = 0; k < 4; ++k) {
+                const float a = kTwoPi * af_f_[k] / fs_w_;
+                const cpx st{fcos(a), fsin(a)};      /* one sample back */
+                cpx w = af_nco_[k].phase_prev();     /* the oscillator at the newest sample */
+                cpx sm{0, 0};
+                for (int j = 0; j < af_len_; ++j) {
+                    const float v = b.ring[(af_pos_ - 1 - j + 2 * af_len_) % af_len_];
+                    sm.re += v * w.re;
+                    sm.im += v * w.im;
+                    w = cmul(w, st);
+                }
+                af_sum_[k] = sm;
+            }
+        }
+        const float pl = cmag2(af_sum_[0]), ph = cmag2(af_sum_[1]), tot = pl + ph;
+        af_e_ = tot > 1e-30f ? (ph - pl) / tot : 0.0f;
+        const float old = b.dl[(af_dpos_ - af_dl_ + kAfDl) % kAfDl];
+        b.dl[af_dpos_] = af_e_;
+        af_dpos_ = (af_dpos_ + 1) % kAfDl;
+        af_tf_ = on ? sqr(af_e_ - old) : 0.0f;
+        if (on) {
+            ++af_cnt_;
+            if (af_e_ > 0.6f) ++af_hi_;
+            else if (af_e_ < -0.6f) ++af_lo_;
+            af_pw_[0] += pl;
+            af_pw_[1] += ph;
+            af_pw_[2] += 0.5f * (cmag2(af_sum_[2]) + cmag2(af_sum_[3]));
+        }
+    }
+
+    /* a template's slicers from pool entry `first` (at most cap): one at each listed rate, and (audio mode, 2 levels)
+     * each also on the AFSK keying; returns how many */
+    SIGDET_MS_COLD int slicers_init(Slicer* pool, int first, int cap, const ConfList::Sync& t) {
+        const int nr = t.nrates ? (t.nrates < kSlRates ? t.nrates : kSlRates) : 1;
+        const int ns = (af_on_ && t.levels == 2) ? 2 : 1;
+        int n = 0;
+        for (int st = 0; st < ns; ++st)
+            for (int r = 0; r < nr && first + n < cap; ++r) slicer_init(pool[first + n++], t, t.nrates ? t.rates[r] : t.rate, st == 1);
+        return n;
+    }
+    SIGDET_MS_COLD void slicer_init(Slicer& sl, const ConfList::Sync& t, float rate, bool audio) {
+        sl.sps = rate > 0.0f ? fs_w_ / rate : 0.0f;
+        sl.usable = sl.sps >= 2.0f && t.nsym > 0 && t.demod == fv::AT_ANY;
+        sl.audio = audio;
+        int L = 1, li = 0;
+        /* the decisions' smoothing: the moving average, or (audio) the boxcar */
+        const float span = sl.audio ? static_cast<float>(af_len_) : 0.4f * sl.sps;
+        while (li + 1 < kMaLens && static_cast<float>(L * 2) <= span) {
+            L *= 2;
+            ++li;
+        }
+        sl.ma = li;
+        for (int ph = 0; ph < kSymPh; ++ph) {
+            sl.next[ph] = sl.sps * (static_cast<float>(ph) / static_cast<float>(kSymPh) + 1.0f);
+            sl.hist[ph] = 0;
+            sl.cnt[ph] = 0;
+            sl.prev[ph] = 0;
+        }
+        sl.best = 0.0f;
+        sl.hits = 0;
+        sl.idx = 0;
+        sl.evals = 0;
+        sl.sc[0] = sl.sc[1] = sl.sc[2] = sl.sc[3] = 0;
+    }
+    /* a slicer's result: best score, hits at the template's minimum, the
+     * independent positions tried (fv::sync_trials: the matcher's chance
+     * test, with kSyncModelMargin there), the symbol shares */
+    SIGDET_MS_COLD static void sync_result(const Slicer& sl, const ConfList::Sync& tp, SyncRes& r) {
+        r.score = sl.usable ? sl.best : -1.0f;
+        r.hits = sl.hits;
+        const uint32_t pol = tp.code == fv::CODE_NRZI ? 1u : 2u;
+        r.trials = sl.usable ? fv::sync_trials(sl.evals, sl.sps, sl.ma, pol) : 0u;
+        const uint32_t nt = sl.sc[0] + sl.sc[1] + sl.sc[2] + sl.sc[3];
+        /* the symbol shares from kConfMinSym decided symbols on (else not reported: 0) */
+        for (int k = 0; k < 4; ++k) r.sp[k] = nt >= kConfMinSym ? static_cast<float>(sl.sc[k]) / static_cast<float>(nt) : 0.0f;
+    }
+    /* a template sliced at n rates (and streams): the best one's result (score, then hits), the positions tried
+     * summed over every one (each is a chance of its own) */
+    SIGDET_MS_COLD static void sync_result_n(const Slicer* sl, int n, const ConfList::Sync& tp, SyncRes& r) {
+        sync_result(sl[0], tp, r);
+        uint32_t trials = r.trials;
+        for (int k = 1; k < n; ++k) {
+            SyncRes x;
+            sync_result(sl[k], tp, x);
+            trials += x.trials;
+            if (x.score > r.score || (x.score == r.score && x.hits > r.hits)) r = x;
+        }
+        r.trials = trials;
     }
 
     /* slicer thresholds from the discriminator histogram: centre = median,
@@ -1013,11 +1267,13 @@ class Engine {
             for (SegGoertzel& g : c_.grid) g.push(sg);
             for (SegGoertzel& g : c_.grid_ref) g.push(sg);
         }
+        if (af_on_) af_step(c_.af, d, on);
         for (int i = 0; i < ncb_; ++i)
             for (int k = 0; k < 7; ++k) {
                 c_.cbg_f[i][k].push(tf);
                 c_.cbg_e[i][k].push(te);
                 c_.cbg_l[i][k].push(lagsym_); /* the last sample's lag product (below) */
+                if (af_on_) c_.cbg_a[i][k].push(af_tf_);
             }
         if (++seg_cnt_ >= seg_len_) {
             seg_cnt_ = 0;
@@ -1030,6 +1286,7 @@ class Engine {
                     c_.cbg_f[i][k].end_segment();
                     c_.cbg_e[i][k].end_segment();
                     c_.cbg_l[i][k].end_segment();
+                    if (af_on_) c_.cbg_a[i][k].end_segment();
                 }
         }
         /* targeted lags (M8): sum y(n) y*(n - L) over the on-samples; the
@@ -1064,19 +1321,40 @@ class Engine {
                 }
         }
         /* slicers (M11): moving averages of the raw discriminator at 1, 2, 4, ... 64 */
-        c_.raw_ring[raw_pos_] = d;
-        for (int li = 0; li < kMaLens; ++li) c_.ma_sum[li] += d - c_.raw_ring[(raw_pos_ - (1 << li) + 128) & 127];
+        ma_push(c_.raw_ring, c_.ma_sum, d);
+        const float t = static_cast<float>(cidx_);
+        for (int i = 0; i < ncs_; ++i)
+            for (int r = 0; r < sl_nr_[i]; ++r) slicer_step(c_.sl[sl_first_[i] + r], cfg_.conf.sync[i], c_.ma_sum, t, on);
+        if (sym_on_) sym_step(t, ds1, on);
+        ++cidx_;
+    }
+
+    /* the slicers' moving averages of the raw discriminator (1, 2, 4, ... 64 samples), re-summed every 4096
+     * samples against float drift (cidx_: the sample's index, before its increment) */
+    void ma_push(float* ring, float* sum, float d) {
+        ring[raw_pos_] = d;
+        for (int li = 0; li < kMaLens; ++li) sum[li] += d - ring[(raw_pos_ - (1 << li) + 128) & 127];
         raw_pos_ = (raw_pos_ + 1) & 127;
-        if ((cidx_ & 4095u) == 4095u) { /* re-sum against float drift */
+        if ((cidx_ & 4095u) == 4095u) {
             for (int li = 0; li < kMaLens; ++li) {
                 float sm = 0.0f;
-                for (int j = 1; j <= (1 << li); ++j) sm += c_.raw_ring[(raw_pos_ - j + 128) & 127];
-                c_.ma_sum[li] = sm;
+                for (int j = 1; j <= (1 << li); ++j) sm += ring[(raw_pos_ - j + 128) & 127];
+                sum[li] = sm;
             }
         }
-        const float t = static_cast<float>(cidx_);
-        for (int i = 0; i < ncs_; ++i) slicer_step(c_.sl[i], cfg_.conf.sync[i], t, on);
-        if (sym_on_) sym_step(t, ds1, on);
+    }
+
+    /* per working sample of the extra SYNC pass: pass_conf's front, gate and raw discriminator, its slicers */
+    SIGDET_MS_COLD SIGDET_MS_NOINLINE void pass_sync(cpx yin, const ConfList::Sync* t, int nt, const uint8_t* nr, const uint8_t* first) {
+        if (nnotch_) yin = notch(yin);
+        const cpx y = ch_filter(yin);
+        const bool on = gate(cmag2(y));
+        const float d = disc_raw(y);
+        if (af_on_) af_step(s_.af, d, on);
+        ma_push(s_.raw_ring, s_.ma_sum, d);
+        const float tt = static_cast<float>(cidx_);
+        for (int i = 0; i < nt; ++i)
+            for (int r = 0; r < nr[i]; ++r) slicer_step(s_.sl[first[i] + r], t[i], s_.ma_sum, tt, on);
         ++cidx_;
     }
 
@@ -1087,9 +1365,10 @@ class Engine {
         return popcount64(x);
     }
 
-    SIGDET_MS_COLD void slicer_step(Slicer& sl, const ConfList::Sync& tp, float t, bool on) {
+    SIGDET_MS_COLD void slicer_step(Slicer& sl, const ConfList::Sync& tp, const float* ma_sum, float t, bool on) {
         if (!sl.usable) return;
-        const float v = c_.ma_sum[sl.ma] / static_cast<float>(1 << sl.ma);
+        const float v = sl.audio ? af_e_ : ma_sum[sl.ma] / static_cast<float>(1 << sl.ma);
+        const float mid = sl.audio ? 0.0f : thr_mid_;
         const int nsym = tp.nsym;
         for (int ph = 0; ph < kSymPh; ++ph) {
             if (t < sl.next[ph]) continue;
@@ -1104,7 +1383,7 @@ class Engine {
                 sym = v < thr_mid_ ? (v < thr_mid_ - thr_out_ ? 0 : 1) : (v > thr_mid_ + thr_out_ ? 3 : 2);
                 sl.hist[ph] = (sl.hist[ph] << 2) | sym;
             } else {
-                sym = v > thr_mid_ ? 1 : 0;
+                sym = v > mid ? 1 : 0;
                 uint8_t bit = sym;
                 if (tp.code == fv::CODE_NRZI) {
                     bit = (sym == sl.prev[ph]) ? 1 : 0;
@@ -1249,12 +1528,20 @@ class Engine {
             /* the discriminator's transitions only when its kurtosis was measurable (else it is pinned, constant or
              * nearly unused: no evidence) */
             const float df = F.dkurt > 0.0f ? db10(sf / (rf > 1e-30f ? rf : 1e-30f)) : -99.0f;
-            const float de = db10(se / (re > 1e-30f ? re : 1e-30f));
+            float de = db10(se / (re > 1e-30f ? re : 1e-30f));
+            if (af_on_) { /* the keying between the AFSK tones */
+                float sa = 0.0f, ra = 0.0f;
+                for (int k = 0; k < 3; ++k)
+                    if (c_.cbg_a[i][k].power() > sa) sa = c_.cbg_a[i][k].power();
+                for (int k = 3; k < 7; ++k) ra += c_.cbg_a[i][k].power();
+                const float da = db10(sa / (0.25f * ra > 1e-30f ? 0.25f * ra : 1e-30f));
+                if (da > de) de = da;
+            }
             F.cbl[F.ncb] = (ncl_ > 0 && cn_on_ >= kConfMinOn) ? db10(sl / (rl > 1e-30f ? rl : 1e-30f)) : -99.0f;
             F.cb[F.ncb].val = c.baud[i];
             F.cb[F.ncb].score = cn_on_ >= kConfMinOn ? (df > de ? df : de) : -99.0f;
             /* a rate on a device artefact line (the USB-frame comb): not measurable, neither way */
-            if (mod_masked(c.baud[i], fs_w_ / static_cast<float>(seg_len_))) F.cb[F.ncb].score = F.cbl[F.ncb] = -99.0f;
+            if (mod_masked(c.baud[i], fs_w_ / static_cast<float>(seg_len_), F.cb[F.ncb].score)) F.cb[F.ncb].score = F.cbl[F.ncb] = -99.0f;
             ++F.ncb;
         }
         /* lags: normalised |R| */
@@ -1274,7 +1561,15 @@ class Engine {
             const float d2 = tone_db(c_.tone2[i]);
             float dv = c.tone_at[i] == fv::AT_AM ? d1 : (c.tone_at[i] == fv::AT_FM ? d2 : (d1 > d2 ? d1 : d2));
             if (c.tone_hz[i] >= 0.45f * fs_w_) dv = -99.0f;
-            if (mod_masked(c.tone_hz[i], 2.5f / (cfg_.expect_s > 0.1f ? cfg_.expect_s : 0.1f))) dv = -99.0f;
+            if (mod_masked(c.tone_hz[i], 2.5f / (cfg_.expect_s > 0.1f ? cfg_.expect_s : 0.1f), dv)) dv = -99.0f;
+            /* AFSK (finished below: af_cnt_ etc. are final here): one of its two tones also by its share of the FM audio
+             * over the references a tone spacing outside (fast AFSK with random data has no tone lines) */
+            if (afsk_now() && c.tone_at[i] != fv::AT_AM)
+                for (int k = 0; k < 2; ++k)
+                    if (std::fabs(c.tone_hz[i] - af_hz_[k]) <= 0.01f * af_hz_[k] && af_pw_[2] > 0.0f) {
+                        const float da = db10(af_pw_[k] / af_pw_[2]);
+                        if (da > dv) dv = da;
+                    }
             F.ct[F.nct].hz = c.tone_hz[i];
             F.ct[F.nct].at = c.tone_at[i];
             F.ct[F.nct].db = cn_on_ >= kConfMinOn ? dv : -99.0f;
@@ -1285,18 +1580,13 @@ class Engine {
          * chance test, with kSyncModelMargin there) */
         F.ncs = 0;
         for (int i = 0; i < ncs_; ++i) {
-            const Slicer& sl = c_.sl[i];
-            const ConfList::Sync& tp = c.sync[i];
-            SyncRes& r = F.cs[F.ncs++];
-            r.score = sl.usable ? sl.best : -1.0f;
-            r.hits = sl.hits;
-            const uint32_t pol = tp.code == fv::CODE_NRZI ? 1u : 2u;
-            r.trials = sl.usable ? fv::sync_trials(sl.evals, sl.sps, sl.ma, pol) : 0u;
-            const uint32_t nt = sl.sc[0] + sl.sc[1] + sl.sc[2] + sl.sc[3];
-            /* the symbol shares from kConfMinSym decided symbols on (else not reported: 0) */
-            for (int k = 0; k < 4; ++k) r.sp[k] = nt >= kConfMinSym ? static_cast<float>(sl.sc[k]) / static_cast<float>(nt) : 0.0f;
+            if (sl_nr_[i]) sync_result_n(&c_.sl[sl_first_[i]], sl_nr_[i], c.sync[i], F.cs[F.ncs]);
+            else F.cs[F.ncs] = SyncRes{-1.0f, 0, 0, {0, 0, 0, 0}}; /* no slicer left in the pool: not usable */
+            ++F.ncs;
         }
         F.conf_trunc = 0;
+        /* AFSK: one tone or the other holds the audio most of the time, each at least a tenth of it */
+        F.afsk = afsk_now() ? 1 : 0;
         if (sym_on_) finish_sym(F);
         /* every confirm buffer has been read: decide_tones() may use MeasBufs::t.sm */
         decide_tones(F);
@@ -1405,7 +1695,42 @@ class Engine {
         for (int i = 0; i < n; ++i)
             if (!vbin(i)) m_.pc[i] = floor;
     }
-    bool mod_masked(float f, float res) const { return cfg_.art.nmod && cfg_.art.mod_hit(f, res); }
+    /* a frequency of the modulation spectra (a rate or demodulated tone, its line db over its references) on a
+     * descriptor mod line that this park shows (comb_seen: analyse_baud), not clearly above that comb's own lines:
+     * a receiver line, not a measurement. A comb the park does not show masks nothing (the descriptor's lines were
+     * learnt from other recordings: the Capture app's USB framing need not be in this image). */
+    bool mod_masked(float f, float res, float db) const {
+        for (int i = 0; i < cfg_.art.nmod; ++i)
+            if (comb_seen_[i] && db <= comb_db_[i] + kCombMarginDb && cfg_.art.mod_hit_line(i, f, res)) return true;
+        return false;
+    }
+    /* analyse_baud: whether descriptor mod line i is in this spectrum (m_.t.scratch: a line ratio a bin, analysed
+     * bins lo..hi): of its first harmonics in the range (at most kCombHarm), at least two (the fundamental or not)
+     * show a line of kCombLineDb or more; db: the strongest (a line is the comb's unless clearly above all of it) */
+    SIGDET_MS_COLD bool comb_in_spectrum(int i, float bin, int lo, int hi, float& db) const {
+        db = -99.0f;
+        const Artefacts::Mod& md = cfg_.art.mod[i];
+        float best[2] = {-99.0f, -99.0f};
+        int n = 0, inr = 0;
+        for (int k = 1; k <= kCombHarm && static_cast<float>(k) <= md.kmax; ++k) {
+            const float kf = static_cast<float>(k) * md.base_hz / bin;
+            if (kf <= static_cast<float>(lo + 1) || kf >= static_cast<float>(hi - 1)) continue;
+            ++inr;
+            int kb;
+            const float d = line_at(kf, lo, hi, kb);
+            if (d < kCombLineDb) continue;
+            ++n;
+            if (d > best[0]) {
+                best[1] = best[0];
+                best[0] = d;
+            } else if (d > best[1]) {
+                best[1] = d;
+            }
+        }
+        if (inr < 2 || n < 2) return false;
+        db = best[0];
+        return true;
+    }
 
     /* Locate (no notch yet): a strong artefact line's window skirt reaches
      * beyond its mask. Each masked line (and the LO line) widens its mask
@@ -2366,7 +2691,7 @@ class Engine {
             PeakIdx pk[4];
             const int np = find_peaks(sc, lo, hi, 10.0f, 1.5f, 3, 12, pk, 4);
             for (int i = 0; i < np; ++i) {
-                if (mod_masked(pk[i].pos * bin, bin)) continue;
+                if (mod_masked(pk[i].pos * bin, bin, db10(pk[i].val))) continue;
                 out[no].hz = pk[i].pos * bin;
                 out[no].db = db10(pk[i].val);
                 ++no;
@@ -2427,7 +2752,12 @@ class Engine {
             uint8_t src;
         } c[8];
         int nc = 0;
-        for (int which = 0; which < 2; ++which) {
+        for (int i = 0; i < fv::kArtMod; ++i) {
+            comb_seen_[i] = false;
+            comb_db_[i] = -99.0f;
+        }
+        /* each spectrum normalised by its local median into the scratch */
+        auto norm = [&](int which) {
             const float* a = which == 0 ? m_.bd_acc_f : m_.bd_acc_e;
             for (int k = lo; k < hi; ++k) {
                 float w[28];
@@ -2441,6 +2771,21 @@ class Engine {
             }
             m_.t.scratch[lo - 1] = 0;
             m_.t.scratch[hi] = 0;
+        };
+        /* first the descriptor's combs: shown by either spectrum (then they mask candidates of both) */
+        for (int which = 0; which < 2 && cfg_.art.nmod; ++which) {
+            norm(which);
+            for (int i = 0; i < cfg_.art.nmod; ++i) {
+                float db;
+                if (comb_in_spectrum(i, bin, lo, hi, db)) {
+                    comb_seen_[i] = true;
+                    if (db > comb_db_[i]) comb_db_[i] = db;
+                }
+            }
+        }
+        for (int which = 0; which < 2; ++which) {
+            const float* a = which == 0 ? m_.bd_acc_f : m_.bd_acc_e;
+            norm(which);
             PeakIdx pk[4];
             const int np = find_peaks(m_.t.scratch, lo - 1, hi + 1, 3.0f, 1.5f, 3, 16, pk, 4);
             for (int i = 0; i < np && nc < 8; ++i) {
@@ -2468,11 +2813,11 @@ class Engine {
                     break;
                 }
                 if (F.obw99_hz > 0 && hz < F.obw99_hz / 70.0f) continue;
-                if (mod_masked(hz, bin)) continue; /* a device artefact line (the USB-frame comb) */
+                if (mod_masked(hz, bin, dbv)) continue; /* a device artefact line this park shows (the USB-frame comb) */
                 c[nc++] = {hz, dbv, static_cast<uint8_t>(which)};
             }
         }
-        if (key_rate_ >= 5.0f && nc < 8 && !mod_masked(key_rate_, bin)) c[nc++] = {key_rate_, 20.0f, 2};
+        if (key_rate_ >= 5.0f && nc < 8 && !mod_masked(key_rate_, bin, 20.0f)) c[nc++] = {key_rate_, 20.0f, 2};
         /* TODO(M8 blind): the PC core also drops blind lags at a mod line's periods (lag_hit); it comes with the blind
          * autocorrelation (G_ACF, not in phase 1) */
         const bool const_env = F.kappa > 0 && F.kappa <= 1.2f;
@@ -2759,6 +3104,17 @@ class Engine {
     }
 
     /* ---------------------------------------------------------------- family (M3) */
+    /* three discriminator levels, the middle one at the centre and the outer two symmetric (each within 15 % of their
+     * spacing): 2-level GFSK / GMSK with BT <= 0.5, whose alternating bits never reach the full deviation (AIS at 9600
+     * Bd read three tones); a real 3-FSK is not in the rule set. The same test in both cores. */
+    static bool gfsk_isi(const Result& F) {
+        if (F.ntlist != 3) return false;
+        const float a = F.tones_hz[0], b = F.tones_hz[1], c = F.tones_hz[2], w = c - a;
+        if (!(w > 0.0f)) return false;
+        const float tol = 0.15f * w;
+        return std::fabs(a + c) <= tol && std::fabs(b - 0.5f * (a + c)) <= tol;
+    }
+
     SIGDET_MS_COLD void decide_family(Result& F) {
         F.mod_mask = 0;
         /* M6 is not measured yet: no PSK order (pl_db[1..3] stay 0) */
@@ -2901,6 +3257,8 @@ class Engine {
                     m = fv::MOD_FSK2 | fv::MOD_GFSK | fv::MOD_MSK;
                 else if (F.ntones == 4)
                     m = fv::MOD_FSK4 | fv::MOD_MFSK;
+                else if (F.ntones == 3 && gfsk_isi(F))
+                    m = fv::MOD_MFSK | fv::MOD_FSK2 | fv::MOD_GFSK | fv::MOD_MSK; /* 2-level GFSK whose ISI fills the centre */
                 else if (F.ntones >= 3)
                     m = fv::MOD_MFSK;
                 else
@@ -2933,6 +3291,7 @@ class Engine {
                 break;
         }
         if (F.voice > 0.5f && (fam == fv::FAM_NOISE || fam == fv::FAM_PSK)) m |= fv::MOD_SSB;
+        if (F.afsk) m |= fv::MOD_FM; /* AFSK on FM audio: an FM carrier (the discriminator's two levels are its audio) */
         F.mod_mask = m;
     }
 };
@@ -3058,6 +3417,7 @@ class Park {
         repark_r_ = 0;
         scale_ = 1.0f;
         done_ = false;
+        measured_ = false;
     }
 
     /* A DMA buffer of 4 Msps int8 I/Q (count samples, a multiple of 4; up:
@@ -3111,6 +3471,32 @@ class Park {
         eng_.confirm(src, nst_);
         eng_.pack(tag_, drops_ > 0, v);
         if (clip_ || sat_ * 1000u > nst_) v.flags |= fv::F_CLIP; /* the ADC, or the store over 0.1 % of samples */
+        measured_ = true;
+    }
+
+    /* The extra SYNC pass (after finish(), the store untouched): the
+     * request's templates over the same stored samples. out.version 0: no
+     * measured park in the store (a re-park, nothing captured, or a new park
+     * begun). */
+    SIGDET_MS_COLD void sync_pass(const fv::SyncRequest& rq, fv::SyncResult& out) {
+        out = fv::SyncResult{};
+        out.tag = rq.tag;
+        if (!measured_ || rq.version != fv::kSyncPassVersion) return;
+        out.version = fv::kSyncPassVersion;
+        ConfList::Sync t[fv::kMaxSyncX];
+        uint8_t slot[fv::kMaxSyncX];
+        int nt = 0;
+        const int ns = rq.ns < fv::kMaxSyncX ? rq.ns : fv::kMaxSyncX;
+        for (int i = 0; i < ns; ++i)
+            if (ConfList::decode_sync(rq.sync[i], true, t[nt])) slot[nt++] = static_cast<uint8_t>(i);
+        SyncRes r[fv::kMaxSyncX];
+        const float inv = 1.0f / scale_;
+        const int8_t* st = st_.b;
+        auto src = [st, inv](uint32_t k) { return cpx{static_cast<float>(st[2 * k]) * inv, static_cast<float>(st[2 * k + 1]) * inv}; };
+        eng_.sync_pass(src, nst_, t, nt, r);
+        out.ns = static_cast<uint8_t>(ns);
+        for (int i = 0; i < ns; ++i) out.cs[i].score_milli = fv::kScoreNone; /* a template that does not decode: not usable */
+        for (int i = 0; i < nt; ++i) fv::pack_sync(r[i], out.cs[slot[i]]);
     }
 
    private:
@@ -3296,6 +3682,7 @@ class Park {
     uint8_t tag_{0};
     bool done_{true};
     bool capture_{false}, armed_{false}, switch_{false};
+    bool measured_{false}; /* finish() measured the store (the extra SYNC pass may run on it) */
     uint32_t ms_{0}, loc_ms_{0}, r_{kRMax}, n_loc_{0}, n_end_{0}, n_{0};
     uint32_t loc_left_{0}, cap_left_{0}, skip_{3};
     float cic_scale_{1.0f / 32768.0f};
