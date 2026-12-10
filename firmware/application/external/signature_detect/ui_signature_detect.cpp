@@ -5221,9 +5221,19 @@ void SignatureDetectView::meas_log(const char* cut, uint32_t ms) {
             f.s(";m4_core=").d(static_cast<int32_t>(m.m4_core)).s(";m4_stk=").d(m.m4_stk);
             if (m.reparks) f.s(";reparked=1;off_hz=").d(m.off_hz);
         }
-        if (!m.repark_r) meas_log_rules(f);
         f.s(";total_ms=").d(static_cast<int32_t>(ms));
         put_pos_src(f);
+        log_line(row);
+    }
+    /* MEASR: the rule file and the match in a row of their own, right after (with them the MEAS row
+     * reached ~1,000 characters and the end of the match, the runner-up and the extra SYNC pass were cut) */
+    if (!m.repark_r) {
+        Fmt f{row, sizeof(meas_->row)};
+        row_begin(f, "MEASR", "R");
+        f.s(",NB").d(m.rule).c(',').s(r.label, Fmt::Esc::Csv).c(',').s(sig_kind_name(r.kind)).c(',');
+        f.d(static_cast<int32_t>(m.f_khz)).c(',').d(r.bw_khz).c(',');
+        f.s(",,,,class=").s(sig_name_.c_str(), Fmt::Esc::Kv).s(";rule=").d(m.rule);
+        meas_log_rules(f);
         log_line(row);
     }
     if (cut || m.repark_r) return;
