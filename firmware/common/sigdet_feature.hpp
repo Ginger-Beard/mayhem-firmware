@@ -153,7 +153,29 @@ enum : uint16_t {
     G_SYNC = 1u << 11,    /* M11 the request's SYNC templates */
     G_SYM = 1u << 12,     /* symbol-synchronous levels (M4 refinement) */
     G_FAMILY = 1u << 13,  /* M3 family decided */
+    /* not a group, a field's validity: dkurt_milli holds a measured value
+     * (the moment test below passed). Clear with G_DISC set: the kurtosis is
+     * unmeasured (no evidence either way), not 0. pack() sets it. */
+    G_DKURT = 1u << 14,
 };
+
+/* M3 discriminator kurtosis: measured only when the moment means something,
+ * with the same integer thresholds in the firmware engine and the PC core
+ * (sigid_features.hpp repeats them; the host test checks they are equal):
+ * at least kDkurtMinN on-samples; a spread of the smoothed discriminator
+ * (normalised to the histogram half-range) of var x kDkurtVarInv >= 1, i.e.
+ * a standard deviation of at least 1/1024; and a mean of at most
+ * sqrt(kDkurtMeanVar) = 8 standard deviations, beyond which the raw-moment
+ * formula cancels in float (a discriminator pinned at its clip when the
+ * artefact mask has taken the signal: kurtosis 900 vs 1800 from the same
+ * samples). */
+constexpr uint32_t kDkurtMinN = 128;
+constexpr uint32_t kDkurtVarInv = 1u << 20;
+constexpr uint32_t kDkurtMeanVar = 64;
+inline bool dkurt_measurable(uint32_t n, float mean, float var) {
+    return n >= kDkurtMinN && var * static_cast<float>(kDkurtVarInv) >= 1.0f &&
+           mean * mean <= static_cast<float>(kDkurtMeanVar) * var;
+}
 
 /* FeatureVector::flags */
 enum : uint8_t {
@@ -625,6 +647,8 @@ SIGDET_FV_COLD inline void pack(const F& f, uint16_t groups, uint8_t tag, Featur
     v.kappa_milli = umilli(f.kappa);
     v.mod_mask = f.mod_mask;
     v.dkurt_milli = umilli(f.dkurt);
+    v.groups = static_cast<uint16_t>(groups & ~G_DKURT);
+    if ((groups & G_DISC) && v.dkurt_milli) v.groups |= G_DKURT; /* 0 = unmeasured */
     v.dev = lf16(f.dev_hz);
     for (int i = 0; i < 4; i++) v.pl_hdb[i] = hdb(f.pl_db[i]);
     v.ntones = f.ntones;
@@ -753,7 +777,7 @@ SIGDET_FV_COLD inline void unpack(const FeatureVector& v, const MeasureRequest* 
     f.car_c = 0.01f * v.car_c_centi;
     f.kappa = 1e-3f * v.kappa_milli;
     f.mod_mask = v.mod_mask;
-    f.dkurt = 1e-3f * v.dkurt_milli;
+    f.dkurt = (v.groups & G_DKURT) ? 1e-3f * v.dkurt_milli : 0.0f; /* 0: unmeasured */
     f.dev_hz = lf16_value(v.dev);
     for (int i = 0; i < 4; i++) f.pl_db[i] = hdb_value(v.pl_hdb[i]);
     f.ntones = v.ntones;

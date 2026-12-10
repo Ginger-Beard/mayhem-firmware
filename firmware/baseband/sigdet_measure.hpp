@@ -1120,8 +1120,13 @@ class Engine {
         if (n < 32.0f) return;
         const float m1 = dm_[0].sum() / n, m2 = dm_[1].sum() / n, m3 = dm_[2].sum() / n, m4 = dm_[3].sum() / n;
         const float var = m2 - m1 * m1;
-        const float c4 = m4 - 4.0f * m1 * m3 + 6.0f * m1 * m1 * m2 - 3.0f * m1 * m1 * m1 * m1;
-        F.dkurt = var > 1e-12f ? c4 / (var * var) : 0.0f;
+        /* 0 = unmeasured: too few samples, no spread, or a mean so far off
+         * that the raw-moment formula cancels (fv::dkurt_measurable) */
+        F.dkurt = 0.0f;
+        if (fv::dkurt_measurable(dm_[0].n, m1, var)) {
+            const float c4 = m4 - 4.0f * m1 * m3 + 6.0f * m1 * m1 * m2 - 3.0f * m1 * m1 * m1 * m1;
+            F.dkurt = c4 / (var * var);
+        }
         const float p1 = hist_pct(hist1_, 0.01f), p99 = hist_pct(hist1_, 0.99f);
         F.dev_hz = 0.5f * (p99 - p1) * H_;
         F.chirp_span_hz = (hist_pct(hist1_, 0.98f) - hist_pct(hist1_, 0.02f)) * H_;
@@ -1672,14 +1677,14 @@ class Engine {
                 F.tone_src = 2;
                 F.tone_conf = 0.8f;
             }
-        } else if (nh <= 1 && F.dkurt < 2.5f && nsg >= 3 && grid_fit(spg, nsg, spacing, count) && count <= 64 &&
+        } else if (nh <= 1 && dk_below(F, 2.5f) && nsg >= 3 && grid_fit(spg, nsg, spacing, count) && count <= 64 &&
                    spacing > 2.0f * F.bin_hz) {
             F.ntones = static_cast<uint8_t>(count);
             F.tone_src = 2;
             F.shift_hz = spacing;
             for (int i = 0; i < nsg && i < 16; ++i) F.tones_hz[i] = spg[i];
             F.tone_conf = 0.5f;
-        } else if (nh <= 1 && F.dkurt < 2.5f && nsg == 2 && spg[1] - spg[0] > 4.0f * F.bin_hz) {
+        } else if (nh <= 1 && dk_below(F, 2.5f) && nsg == 2 && spg[1] - spg[0] > 4.0f * F.bin_hz) {
             F.ntones = 2;
             F.tone_src = 2;
             F.tones_hz[0] = spg[0];
@@ -1704,6 +1709,10 @@ class Engine {
             if (F.tone_src != 2) F.dev_hz = dv;
         }
     }
+
+    /* the discriminator kurtosis is measured and below x: an unmeasured
+     * kurtosis (0) is no evidence either way (a ">= x" test fails by itself) */
+    static bool dk_below(const Result& F, float x) { return F.dkurt > 0.0f && F.dkurt < x; }
 
     SIGDET_MS_COLD static bool tone_line(const Result& F) {
         const int n = F.ntlist < 16 ? F.ntlist : 16;
@@ -1778,13 +1787,13 @@ class Engine {
              * fm_audio_tone(): a stereo pilot or CTCSS is analog FM). The
              * firmware has no PSK order (M6) and no FM-audio tones (M10) yet,
              * so this branch cannot fire. */
-            if (F.ntones >= 2 || F.dkurt < 2.2f)
+            if (F.ntones >= 2 || dk_below(F, 2.2f))
                 fam = fv::FAM_FSK;
             else if (F.psk_order > 0 && F.line_frac < 0.2f)
                 fam = fv::FAM_PSK;
             else
                 fam = fv::FAM_FM;
-        } else if (F.ntones >= 2 && F.tone_conf >= 0.5f && F.pl_db[0] >= 10.0f && F.dkurt < 4.0f && tone_line(F)) {
+        } else if (F.ntones >= 2 && F.tone_conf >= 0.5f && F.pl_db[0] >= 10.0f && dk_below(F, 4.0f) && tone_line(F)) {
             fam = fv::FAM_FSK;
         } else if (F.pl_db[0] >= 10.0f && F.line_frac >= 0.2f && std::fabs(F.symmetry_db) <= 4.0f &&
                    std::fabs(F.pl_hz[0] - band_mid_hz()) <= 0.15f * F.obw99_hz + 2.0f * F.bin_hz) {
