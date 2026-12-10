@@ -266,6 +266,21 @@ size_t chHeapStatus(MemoryHeap *heapp, size_t *sizep) {
   return n;
 }
 
+/* PortaPack diagnostic (the USB shell's heapinfo, debug builds): hold the
+ * default heap's lock while its blocks are walked, and the head of its free
+ * list (address order). */
+void chHeapLockDefault(void) {
+  H_LOCK(&default_heap);
+}
+
+void chHeapUnlockDefault(void) {
+  H_UNLOCK(&default_heap);
+}
+
+const union heap_header *chHeapFreeListDefault(void) {
+  return default_heap.h_free.h.u.next;
+}
+
 #else /* CH_USE_MALLOC_HEAP */
 
 #include <stdlib.h>

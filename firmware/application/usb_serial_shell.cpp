@@ -1342,6 +1342,91 @@ static void cmd_gotlight(BaseSequentialStream* chp, int argc, char* argv[]) {
     chprintf(chp, "ok\r\n");
 }
 
+#if defined(EXTAPP_DEBUG) && EXTAPP_DEBUG
+extern "C" uint8_t __heap_base__[];
+extern "C" uint8_t __heap_end__[];
+
+/* heapinfo [map [START]] (debug builds): the M0 heap, walked under its lock.
+ * Summary line: free = free-list bytes, frags = free blocks, largest = the
+ * largest free block, core = core memory not yet carved (chCoreStatus),
+ * fit = the largest single allocation that would succeed now (a free-list
+ * block or, failing that, a fresh carve from core: chHeapAlloc never merges a
+ * top free block with core), used / blocks = allocated bytes and blocks, walk
+ * = whether the block walk from the heap base reached the carve point.
+ * map: from block START, up to 32 blocks in address order: index, F(ree) or
+ * U(sed), offset from the heap base, size, and for a used block its first
+ * word (a vtable address for a polymorphic object). No heap use here; the
+ * walk only reads aligned words between the heap base and the carve point. */
+static void cmd_heapinfo(BaseSequentialStream* chp, int argc, char* argv[]) {
+    constexpr size_t H = sizeof(heap_header);
+    constexpr size_t kPage = 32;
+    const bool map = argc >= 1 && strcmp(argv[0], "map") == 0;
+    if (argc > 2 || (argc >= 1 && !map)) {
+        chprintf(chp, "usage: heapinfo [map [START]]\r\n");
+        return;
+    }
+    const size_t start = (argc == 2) ? strtoul(argv[1], nullptr, 10) : 0;
+    const uintptr_t base = MEM_ALIGN_NEXT((uintptr_t)__heap_base__);
+    uint32_t ent[kPage][3];
+    size_t n_ent = 0, idx = 0;
+    size_t frags = 0, total = 0, largest = 0;
+    size_t used = 0, blocks = 0, wfree = 0;
+    bool list_ok = true, walk_ok = true;
+
+    chHeapLockDefault();
+    const size_t core = chCoreStatus();
+    const uintptr_t top = MEM_ALIGN_PREV((uintptr_t)__heap_end__) - core;
+    for (const heap_header* p = chHeapFreeListDefault(); p; p = p->h.u.next) {
+        const uintptr_t a = (uintptr_t)p;
+        if (a < base || a + H > top || (a & (H - 1)) || frags > 1024) {
+            list_ok = false;
+            break;
+        }
+        frags++;
+        total += p->h.size;
+        if (p->h.size > largest) largest = p->h.size;
+    }
+    const heap_header* next_free = list_ok ? chHeapFreeListDefault() : nullptr;
+    uintptr_t a = base;
+    while (a < top) {
+        const heap_header* h = (const heap_header*)a;
+        const size_t sz = h->h.size;
+        if ((sz & (H - 1)) || sz > top - a - H) {
+            walk_ok = false;
+            break;
+        }
+        const bool is_free = (h == next_free);
+        if (is_free) {
+            next_free = h->h.u.next;
+            wfree += sz;
+        } else {
+            used += sz;
+            blocks++;
+        }
+        if (map && idx >= start && n_ent < kPage) {
+            ent[n_ent][0] = (uint32_t)(a - base) | (is_free ? 0x80000000u : 0u);
+            ent[n_ent][1] = sz;
+            ent[n_ent][2] = (!is_free && sz >= 4) ? *(const uint32_t*)(h + 1) : 0;
+            n_ent++;
+        }
+        idx++;
+        a += H + sz;
+    }
+    chHeapUnlockDefault();
+
+    const size_t fit = std::max(largest, core >= H ? core - H : (size_t)0);
+    chprintf(chp, "heap: free=%u frags=%u largest=%u core=%u fit=%u used=%u blocks=%u walk=%s base=0x%x top=0x%x\r\n",
+             (unsigned)total, (unsigned)frags, (unsigned)largest, (unsigned)core, (unsigned)fit, (unsigned)used,
+             (unsigned)blocks, (walk_ok && list_ok && a == top && wfree == total) ? "ok" : "BAD",
+             (unsigned)base, (unsigned)top);
+    if (!map) return;
+    chprintf(chp, "map: start=%u n=%u of %u\r\n", (unsigned)start, (unsigned)n_ent, (unsigned)idx);
+    for (size_t i = 0; i < n_ent; i++)
+        chprintf(chp, "%u %c %x %u %x\r\n", (unsigned)(start + i), (ent[i][0] & 0x80000000u) ? 'F' : 'U',
+                 (unsigned)(ent[i][0] & 0x7FFFFFFFu), (unsigned)ent[i][1], (unsigned)ent[i][2]);
+}
+#endif
+
 static void cmd_sysinfo(BaseSequentialStream* chp, int argc, char* argv[]) {
     const char* usage = "usage: sysinfo\r\n";
     (void)argv;
@@ -1743,6 +1828,9 @@ static const ShellCommand commands[] = {
     {"gotenv", cmd_gotenv},
     {"gotlight", cmd_gotlight},
     {"sysinfo", cmd_sysinfo},
+#if defined(EXTAPP_DEBUG) && EXTAPP_DEBUG
+    {"heapinfo", cmd_heapinfo},
+#endif
     {"radioinfo", cmd_radioinfo},
     {"pmemreset", cmd_pmemreset},
     {"settingsreset", cmd_settingsreset},
