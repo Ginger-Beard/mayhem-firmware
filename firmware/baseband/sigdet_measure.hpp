@@ -2697,6 +2697,10 @@ class Engine {
      * +-0.45 fs_w against its neighbourhood (pl_db[k+1]), its position
      * (pl_hz), and for y^4 the second strongest line outside the first's +-3
      * bins (the PC core's analyse_powerlaw) */
+    static float pl_pair(const float* s, int m, int i) {
+        const float a = i > 0 ? s[i - 1] : 0.0f, c = i < m - 1 ? s[i + 1] : 0.0f;
+        return s[i] + (a > c ? a : c);
+    }
     SIGDET_MS_COLD void analyse_powerlaw(Result& F, int k) {
         if (pl_frames_ < 1) return;
         const int n = pl_n_;
@@ -2712,16 +2716,20 @@ class Engine {
             const float off = (km > 0 && km < m - 1) ? parabolic(s[km - 1], s[km], s[km + 1]) : 0.0f;
             F.pl_hz[k + 1] = (static_cast<float>(km - lim) + off) * bin;
             if (k == 1) {
+                /* each line as its bin plus the larger neighbour (a line between two bins reads up to ~4 dB low in
+                 * either alone: the pair's second line went under -3 dB on a 20 dB pi/4-DQPSK park) */
                 float best = -1.0f;
                 int b2 = 0;
                 for (int i = 0; i < m; ++i) {
                     if (i >= km - 3 && i <= km + 3) continue;
-                    if (s[i] > best) {
-                        best = s[i];
+                    const float v = pl_pair(s, m, i);
+                    if (v > best) {
+                        best = v;
                         b2 = i;
                     }
                 }
-                pl4_second_db_ = db10(best / (s[km] > 1e-30f ? s[km] : 1e-30f));
+                const float top = pl_pair(s, m, km);
+                pl4_second_db_ = db10(best / (top > 1e-30f ? top : 1e-30f));
                 pl4_sep_hz_ = std::fabs(static_cast<float>(b2 - km)) * bin;
             }
         }
