@@ -98,7 +98,13 @@ class NavigationView : public View {
    public:
     std::function<void(const View&)> on_view_changed{};
 
-    NavigationView() = default;
+    // The view stack's storage is made here, at boot, low in the M0 heap. Grown on
+    // the first push past its size instead, its new buffer went wherever the heap
+    // had room at that moment, often just above the app being opened, and stayed
+    // there for good: an 80-byte block at 0x62B0 split the space every app uses
+    // (largest allocation at the home screen 28,832 -> 17,656 bytes). 8 levels:
+    // home, a menu, an app, its sub-views and a modal.
+    NavigationView() { view_stack.reserve(8); }
 
     NavigationView(const NavigationView&) = delete;
     NavigationView(NavigationView&&) = delete;
