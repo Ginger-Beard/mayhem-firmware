@@ -45,9 +45,9 @@
  *   the family decision over those; the confirm stage with the request's
  *   list: refined rate, the request's rates (and the OFDM lag product's line
  *   at each), targeted lags (M8), demodulated tones (M10), SYNC slicers
- *   (M11), symbol-synchronous levels. Not in phase 1: M6 power law and the
- *   blind M8 autocorrelation (the family logic sees them as absent, as the
- *   PC core does for a weak line).
+ *   (M11), symbol-synchronous levels. M6 power law (PSK order) from
+ *   one more pass. Not in phase 1: the blind M8 autocorrelation (the family
+ *   logic sees it as absent, as the PC core does for a weak line).
  * - Device input (Config::cic_r > 0): the averaged spectra are equalised by
  *   the 4-sum's and the CIC's droop before they are analysed.
  * - Every analysis temporary of the PC core that was on the stack (7 KB in
@@ -131,7 +131,7 @@ struct Result {
     Peak baud[3]{};
     uint8_t baud_src[3]{};
     float baud_ref_hz{0}, baud_ref_db{0};
-    /* M6 (y^1 only so far) */
+    /* M6 (y^1 from the spectrum, y^2 y^4 y^8 from pass E) */
     float pl_db[4]{}, pl_hz[4]{};
     uint8_t psk_order{0}, pi4{0};
     /* M9 */
@@ -292,6 +292,7 @@ class Engine {
     static constexpr int kMaxStages = 7;
     static constexpr int kNFft = 2 * kBaud; /* scratch floats (the PC core's max transform) */
     static constexpr int kChirpBlk = 256;   /* M9: 256-sample blocks of the delay-multiply angle */
+    static constexpr int kPl = 1024;        /* M6: power-law spectra (y^2, y^4, y^8), the PC core's M4Traits::kPl */
     static constexpr int kChN = 5;          /* M9: delays 2, 4, 8, 16, 32 */
     static constexpr int kAcf = 1024;       /* confirm: the targeted lags' delay line (lags < kAcf working samples) */
     static constexpr int kGrid = 61;        /* confirm: the refine grid around the strongest blind rate */
@@ -575,8 +576,23 @@ class Engine {
         chirp_reset();
         for (uint32_t i = 0; i < n; ++i) pass_d(src(i));
         analyse_fast_chirp(F);
+        if (ms_.found) carrier_comb(F, ms_, F.bin_hz); /* the last user of the spectrum (m_.pc) */
+        /* M6: the power-law lines (PSK order), one pass for each power (the
+         * spectra share PlBufs) */
+        pl4_second_db_ = pl4_sep_hz_ = 0.0f;
+        /* kPl, halved (to 256 at the least) while the stretch holds fewer
+         * than 4 frames (a narrow signal in a short park: ~1,000 samples at
+         * 3.9 kS/s); the PC core's rule */
+        pl_n_ = kPl;
+        while (pl_n_ > 256 && 4.0f * static_cast<float>(pl_n_) > cfg_.expect_s * fs_w_) pl_n_ /= 2;
+        for (int k = 0; k < 3; ++k) {
+            core_reset();
+            pl_fill_ = pl_frames_ = 0;
+            std::memset(p_.acc, 0, sizeof(p_.acc));
+            for (uint32_t i = 0; i < n; ++i) pass_e(src(i), k);
+            analyse_powerlaw(F, k);
+        }
         decide_family(F);
-        if (ms_.found) carrier_comb(F, ms_, F.bin_hz); /* last: uses scratch */
         F.valid = 1;
         phase_ = IDLE;
     }
@@ -585,6 +601,7 @@ class Engine {
      * input buffers (fv::G_DROP: the M0 must not match it). */
     SIGDET_MS_COLD void pack(uint8_t tag, bool dropped, fv::FeatureVector& v) const {
         uint16_t g = kGroups;
+        if (pl_frames_ > 0) g |= fv::G_PL; /* M6 ran (at least one power-law frame) */
         if (conf_done_) g |= fv::G_CBAUD | fv::G_SYM; /* as the PC core's host_groups() */
         if (f_.ncl) g |= fv::G_LAGS;
         if (f_.nct) g |= fv::G_CTONES;
@@ -786,10 +803,26 @@ class Engine {
         AfBufs af;
     };
 
+    /* M6 (pass E, once for each power after the rest of measure() has been
+     * analysed: MeasBufs is dead by then): the frame of y^n and its power
+     * spectrum summed over the frames; the analysis reuses the frame. */
+    struct PlBufs {
+        union {
+            cpx w[kPl];
+            struct {
+                float scr[kPl]; /* one spectrum's +-0.45 fs_w part */
+                float tmp[512]; /* local_line_db */
+            } a;
+        } u;
+        float acc[kPl];
+    };
+    static_assert(sizeof(PlBufs) <= sizeof(MeasBufs), "M6 inside measure's buffers");
+
     union {
         MeasBufs m_;
         ConfBufs c_;
         SyncBufs s_;
+        PlBufs p_;
     };
 
     /* confirm state */
@@ -867,6 +900,9 @@ class Engine {
 
     /* M10 audio pair and M9 chirp (passes C and D) */
     int au_fill_{0}, au_frames_{0};
+    /* M6 power law (pass E): the frames, and the y^4 spectrum's second line (pi/4-DQPSK: two lines Rs/2 either side) */
+    int pl_fill_{0}, pl_frames_{0}, pl_n_{kPl};
+    float pl4_second_db_{0}, pl4_sep_hz_{0};
     Acc zsum_re_[kChN]{}, zsum_im_[kChN]{}, zabs_[kChN]{};
     cpx zb_[kChN]{};
     int zb_cnt_{0}, ych_pos_{0};
@@ -2129,6 +2165,26 @@ class Engine {
         }
     }
 
+    /* M6, power 2^(k+1): the gated channel-filter output squared (k = 0),
+     * to the 4th (1) or the 8th (2) power, as the PC core's per-sample y2 /
+     * y4 / y8; a kPl-point spectrum every kPl samples (no window, no mean
+     * removed, as the PC core) */
+    SIGDET_MS_COLD SIGDET_MS_NOINLINE void pass_e(cpx yin, int k) {
+        if (nnotch_) yin = notch(yin);
+        const cpx y = ch_filter(yin);
+        const bool on = gate(cmag2(y));
+        const cpx yo = on ? y : cpx{0, 0};
+        cpx v = cmul(yo, yo);
+        for (int j = 0; j < k; ++j) v = cmul(v, v);
+        p_.u.w[pl_fill_] = v;
+        if (++pl_fill_ >= pl_n_) {
+            fft_.run(p_.u.w, pl_n_, false);
+            for (int i = 0; i < pl_n_; ++i) p_.acc[i] += cmag2(p_.u.w[i]);
+            pl_fill_ = 0;
+            ++pl_frames_;
+        }
+    }
+
     void hist_add(float* h, float v) {
         const float b = (v + 1.0f) * 0.5f * static_cast<float>(kHist);
         if (b < 0.0f || b >= static_cast<float>(kHist)) return;
@@ -2609,11 +2665,11 @@ class Engine {
 
     /* strongest bin of v[lo..hi) against the median of its neighbourhood
      * (+-w bins, the peak's +-3 excluded), dB; kmax = its index */
-    SIGDET_MS_COLD float local_line_db(const float* v, int lo, int hi, int w, int& kmax) {
+    SIGDET_MS_COLD float local_line_db(const float* v, int lo, int hi, int w, int& kmax, float* tmp = nullptr) {
         kmax = lo;
         for (int i = lo; i < hi; ++i)
             if (v[i] > v[kmax]) kmax = i;
-        float* tmp = m_.t.ltmp;
+        if (!tmp) tmp = m_.t.ltmp;
         int m = 0;
         for (int j = kmax - w; j <= kmax + w && m < 512; ++j) {
             if (j < lo || j >= hi || (j >= kmax - 3 && j <= kmax + 3)) continue;
@@ -2635,6 +2691,40 @@ class Engine {
         int k;
         F.pl_db[0] = local_line_db(m_.pc, lo, hi, w, k);
         F.pl_hz[0] = static_cast<float>(k - n_psd_ / 2) * F.bin_hz;
+    }
+
+    /* M6, power 2^(k+1): the strongest line of the power-law spectrum within
+     * +-0.45 fs_w against its neighbourhood (pl_db[k+1]), its position
+     * (pl_hz), and for y^4 the second strongest line outside the first's +-3
+     * bins (the PC core's analyse_powerlaw) */
+    SIGDET_MS_COLD void analyse_powerlaw(Result& F, int k) {
+        if (pl_frames_ < 1) return;
+        const int n = pl_n_;
+        const float bin = fs_w_ / static_cast<float>(n);
+        const int lim = static_cast<int>(0.45f * static_cast<float>(n));
+        const int w = clampi(n / 20, 8, 200);
+        float* s = p_.u.a.scr;
+        {
+            int m = 0;
+            for (int i = -lim; i <= lim; ++i) s[m++] = p_.acc[i & (n - 1)];
+            int km;
+            F.pl_db[k + 1] = local_line_db(s, 0, m, w, km, p_.u.a.tmp);
+            const float off = (km > 0 && km < m - 1) ? parabolic(s[km - 1], s[km], s[km + 1]) : 0.0f;
+            F.pl_hz[k + 1] = (static_cast<float>(km - lim) + off) * bin;
+            if (k == 1) {
+                float best = -1.0f;
+                int b2 = 0;
+                for (int i = 0; i < m; ++i) {
+                    if (i >= km - 3 && i <= km + 3) continue;
+                    if (s[i] > best) {
+                        best = s[i];
+                        b2 = i;
+                    }
+                }
+                pl4_second_db_ = db10(best / (s[km] > 1e-30f ? s[km] : 1e-30f));
+                pl4_sep_hz_ = std::fabs(static_cast<float>(b2 - km)) * bin;
+            }
+        }
     }
 
     SIGDET_MS_COLD float band_mid_hz() const {
@@ -2933,6 +3023,20 @@ class Engine {
         return n;
     }
 
+    /* two discriminator levels (histogram peaks or symbol-synchronous
+     * levels) closer than kHumpBaud x the strongest blind symbol rate: the
+     * phase-change humps of pi/4-DQPSK (+-Rs/8: it has no zero-change symbol;
+     * 0.18-0.19 Rs seen on the P25 LSM control channel) or two of its four
+     * symbol levels, not two FSK tones (2-FSK keys at h >= 0.5, a shift
+     * >= Rs/2): no tones, the deviation stays the robust spread
+     * (analyse_disc). The same test in both cores. */
+    static constexpr float kHumpBaud = 0.3f;
+    SIGDET_MS_COLD static bool psk_humps(const Result& F, const float* hp) {
+        if (F.nbaud == 0 || !(F.baud[0].hz > 0.0f)) return false;
+        const float sp = hp[1] - hp[0];
+        return sp > 0.0f && sp < kHumpBaud * F.baud[0].hz;
+    }
+
     SIGDET_MS_COLD static bool even4(const float* p) {
         const float a = p[1] - p[0], b = p[2] - p[1], c = p[3] - p[2];
         const float m = (a + b + c) / 3.0f;
@@ -2993,7 +3097,7 @@ class Engine {
                 if (F.peaks[i].db >= mx - 8.0f) spg[nsg++] = F.peaks[i].hz;
             sort_small(spg, nsg);
         }
-        if (nh == 2) {
+        if (nh == 2 && !psk_humps(F, hp)) {
             F.ntones = 2;
             F.tone_src = 1;
             F.tones_hz[0] = hp[0];
@@ -3054,7 +3158,8 @@ class Engine {
             F.shift_hz = spg[1] - spg[0];
             F.tone_conf = 0.5f;
         }
-        if (F.sym_ntones >= 2 && F.sym_ntones <= 4 && F.sym_conc > 0 && F.tone_src != 2 && F.ntones <= 5) {
+        if (F.sym_ntones >= 2 && F.sym_ntones <= 4 && F.sym_conc > 0 && F.tone_src != 2 && F.ntones <= 5 &&
+            !(F.sym_ntones == 2 && psk_humps(F, F.sym_levels))) {
             const int k = F.sym_ntones;
             F.ntones = static_cast<uint8_t>(k);
             F.tone_src = 3;
@@ -3115,9 +3220,26 @@ class Engine {
         return std::fabs(a + c) <= tol && std::fabs(b - 0.5f * (a + c)) <= tol;
     }
 
+    /* The PSK order's line is the y^1 line raised to that power: at n x the
+     * y^1 line's frequency (aliased into the power-law spectrum), with a y^1
+     * line of >= 10 dB. A carrier, keyed or not, squared, not a PSK
+     * constellation (a pulsed radar's carrier read psk2 and matched HFDL).
+     * The same test in both cores. */
+    SIGDET_MS_COLD bool pl_carrier_image(const Result& F) const {
+        if (F.psk_order == 0 || F.pl_db[0] < 10.0f) return false;
+        const int k = F.psk_order == 2 ? 1 : (F.psk_order == 4 ? 2 : 3);
+        const float n = static_cast<float>(F.psk_order);
+        float d = F.pl_hz[k] - n * F.pl_hz[0];
+        d -= fs_w_ * fround(d / fs_w_);
+        return std::fabs(d) <= 2.0f * fs_w_ / static_cast<float>(pl_n_) + n * F.bin_hz;
+    }
+
     SIGDET_MS_COLD void decide_family(Result& F) {
         F.mod_mask = 0;
-        /* M6 is not measured yet: no PSK order (pl_db[1..3] stay 0) */
+        /* PSK order from the power-law lines (M6; meaningful without a
+         * carrier): BPSK lines up in y^2, y^4 and y^8, QPSK in y^4 and y^8,
+         * 8PSK in y^8 only; a weaker y^2 line under a much stronger y^4 line
+         * is QPSK */
         const float kLineT = 10.0f;
         F.psk_order = 0;
         if (F.pl_db[1] >= kLineT && F.pl_db[1] >= F.pl_db[2] - 6.0f)
@@ -3126,7 +3248,12 @@ class Engine {
             F.psk_order = 4;
         else if (F.pl_db[3] >= kLineT)
             F.psk_order = 8;
+        if (pl_carrier_image(F)) F.psk_order = 0;
         F.pi4 = 0;
+        if (F.psk_order == 4 && F.nbaud > 0 && pl4_second_db_ >= -3.0f && std::fabs(pl4_sep_hz_ - F.baud[0].hz) <= 0.1f * F.baud[0].hz)
+            F.pi4 = 1;
+        /* (a y^4 line pair Rs/2 either side of the centre is pi/4-DQPSK, whose filtered envelope is far from constant:
+         * PSK, not QAM, whatever the envelope kurtosis; the same in both cores) */
         /* On/off keying with duty d leaves ~d of the power in the carrier
          * line. When the burst rate is resolved by the spectrum and the line
          * keeps more than 0.4 + 0.6 d, the envelope is modulated, not keyed
@@ -3194,12 +3321,10 @@ class Engine {
             fam = fv::FAM_CHIRP;
         } else if (F.psk_order > 0 && F.pl_db[F.psk_order == 2 ? 1 : (F.psk_order == 4 ? 2 : 3)] >= 12.0f &&
                    F.pl_db[0] < 10.0f && F.dkurt >= 2.4f) {
-            fam = (F.psk_order == 4 && F.kappa >= 1.75f) ? fv::FAM_QAM : fv::FAM_PSK;
+            fam = (F.psk_order == 4 && F.kappa >= 1.75f && !F.pi4) ? fv::FAM_QAM : fv::FAM_PSK;
         } else if (F.kappa > 0 && F.kappa <= 1.2f) {
             /* constant-envelope PSK has no discrete FM-audio tone besides its
-             * symbol rate (a stereo pilot or CTCSS is analog FM). The guard is
-             * the PC core's; without M6 (PSK order) the PSK branch cannot fire
-             * yet (TODO(M6), not in phase 1). */
+             * symbol rate (a stereo pilot or CTCSS is analog FM) */
             if (F.ntones >= 2 || dk_below(F, 2.2f))
                 fam = fv::FAM_FSK;
             else if (F.psk_order > 0 && F.line_frac < 0.2f && !fm_audio_tone(F))
@@ -3214,7 +3339,7 @@ class Engine {
         } else if (acf_peak && !acf_series && F.flatness >= 0.5f) {
             fam = fv::FAM_OFDM;
         } else if (F.psk_order > 0) {
-            fam = (F.psk_order == 4 && F.kappa >= 1.75f) ? fv::FAM_QAM : fv::FAM_PSK;
+            fam = (F.psk_order == 4 && F.kappa >= 1.75f && !F.pi4) ? fv::FAM_QAM : fv::FAM_PSK;
         } else if (bursty && F.nbursts >= 8 && F.burst_ms > 0 && F.burst_ms <= 20.0f && F.duty <= 0.6f &&
                    F.obw99_hz * 1e-3f * F.burst_ms <= 20.0f) {
             /* many short bursts with a real off state, no wider than keying
