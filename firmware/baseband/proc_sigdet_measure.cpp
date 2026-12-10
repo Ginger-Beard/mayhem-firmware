@@ -27,6 +27,12 @@
 
 #include <cstring>
 
+/* PSDX's heap holds this object and the baseband thread's DMA buffer, nothing else: 98,268 bytes
+ * (__heap_base__..__heap_end__ in the v2 test build's map; .bss growth shrinks it) less 16,392 for the
+ * buffer. With the 18,688-sample store ~15.2 KB stay free (measured: 35,080 free with 8,768 samples);
+ * keep at least 12 KiB for the confirm stage's growth. */
+static_assert(sizeof(SigdetMeasureProcessor) + 8 <= 98268 - 16392 - 12288, "PSDX heap budget");
+
 SigdetMeasureProcessor::SigdetMeasureProcessor() {
     CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
     DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
@@ -43,15 +49,22 @@ void SigdetMeasureProcessor::execute(const buffer_c8_t& buffer) {
             settle_left_--;
             hop_skips_++;
         } else {
+            const uint16_t missed = shared_memory.m4_buffer_missed;
             if (!park_started_) { /* drops count from the park's first buffer */
                 park_started_ = true;
-                park_missed0_ = shared_memory.m4_buffer_missed;
+                park_missed0_ = missed;
+            }
+            if (park_.capture_armed()) { /* this buffer is the store's first: losses from here on are inside it */
+                store_started_ = true;
+                store_missed0_ = missed;
             }
             park_.feed(reinterpret_cast<const int8_t*>(buffer.p), buffer.count, shift_up_);
             park_cycles_ += DWT->CYCCNT - start;
             if (park_.done()) {
-                /* input buffers lost while the park read samples: the vector is flagged */
-                park_.note_drops(static_cast<uint16_t>(shared_memory.m4_buffer_missed - park_missed0_));
+                /* input buffers lost before the store began (locate, the switch: counted only) and while
+                 * the store filled (the vector is flagged) */
+                const uint16_t m0 = store_started_ ? store_missed0_ : missed;
+                park_.note_drops(static_cast<uint16_t>(m0 - park_missed0_), static_cast<uint16_t>(missed - m0));
                 send_measure(); /* every measurement runs here, once, from the stored samples */
                 mode_ = SignatureDetectConfigMessage::MODE_IDLE;
             }
@@ -73,6 +86,7 @@ void SigdetMeasureProcessor::apply_config() {
     park_.begin(req_);
     park_cycles_ = 0;
     park_started_ = false;
+    store_started_ = false;
     settle_left_ = settle_buffers;
     mode_ = SignatureDetectConfigMessage::MODE_MEASURE;
 }
@@ -90,6 +104,8 @@ void SigdetMeasureProcessor::send_measure() {
     m.settle = settle_buffers;
     m.clip = park_.clip();
     m.drops = static_cast<uint16_t>(park_.drops() > 0xFFFFu ? 0xFFFFu : park_.drops());
+    m.drops_pre = static_cast<uint16_t>(park_.drops_pre() > 0xFFFFu ? 0xFFFFu : park_.drops_pre());
+    m.repark_r = static_cast<uint8_t>(park_.repark_r());
     m.stored = static_cast<uint16_t>(park_.stored());
     push(m);
 }

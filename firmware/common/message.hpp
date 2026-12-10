@@ -2620,8 +2620,10 @@ struct SignatureDetectMeasureMessage : public Message {
     uint8_t r{0};               // CIC decimation of the 1 Msps 4-sums
     uint8_t settle{0};          // DMA buffers skipped after the retune
     uint32_t clip{0};           // raw I / Q samples at |x| >= 120 during the park (one word pair in 8 checked)
-    uint16_t drops{0};          // input buffers lost during the park (fv.groups G_DROP when > 0)
+    uint16_t drops{0};          // input buffers lost while the store filled (fv.groups G_DROP when > 0)
     uint16_t stored{0};         // working-rate samples measured
+    uint16_t drops_pre{0};      // input buffers lost before the store began (locate, the switch): harmless, for the log
+    uint8_t repark_r{0};        // != 0: nothing measured (fv.groups 0); park again at this R (width 250 kHz / R), centred on fv.centre_hz
     sigdet::fv::FeatureVector fv{};
 };
 static_assert(sizeof(SignatureDetectMeasureMessage) <= Message::MAX_SIZE, "SignatureDetectMeasureMessage");

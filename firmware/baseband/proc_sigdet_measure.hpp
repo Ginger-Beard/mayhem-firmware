@@ -40,9 +40,12 @@
  *   the M0); one settle buffer; the samples into the park (sigdet_measure.hpp
  *   Park: 4-sum and CIC by R from the request's width, locate slice, capture
  *   slice into a store; nothing heavier while samples come in); at its end
- *   every measurement from the store (once, ~0.1-0.4 s; the input is not
+ *   every measurement from the store (once, ~0.3-1 s; the input is not
  *   read meanwhile) and one SignatureDetectMeasureMessage with the feature
- *   vector, flagged when buffers were lost during the park, then idle.
+ *   vector, flagged when buffers were lost while the store filled (losses
+ *   before it, in locate and at the switch, are counted apart), or with a
+ *   re-park request instead of a measurement (R = 2 with half-bands), then
+ *   idle.
  * - Any other mode: idle.
  * - SignatureDetectStatsMessage every 500 ms, as PSDM (load, drops, mode,
  *   queue counters, the lent RAM, which this image never touches). */
@@ -74,7 +77,9 @@ class SigdetMeasureProcessor : public BasebandProcessor {
     sigdet::ms::Park park_{};
     uint32_t park_cycles_{0};
     bool park_started_{false};
+    bool store_started_{false};
     uint16_t park_missed0_{0};
+    uint16_t store_missed0_{0};
 
     /* Counters, baseband thread. */
     uint16_t drops_base_{0};

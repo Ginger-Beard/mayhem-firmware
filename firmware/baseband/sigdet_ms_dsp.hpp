@@ -212,6 +212,13 @@ class Fft {
     }
     SIGDET_MS_NOINLINE void run(cpx* x, int n, bool inverse) const {
         if (n < 2 || n > NMAX || (n & (n - 1))) return;
+        bitrev(x, n);
+        for (int len = 2; len <= n; len <<= 1) stage(x, n, len, inverse);
+    }
+    /* run() in pieces (the measure park's locate transforms one piece per
+     * DMA buffer, between buffers): the bit reversal, then each butterfly
+     * stage len = 2, 4, ... n; the same operations in the same order. */
+    void bitrev(cpx* x, int n) const {
         for (int i = 1, j = 0; i < n; ++i) {
             int bit = n >> 1;
             for (; j & bit; bit >>= 1) j ^= bit;
@@ -222,19 +229,19 @@ class Fft {
                 x[j] = t;
             }
         }
-        for (int len = 2; len <= n; len <<= 1) {
-            const int step = NMAX / len;
-            const int half = len >> 1;
-            for (int k = 0; k < half; ++k) {
-                float c, s;
-                cs(k * step, c, s);
-                const cpx w = {c, inverse ? s : -s};
-                for (int i = k; i < n; i += len) {
-                    const cpx v = cmul(x[i + half], w);
-                    const cpx u = x[i];
-                    x[i] = cadd(u, v);
-                    x[i + half] = csub(u, v);
-                }
+    }
+    void stage(cpx* x, int n, int len, bool inverse) const {
+        const int step = NMAX / len;
+        const int half = len >> 1;
+        for (int k = 0; k < half; ++k) {
+            float c, s;
+            cs(k * step, c, s);
+            const cpx w = {c, inverse ? s : -s};
+            for (int i = k; i < n; i += len) {
+                const cpx v = cmul(x[i + half], w);
+                const cpx u = x[i];
+                x[i] = cadd(u, v);
+                x[i + half] = csub(u, v);
             }
         }
     }
@@ -291,6 +298,36 @@ class Halfband {
         out = acc;
         return true;
     }
+    /* push() over a block, in place: the outputs to x[0..), their count
+     * returned (each output is written after the inputs it is made of were
+     * read). The same operations as push(); the taps in locals (they cannot
+     * alias the delay line, so they stay in registers). */
+    int push_block(cpx* x, int n, const float* h_) {
+        float hk[kMid / 2 + 2];
+        for (int k = 1, j = 0; k <= kMid; k += 2, ++j) hk[j] = h_[kMid + k];
+        const float h0 = h_[kMid];
+        int pos = pos_, m = 0;
+        bool odd = odd_;
+        for (int i = 0; i < n; ++i) {
+            const cpx v = x[i];
+            buf_[pos] = v;
+            buf_[pos + kTaps] = v;
+            pos = pos + 1 == kTaps ? 0 : pos + 1;
+            odd = !odd;
+            if (odd) continue;
+            const cpx* b = buf_ + pos;
+            cpx acc = cscale(b[kMid], h0);
+            for (int k = 1, j = 0; k <= kMid; k += 2, ++j) {
+                const float h = hk[j];
+                acc.re += h * (b[kMid - k].re + b[kMid + k].re);
+                acc.im += h * (b[kMid - k].im + b[kMid + k].im);
+            }
+            x[m++] = acc;
+        }
+        pos_ = pos;
+        odd_ = odd;
+        return m;
+    }
 
    private:
     cpx buf_[2 * kTaps]{};
@@ -319,6 +356,12 @@ class Decimator {
         out = v;
         return true;
     }
+    /* push() over a block, in place, stage by stage: the outputs to x[0..),
+     * their count returned */
+    int push_block(cpx* x, int n) {
+        for (int i = 0; i < stages_ && n > 0; ++i) n = hb_[i].push_block(x, n, h_);
+        return n;
+    }
 
    private:
     float h_[Halfband::kTaps];
@@ -346,6 +389,28 @@ class Nco {
             if (m > 0.0f) w_ = cscale(w_, 1.0f / m);
         }
         return r;
+    }
+    /* x[i] = mix((x[i] - dc) * g) over a block, in place (the same
+     * operations as mix() on each sample) */
+    void mix_block(cpx* x, int n, cpx dc, float g) {
+        if (!active_) {
+            for (int i = 0; i < n; ++i) x[i] = cscale({x[i].re - dc.re, x[i].im - dc.im}, g);
+            return;
+        }
+        cpx w = w_;
+        const cpx st = step_;
+        int cnt = cnt_;
+        for (int i = 0; i < n; ++i) {
+            x[i] = cmul(cscale({x[i].re - dc.re, x[i].im - dc.im}, g), w);
+            w = cmul(w, st);
+            if (++cnt >= 512) {
+                cnt = 0;
+                const float m = cmag(w);
+                if (m > 0.0f) w = cscale(w, 1.0f / m);
+            }
+        }
+        w_ = w;
+        cnt_ = cnt;
     }
 
    private:

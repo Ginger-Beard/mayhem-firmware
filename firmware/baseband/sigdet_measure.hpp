@@ -305,8 +305,11 @@ class Engine {
     void configure(const Config& c) {
         cfg_ = c;
         phase_ = IDLE;
+        loc_f2_ = nullptr;
     }
     float fs_w() const { return fs_w_; }
+    int stages() const { return stages_; }
+    float located_obw() const { return loc_obw_; }
     float centre_hz() const { return centre_; }
     const Result& result() const { return f_; }
     bool located() const { return loc_.found; }
@@ -333,11 +336,15 @@ class Engine {
         dc_iq_ = {0.0f, 0.0f};
         q_noise_ = 0.0f;
         conf_done_ = false;
+        loc_fr_[0] = m_.t.psd_buf;
+        loc_fr_[1] = loc_f2_;
+        loc_cur_ = 0;
+        job_ = -1;
+        job_step_ = 0;
     }
 
-    /* ~95 instructions an input sample with every frame transformed (the
-     * 1024-point FFT amortised: ~65 k instructions a frame), ~40 with three
-     * frames of four skipped */
+    /* One input sample, the whole frame work inside it when a frame fills
+     * (the host tools' path). */
     SIGDET_MS_NOINLINE void push_locate(cpx x) {
         loc_pow_.add(cmag2(x));
         loc_re_.add(x.re);
@@ -349,7 +356,96 @@ class Engine {
             psd_skip_ = cfg_.locate_skip * n_psd_;
     }
 
+    /* The device's locate (Park): a second frame buffer of kFft samples
+     * (set after configure(), before begin_locate()). Then locate_block()
+     * only sums and copies samples; a full frame becomes a job that
+     * locate_work() runs a piece at a time between input buffers (window,
+     * bit reversal, 10 butterfly stages, the accumulation: kJobSteps
+     * pieces of <= ~13 k instructions) while the next frame fills the other
+     * buffer. The result equals push_locate()'s on the same samples: the
+     * same frames, the same operations, accumulated in the same order (a
+     * job still running when the next frame is full is finished first). */
+    static constexpr int kJobSteps = 14;
+    void set_locate_frame2(cpx* f2) { loc_f2_ = f2; }
+    SIGDET_MS_NOINLINE void locate_block(const cpx* x, int n) {
+        if (!loc_fr_[1]) {
+            for (int i = 0; i < n; ++i) push_locate(x[i]);
+            return;
+        }
+        /* the sums: Acc::add() per sample, the fold every 256 adds kept */
+        for (int i = 0; i < n;) {
+            const int room = 256 - static_cast<int>(loc_pow_.n & 255u);
+            const int m = n - i < room ? n - i : room;
+            float sp = loc_pow_.inner, sr = loc_re_.inner, si = loc_im_.inner;
+            for (int k = 0; k < m; ++k) {
+                const cpx v = x[i + k];
+                sp += cmag2(v);
+                sr += v.re;
+                si += v.im;
+            }
+            loc_pow_.inner = sp;
+            loc_re_.inner = sr;
+            loc_im_.inner = si;
+            loc_pow_.n += static_cast<uint32_t>(m);
+            loc_re_.n += static_cast<uint32_t>(m);
+            loc_im_.n += static_cast<uint32_t>(m);
+            if ((loc_pow_.n & 255u) == 0u) {
+                loc_pow_.outer += loc_pow_.inner;
+                loc_pow_.inner = 0.0f;
+                loc_re_.outer += loc_re_.inner;
+                loc_re_.inner = 0.0f;
+                loc_im_.outer += loc_im_.inner;
+                loc_im_.inner = 0.0f;
+            }
+            i += m;
+        }
+        loc_n_ += static_cast<uint32_t>(n);
+        /* the frames: the same samples as push_locate() takes */
+        for (int i = 0; i < n;) {
+            if (psd_skip_ > 0) {
+                const int k = n - i < psd_skip_ ? n - i : psd_skip_;
+                psd_skip_ -= k;
+                i += k;
+                continue;
+            }
+            const int k = n - i < n_psd_ - psd_fill_ ? n - i : n_psd_ - psd_fill_;
+            cpx* d = loc_fr_[loc_cur_] + psd_fill_;
+            for (int j = 0; j < k; ++j) d[j] = x[i + j];
+            psd_fill_ += k;
+            i += k;
+            if (psd_fill_ == n_psd_) {
+                psd_fill_ = 0;
+                if (job_ >= 0) locate_work(kJobSteps);
+                job_ = loc_cur_;
+                job_step_ = 0;
+                loc_cur_ ^= 1;
+                psd_skip_ = cfg_.locate_skip * n_psd_;
+            }
+        }
+    }
+    /* up to steps pieces of the pending frame's work; true while work is left */
+    __attribute__((noinline, noclone)) bool locate_work(int steps) {
+        const int n = n_psd_;
+        for (; steps > 0 && job_ >= 0; --steps) {
+            cpx* b = loc_fr_[job_];
+            const int s = job_step_++;
+            if (s < 2) {
+                for (int i = s * (n / 2), e = i + n / 2; i < e; ++i) b[i] = cscale(b[i], hann(i, n));
+            } else if (s == 2) {
+                fft_.bitrev(b, n);
+            } else if ((1 << (s - 2)) <= n) {
+                fft_.stage(b, n, 1 << (s - 2), false);
+            } else {
+                for (int k = 0; k < n; ++k) m_.pc[k] += cmag2(b[k]);
+                ++psd_frames_;
+                job_ = -1;
+            }
+        }
+        return job_ >= 0;
+    }
+
     SIGDET_MS_COLD void end_locate() {
+        if (job_ >= 0) locate_work(kJobSteps);
         const int n = n_psd_;
         const float bin = cfg_.fs / static_cast<float>(n);
         const float mean_pow = loc_n_ ? loc_pow_.sum() / static_cast<float>(loc_n_) : 0.0f;
@@ -387,18 +483,13 @@ class Engine {
         if (need < cfg_.min_fs_w) need = cfg_.min_fs_w;
         int s = 0;
         while (s < kMaxStages && cfg_.fs / static_cast<float>(1 << (s + 1)) >= need) ++s;
-        stages_ = s;
-        fs_w_ = cfg_.fs / static_cast<float>(1 << s);
-        nw_ = loc_floor_norm_ * fs_w_ / cfg_.fs;
-        if (!(nw_ > 1e-12f)) nw_ = 1e-12f;
-        /* the power the working band will carry: the averaged spectrum over
-         * centre +- fs_w / 2 (white noise of per-sample power s2 reads s2 a bin) */
-        float wp = 0.0f;
-        for (int i = 0; i < n; ++i)
-            if (std::fabs(idx_freq(i, n, bin, 0.0f) - centre_) < 0.5f * fs_w_) wp += m_.pc[i];
-        w_pow_ = wp * g_ * g_ / static_cast<float>(n);
-        if (w_pow_ < nw_) w_pow_ = nw_;
+        set_working(s);
         phase_ = IDLE;
+    }
+    /* after end_locate(), before begin_capture(): at most s half-bands (the
+     * device's budget; the working band gets wider, the analysis is the same) */
+    SIGDET_MS_COLD void limit_stages(int s) {
+        if (s < stages_) set_working(s < 0 ? 0 : s);
     }
 
     /* ---------------------------------------------------------------- capture (real time) */
@@ -414,6 +505,32 @@ class Engine {
     bool capture(cpx x, cpx& y) {
         const cpx v = nco_.mix(cscale({x.re - dc_iq_.re, x.im - dc_iq_.im}, g_));
         return dec_.push(v, y);
+    }
+    /* capture() over a block of input samples, in place, one stage at a time
+     * (the device's path: no call per sample); the working-rate outputs to
+     * x[0..), their count returned. The same values as capture(). */
+    SIGDET_MS_NOINLINE int capture_block(cpx* x, int n) {
+        nco_.mix_block(x, n, dc_iq_, g_);
+        return dec_.push_block(x, n);
+    }
+    /* during capture the measure buffers are unused: kFft samples the Park
+     * may use as its block buffer */
+    cpx* capture_buf() { return m_.t.psd_buf; }
+
+    /* A park that measured nothing after locate (the device re-parks): the
+     * locate's values only (centre, rates, SNR, floor, 99 % width), groups 0,
+     * so no rule key can match it. */
+    SIGDET_MS_COLD void pack_located(uint8_t tag, fv::FeatureVector& v) const {
+        Result r{};
+        r.version = fv::kVersion;
+        r.fs_in = cfg_.fs;
+        r.fs_w = fs_w_;
+        r.centre_hz = centre_;
+        r.bin_hz = cfg_.fs / static_cast<float>(n_psd_);
+        r.snr_db = loc_.snr_db;
+        r.floor_db = db10(loc_.floor > 1e-30f ? loc_.floor : 1e-30f);
+        if (loc_.found) r.obw99_hz = loc_obw_;
+        fv::pack(r, 0, tag, v);
     }
 
     /* ---------------------------------------------------------------- measure (end of park) */
@@ -561,6 +678,10 @@ class Engine {
     float loc_obw_{1.0f}, loc_floor_norm_{0.0f};
 
     int n_psd_{256}, psd_fill_{0}, psd_frames_{0}, psd_skip_{0};
+    /* the device's locate: two frame buffers, the one filling, the pending job */
+    cpx* loc_f2_{nullptr};
+    cpx* loc_fr_[2]{};
+    int loc_cur_{0}, job_{-1}, job_step_{0};
     /* a SYNC template's slicer: kSymPh clock phases, each a shift register
      * of decided symbols */
     struct Slicer {
@@ -1198,6 +1319,23 @@ class Engine {
         float a = 1.0f - 1.0f / (9.0f * F) + z / (3.0f * std::sqrt(F));
         if (a < 0.2f) a = 0.2f;
         return a * a * a;
+    }
+
+    /* the working rate from s half-bands after the input, its noise and the
+     * power the working band will carry: the averaged locate spectrum over
+     * centre +- fs_w / 2 (white noise of per-sample power s2 reads s2 a bin) */
+    SIGDET_MS_COLD void set_working(int s) {
+        const int n = n_psd_;
+        const float bin = cfg_.fs / static_cast<float>(n);
+        stages_ = s;
+        fs_w_ = cfg_.fs / static_cast<float>(1 << s);
+        nw_ = loc_floor_norm_ * fs_w_ / cfg_.fs;
+        if (!(nw_ > 1e-12f)) nw_ = 1e-12f;
+        float wp = 0.0f;
+        for (int i = 0; i < n; ++i)
+            if (std::fabs(idx_freq(i, n, bin, 0.0f) - centre_) < 0.5f * fs_w_) wp += m_.pc[i];
+        w_pow_ = wp * g_ * g_ / static_cast<float>(n);
+        if (w_pow_ < nw_) w_pow_ = nw_;
     }
 
     void psd_reset() {
@@ -2824,29 +2962,54 @@ inline void sum4(uint32_t w0, uint32_t w1, bool up, int32_t& a, int32_t& b) {
 #endif
 
 /* One measure park on the device (PSDX MODE_MEASURE). Nothing heavy runs
- * while the samples come in, so the park never falls behind the input:
- * - front (every 4 Msps sample): the 4-sum and a 3rd order integer CIC by
- *   R, the largest power of 2 (2..32) whose rate is at least 4 x the
- *   request's width; ~19 instructions a 4-sum (the clip check on one word
- *   pair an output);
- * - locate slice (locate_ms): the averaged spectrum at the CIC rate (the
- *   engine's locate; frames skipped at R = 2 and 4, see Engine::Config);
- * - capture slice (the rest, at most kStoreN samples): the engine's front
- *   (NCO to the located centre, half-bands to >= 4 x the located width)
- *   into a store of int8 I/Q at the working rate;
+ * inside the per-sample path, so the park keeps up with its input:
+ * - front (every DMA buffer): the 4-sum and a 3rd order integer CIC by R,
+ *   the largest power of 2 (2..32) whose rate is at least 4 x the request's
+ *   width, into a block of CIC outputs (~19 instructions a 4-sum, the clip
+ *   check on one word pair an output);
+ * - locate slice (locate_ms): the block summed and copied into a frame
+ *   (Engine::locate_block); a full frame's transform runs a piece a buffer
+ *   after the buffer's samples (Engine::locate_work), while the next frame
+ *   fills a second buffer (locate's frames skipped at R = 2 and 4, see
+ *   Engine::Config);
+ * - the switch: the rest of the buffer in which locate ends is not used;
+ *   the end of locate (floor, band, centre, working rate: a few ms) runs
+ *   after that buffer, input buffers lost meanwhile are counted apart
+ *   (drops_pre) and do not flag the vector; the CIC restarts on the next
+ *   buffer, the store begins at its 4th CIC output, so the stored samples
+ *   have no gap unless a buffer is lost during the capture (then the vector
+ *   carries fv::G_DROP);
+ * - capture slice (park - locate, at most kStoreN samples): the engine's
+ *   front over each block, stage by stage (NCO to the located centre,
+ *   half-bands to >= 4 x the located width; Engine::capture_block) into a
+ *   store of int8 I/Q at the working rate;
+ * - R = 2 with half-bands is beyond the M4 in real time (94-110 % measured),
+ *   so it is never run: a located signal ends the park after locate with a
+ *   re-park request (repark_r(): the R its working rate needs; the M0 parks
+ *   again there, centred on the located centre), nothing located is
+ *   captured at the full 500 kS/s (no half-band);
  * - finish() (once, after done(); input no longer read): every measurement
  *   from the stored samples (Engine::measure, then Engine::confirm with the
  *   request's confirm list over the same samples) and the vector.
- * So the measured stretch is min(park - locate, kStoreN / fs_w): the
- * store's 8,768 samples are ~281 ms at a 31.25 kS/s working rate, ~140 ms
- * at 62.5 kS/s, ~70 ms at 125 kS/s, ~18 ms at 500 kS/s. */
+ * So the measured stretch is min(park - locate, kStoreN / fs_w): with a
+ * 600 ms park (100 ms locate) 500 ms at working rates up to 31.25 kS/s,
+ * ~299 ms at 62.5 kS/s, ~150 ms at 125 kS/s, ~75 ms at 250 kS/s, ~37 ms at
+ * 500 kS/s. */
 class Park {
+    /* the block holds integers between the two passes of feed_t */
+    typedef int32_t __attribute__((may_alias)) aint32;
+
    public:
     static constexpr uint32_t kMinMs = 100;
     static constexpr uint32_t kMaxMs = 2000;
     static constexpr uint32_t kRMin = 2;
     static constexpr uint32_t kRMax = 32;
-    static constexpr uint32_t kStoreN = 8768; /* working-rate samples (int8 I/Q): the Park within 46,000 bytes */
+    /* working-rate samples (int8 I/Q, 37,376 bytes): PSDX's heap had 35,080
+     * bytes free with 8,768 (measured), so ~15 KB stay free */
+    static constexpr uint32_t kStoreN = 18688;
+    static constexpr int kBlk = 256;      /* CIC outputs a block: one DMA buffer (2048 samples) at R = 2 */
+    static constexpr int kWorkSteps = 1;  /* locate job pieces after each buffer (14 a frame; a frame takes >= 16 buffers) */
+    static_assert(2 * kStoreN >= (Engine::kFft + kBlk) * sizeof(cpx), "locate's second frame and block live in the store");
 
     SIGDET_MS_COLD void begin(const fv::MeasureRequest& req) {
         tag_ = req.tag;
@@ -2865,21 +3028,23 @@ class Park {
         c.fs = 1000000.0f / static_cast<float>(r_);
         c.expect_s = static_cast<float>(ms_ - loc) * 1e-3f;
         c.cic_r = r_;
-        /* locate's transforms within the M4's budget: every frame up to
-         * 125 kS/s, one in two at 250 kS/s, one in four at 500 kS/s */
+        /* locate's transforms: every frame up to 125 kS/s, one in two at
+         * 250 kS/s, one in four at 500 kS/s */
         c.locate_skip = r_ <= 2 ? 3 : (r_ <= 4 ? 1 : 0);
         /* the descriptor only from a request of this layout (an older one has none) */
         if (req.version == fv::kRequestVersion) c.art.decode(req.art);
         c.conf.decode(req);
         eng_.configure(c);
+        eng_.set_locate_frame2(st_.f);
         eng_.begin_locate();
         n_ = 0;
-        dec4_ = 0;
-        ia1_ = ia2_ = ia3_ = ib1_ = ib2_ = ib3_ = 0;
-        za1_ = za2_ = za3_ = zb1_ = zb2_ = zb3_ = 0;
-        capture_ = false;
+        cic_reset();
+        loc_left_ = n_loc_ > 3 ? n_loc_ - 3 : 1;
+        cap_left_ = 0;
+        capture_ = armed_ = switch_ = false;
         nst_ = cap_n_ = 0;
-        sat_ = clip_ = drops_ = 0;
+        sat_ = clip_ = drops_ = drops_pre_ = 0;
+        repark_r_ = 0;
         scale_ = 1.0f;
         done_ = false;
     }
@@ -2892,25 +3057,17 @@ class Park {
         else
             feed_t<false>(iq, count / 4);
     }
-    /* One CIC output sample (also the host tests' input). The first 3 are
-     * the CIC's start-up: not used. */
-    SIGDET_MS_NOINLINE void push(float i, float q) {
-        if (done_) return;
-        const uint32_t n = n_++;
-        if (n < 3) return;
-        if (!capture_) {
-            eng_.push_locate({i, q});
-            if (n + 1 == n_loc_) start_capture();
-        } else {
-            cpx y;
-            if (eng_.capture({i, q}, y)) store(y);
-            if (nst_ >= cap_n_ || n + 1 >= n_end_) done_ = true;
-        }
-    }
 
-    /* input buffers the M4 did not handle during the park (the processor's
-     * DMA counter): the vector is flagged fv::G_DROP */
-    void note_drops(uint32_t n) { drops_ += n; }
+    /* the capture is set up and its first buffer not fed yet: input buffers
+     * lost from here on are inside the stored stretch */
+    bool capture_armed() const { return armed_; }
+    /* input buffers the M4 did not handle (the processor's DMA counter):
+     * before the store began (locate, the switch: counted, harmless) and
+     * during the capture (the vector is flagged fv::G_DROP) */
+    void note_drops(uint32_t pre, uint32_t in_store) {
+        drops_pre_ = pre;
+        drops_ = in_store;
+    }
 
     bool done() const { return done_; }
     uint32_t r() const { return r_; }
@@ -2921,15 +3078,23 @@ class Park {
     uint32_t clip() const { return clip_; }
     uint32_t saturated() const { return sat_; }
     uint32_t drops() const { return drops_; }
+    uint32_t drops_pre() const { return drops_pre_; }
+    /* != 0: nothing was captured; park again at this R, centred on the
+     * vector's centre_hz (the M0 asks for a width of 250 kHz / R) */
+    uint32_t repark_r() const { return repark_r_; }
     const Engine& engine() const { return eng_; }
 
     /* The measurement (once, after done()) and the vector. */
     SIGDET_MS_COLD void finish(fv::FeatureVector& v) {
+        if (repark_r_) {
+            eng_.pack_located(tag_, v);
+            return;
+        }
         eng_.set_expect_s(static_cast<float>(nst_) / eng_.fs_w());
         /* rounding to int8: 1/12 LSB^2 a component, white */
         eng_.set_quant_noise(1.0f / (6.0f * scale_ * scale_));
         const float inv = 1.0f / scale_;
-        const int8_t* st = st_;
+        const int8_t* st = st_.b;
         auto src = [st, inv](uint32_t k) { return cpx{static_cast<float>(st[2 * k]) * inv, static_cast<float>(st[2 * k + 1]) * inv}; };
         eng_.measure(src, nst_);
         eng_.confirm(src, nst_);
@@ -2938,13 +3103,18 @@ class Park {
     }
 
    private:
-    /* n4 4-sums: an inner loop of the R 4-sums of one CIC output (~19
-     * instructions each: two word loads, the 4-sum, six integrators, the
-     * loop), then the combs, a clip check on that output's last word pair
-     * (one in R), and the sample to push() */
+    /* n4 4-sums in two passes over the buffer. 1: the integrators (an inner
+     * loop of the R 4-sums of one output, ~16 instructions each: two word
+     * loads, the 4-sum, six integrators), at each output its third
+     * integrators into the block (as integers) and the clip check on its
+     * last word pair; 2 (flush): the combs, in place, into float samples,
+     * and the block to its slice. Then the work between buffers. */
     template <bool up>
     void feed_t(const int8_t* iq, size_t n4) {
         if (done_) return;
+        blk_ = capture_ ? eng_.capture_buf() : st_.f + Engine::kFft;
+        cap_ = capture_;
+        nraw_ = 0;
         uint32_t ia1 = ia1_, ia2 = ia2_, ia3 = ia3_, ib1 = ib1_, ib2 = ib2_, ib3 = ib3_;
         uint32_t dec = dec4_;
         const uint32_t R = r_;
@@ -2968,33 +3138,101 @@ class Park {
             }
             if (dec < R) break; /* the buffer ended inside an output */
             dec = 0;
-            {
-                uint32_t w0, w1;
-                std::memcpy(&w0, iq - 8, 4);
-                std::memcpy(&w1, iq - 4, 4);
-                const uint32_t h = near_full(w0) | (near_full(w1) >> 1); /* |x| >= 120 */
-                if (h) clip_ += popcount32(h);
-            }
-            const uint32_t a1 = ia3 - za1_, a2 = a1 - za2_, a3 = a2 - za3_;
-            za1_ = ia3;
-            za2_ = a1;
-            za3_ = a2;
-            const uint32_t b1 = ib3 - zb1_, b2 = b1 - zb2_, b3 = b2 - zb3_;
-            zb1_ = ib3;
-            zb2_ = b1;
-            zb3_ = b2;
-            push(static_cast<float>(static_cast<int32_t>(a3)) * cic_scale_, static_cast<float>(static_cast<int32_t>(b3)) * cic_scale_);
-            if (done_) break;
+            if (!put(ia3, ib3, iq)) break;
         }
         ia1_ = ia1, ia2_ = ia2, ia3_ = ia3, ib1_ = ib1, ib2_ = ib2, ib3_ = ib3;
         dec4_ = dec;
+        if (nraw_ && !done_ && !switch_) flush();
+        if (cap_) armed_ = false;
+        if (switch_) {
+            switch_ = false;
+            start_capture(); /* between buffers; the capture starts on the next one */
+        } else if (!capture_ && !done_) {
+            eng_.locate_work(kWorkSteps);
+        }
+    }
+
+    /* one output's third integrators into the block (end: just past its
+     * last 4-sum's input; the clip check on that word pair); a full block is
+     * flushed. false: stop reading this buffer (done, or locate ended). Out
+     * of line, so the 4-sum loop keeps its integrators in registers. */
+    SIGDET_MS_NOINLINE bool put(uint32_t ia3, uint32_t ib3, const int8_t* end) {
+        uint32_t w0, w1;
+        std::memcpy(&w0, end - 8, 4);
+        std::memcpy(&w1, end - 4, 4);
+        const uint32_t h = near_full(w0) | (near_full(w1) >> 1); /* |x| >= 120 */
+        if (h) clip_ += popcount32(h);
+        aint32* raw = reinterpret_cast<aint32*>(blk_) + 2 * nraw_;
+        raw[0] = static_cast<int32_t>(ia3);
+        raw[1] = static_cast<int32_t>(ib3);
+        if (++nraw_ < kBlk) return true;
+        flush();
+        return !done_ && !switch_;
+    }
+
+    /* pass 2: the block's nraw_ outputs (third integrators) -> the combs
+     * (with the start-up skip) -> float samples in place (output o is
+     * written over the slot of integrator pair j >= o, after it was read)
+     * -> the slice */
+    SIGDET_MS_NOINLINE void flush() {
+        cpx* const blk = blk_;
+        const int m = nraw_;
+        nraw_ = 0;
+        const aint32* raw = reinterpret_cast<const aint32*>(blk);
+        uint32_t za1 = za1_, za2 = za2_, za3 = za3_, zb1 = zb1_, zb2 = zb2_, zb3 = zb3_;
+        const float sc = cic_scale_;
+        int o = 0, j = 0;
+        n_ += static_cast<uint32_t>(m);
+        for (; j < m && skip_; ++j, --skip_) { /* the CIC's start-up */
+            const uint32_t ia3 = static_cast<uint32_t>(raw[2 * j]), ib3 = static_cast<uint32_t>(raw[2 * j + 1]);
+            const uint32_t a1 = ia3 - za1, a2 = a1 - za2, b1 = ib3 - zb1, b2 = b1 - zb2;
+            za1 = ia3, za2 = a1, za3 = a2, zb1 = ib3, zb2 = b1, zb3 = b2;
+        }
+        for (; j < m; ++j) {
+            const uint32_t ia3 = static_cast<uint32_t>(raw[2 * j]), ib3 = static_cast<uint32_t>(raw[2 * j + 1]);
+            const uint32_t a1 = ia3 - za1, a2 = a1 - za2, a3 = a2 - za3;
+            const uint32_t b1 = ib3 - zb1, b2 = b1 - zb2, b3 = b2 - zb3;
+            za1 = ia3, za2 = a1, za3 = a2, zb1 = ib3, zb2 = b1, zb3 = b2;
+            blk[o++] = {static_cast<float>(static_cast<int32_t>(a3)) * sc, static_cast<float>(static_cast<int32_t>(b3)) * sc};
+        }
+        za1_ = za1, za2_ = za2, za3_ = za3, zb1_ = zb1, zb2_ = zb2, zb3_ = zb3;
+        if (o) slice(blk, o, cap_);
+    }
+
+    /* a block of CIC outputs to the slice it belongs to (one copy for both shift directions) */
+    SIGDET_MS_NOINLINE void slice(cpx* blk, int nb, bool cap) {
+        if (!cap) {
+            const int k = static_cast<uint32_t>(nb) < loc_left_ ? nb : static_cast<int>(loc_left_);
+            eng_.locate_block(blk, k);
+            loc_left_ -= static_cast<uint32_t>(k);
+            if (!loc_left_) switch_ = true;
+            return;
+        }
+        const int k = static_cast<uint32_t>(nb) < cap_left_ ? nb : static_cast<int>(cap_left_);
+        cap_left_ -= static_cast<uint32_t>(k);
+        const int m = eng_.capture_block(blk, k);
+        for (int j = 0; j < m && nst_ < cap_n_; ++j) store(blk[j]);
+        if (nst_ >= cap_n_ || !cap_left_) done_ = true;
     }
 
     SIGDET_MS_COLD void start_capture() {
         eng_.end_locate();
+        if (r_ == 2 && eng_.stages() > 0) {
+            if (eng_.located()) {
+                /* the R whose CIC rate is the working rate (>= 4: the next park does not come back here) */
+                uint32_t r = kRMax;
+                while (r > 4 && 1000000.0f / static_cast<float>(r) < eng_.fs_w()) r >>= 1;
+                repark_r_ = r;
+                done_ = true;
+                return;
+            }
+            eng_.limit_stages(0);
+        }
         const float fs_w = eng_.fs_w();
         uint32_t n = static_cast<uint32_t>(fs_w * static_cast<float>(ms_ - loc_ms_) * 1e-3f);
         cap_n_ = n < kStoreN ? n : kStoreN;
+        if (!cap_n_) cap_n_ = 1;
+        cap_left_ = n_end_ > n_loc_ ? n_end_ - n_loc_ : 1;
         /* int8 scale: the receiver's noise at ~4 LSB rms a component (its own
          * quantisation then adds 0.5 %), at most 24 LSB rms for the whole
          * working band (14 dB to full scale) */
@@ -3004,19 +3242,26 @@ class Park {
         if (sc2 < sc) sc = sc2;
         scale_ = sc;
         eng_.begin_capture();
-        capture_ = true;
+        cic_reset();
+        capture_ = armed_ = true;
+    }
+
+    void cic_reset() {
+        ia1_ = ia2_ = ia3_ = ib1_ = ib2_ = ib3_ = 0;
+        za1_ = za2_ = za3_ = zb1_ = zb2_ = zb3_ = 0;
+        dec4_ = 0;
+        skip_ = 3;
     }
 
     void store(cpx y) {
-        if (nst_ >= kStoreN) return;
         int32_t re = iround(y.re * scale_), im = iround(y.im * scale_);
         if (re > 127 || re < -127 || im > 127 || im < -127) {
             ++sat_;
             re = clampi(re, -127, 127);
             im = clampi(im, -127, 127);
         }
-        st_[2 * nst_] = static_cast<int8_t>(re);
-        st_[2 * nst_ + 1] = static_cast<int8_t>(im);
+        st_.b[2 * nst_] = static_cast<int8_t>(re);
+        st_.b[2 * nst_ + 1] = static_cast<int8_t>(im);
         ++nst_;
     }
 
@@ -3033,18 +3278,27 @@ class Park {
         return n;
     }
 
-    Engine eng_{};
+    /* the per-output state first (small offsets from this: one load each) */
+    cpx* blk_{nullptr}; /* this buffer's block */
+    int nraw_{0};       /* outputs in it */
+    bool cap_{false};   /* this buffer belongs to the capture */
     uint8_t tag_{0};
     bool done_{true};
-    bool capture_{false};
+    bool capture_{false}, armed_{false}, switch_{false};
     uint32_t ms_{0}, loc_ms_{0}, r_{kRMax}, n_loc_{0}, n_end_{0}, n_{0};
+    uint32_t loc_left_{0}, cap_left_{0}, skip_{3};
     float cic_scale_{1.0f / 32768.0f};
     float scale_{1.0f};
-    uint32_t nst_{0}, cap_n_{0}, sat_{0}, clip_{0}, drops_{0};
+    uint32_t nst_{0}, cap_n_{0}, sat_{0}, clip_{0}, drops_{0}, drops_pre_{0}, repark_r_{0};
     uint32_t dec4_{0};
     uint32_t ia1_{0}, ia2_{0}, ia3_{0}, ib1_{0}, ib2_{0}, ib3_{0};
     uint32_t za1_{0}, za2_{0}, za3_{0}, zb1_{0}, zb2_{0}, zb3_{0};
-    int8_t st_[2 * kStoreN]{};
+    Engine eng_{};
+    /* the store; during locate also the second frame and the block buffer */
+    union Store {
+        int8_t b[2 * kStoreN];
+        cpx f[2 * kStoreN / sizeof(cpx)];
+    } st_{};
 };
 
 }  // namespace ms
