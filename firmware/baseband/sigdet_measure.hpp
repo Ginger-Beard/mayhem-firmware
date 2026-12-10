@@ -48,6 +48,13 @@
  * - Every analysis temporary of the PC core that was on the stack (7 KB in
  *   analyse_blocks) lives in the PSD frame and transition frame buffers,
  *   which are dead once a phase ends: the baseband thread has a 4 KB stack.
+ * - Device artefacts (the receiver's own lines: LO line, clock harmonics,
+ *   the USB-frame comb) come with the request (fv::ArtefactSpec, decoded to
+ *   Artefacts below) and are used as the PC core uses its ArtefactSet: RF
+ *   lines masked in the spectra and notched in time, the LO line's complex
+ *   mean removed, blind symbol-rate candidates on a mod line dropped. The
+ *   PC's uses in M8 (lags), M10 (demodulated tones) and confirm come with
+ *   those measurements (TODO markers where they go).
  *
  * Header only, no ChibiOS, no heap, float only, no libm. */
 
@@ -150,6 +157,61 @@ struct Result {
     SyncRes cs[fv::kMaxSync]{};
 };
 
+/* The park's device-artefact descriptor: fv::ArtefactSpec decoded to float,
+ * with the PC core's ArtefactSet queries (sigid_artefacts.hpp). */
+struct Artefacts {
+    struct Rf {
+        float hz;      /* input axis: Hz from the park frequency */
+        float half_hz; /* half width of the masked region (plus a bin) */
+    };
+    struct Mod {
+        float base_hz; /* fundamental */
+        float tol_hz;  /* harmonic k: k x tol_hz (plus the measurement's resolution) */
+        float kmax;    /* harmonics 1..kmax */
+    };
+    uint8_t nrf{0}, nmod{0};
+    bool remove_dc{false};
+    float dc_half_hz{0.0f};
+    Rf rf[fv::kArtRf]{};
+    Mod mod[fv::kArtMod]{};
+
+    bool empty() const { return nrf == 0 && nmod == 0 && !remove_dc; }
+
+    /* false (and empty) for a version or count this build does not know */
+    SIGDET_MS_COLD bool decode(const fv::ArtefactSpec& a) {
+        *this = Artefacts{};
+        if (a.version != fv::kArtVersion || a.nrf > fv::kArtRf || a.nmod > fv::kArtMod) return false;
+        for (int i = 0; i < a.nrf; ++i)
+            rf[i] = {static_cast<float>(fv::art_rf_hz(a.rf[i])), static_cast<float>(fv::art_rf_half(a.rf[i]))};
+        for (int i = 0; i < a.nmod; ++i)
+            mod[i] = {static_cast<float>(fv::art_mod_chz(a.mod_base[i])) / 100.0f, static_cast<float>(a.mod_tol[i]) / 100.0f,
+                      static_cast<float>(fv::art_mod_kmax(a.mod_base[i]) ? fv::art_mod_kmax(a.mod_base[i]) : 1)};
+        nrf = a.nrf;
+        nmod = a.nmod;
+        remove_dc = (a.flags & fv::ART_DC) != 0;
+        dc_half_hz = static_cast<float>(a.dc_half_hz);
+        return true;
+    }
+    /* input-axis frequency f inside an RF line (bin: the spectrum's bin) */
+    SIGDET_MS_COLD bool rf_hit(float f, float bin) const {
+        for (int i = 0; i < nrf; ++i)
+            if (std::fabs(f - rf[i].hz) <= rf[i].half_hz + bin) return true;
+        return remove_dc && std::fabs(f) <= (dc_half_hz > bin ? dc_half_hz : bin);
+    }
+    /* modulation-axis frequency f on a mod line's harmonic (res: the measurement's resolution) */
+    SIGDET_MS_COLD bool mod_hit(float f, float res) const {
+        if (!(f > 0.0f)) return false;
+        for (int i = 0; i < nmod; ++i) {
+            const float b = mod[i].base_hz;
+            const float k = fround(f / b);
+            if (k < 1.0f || k > mod[i].kmax) continue;
+            if (std::fabs(f - k * b) <= k * mod[i].tol_hz + res) return true;
+        }
+        return false;
+    }
+    /* TODO(M8): lag_hit() (a blind ACF lag at 1..16 periods of a mod line) with the blind lags */
+};
+
 class Engine {
    public:
     static constexpr int kFft = 1024;   /* PSD frames (adaptive, <=), locate */
@@ -158,7 +220,9 @@ class Engine {
     static constexpr int kHist = 128;
     static constexpr int kChTaps = 31;  /* channel filter */
     static constexpr int kFramePk = 256;
-    static constexpr int kMaxStages = 4; /* half-bands after the CIC */
+    /* half-bands after the CIC: 500 kS/s (R = 2) to a 3.9 kS/s working rate
+     * (the next would be under min_fs_w), as the PC core's cascade does */
+    static constexpr int kMaxStages = 7;
     static constexpr int kNFft = 2 * kBaud; /* scratch floats (the PC core's max transform) */
     static constexpr uint16_t kGroups = fv::G_SPEC | fv::G_DISC | fv::G_BAUD | fv::G_BLOCKS | fv::G_FAMILY;
 
@@ -167,6 +231,7 @@ class Engine {
         float min_fs_w = 2000.0f; /* lowest working rate */
         float expect_s = 1.0f;   /* expected length of the measure phase (sizes frames and blocks) */
         uint32_t cic_r = 0;      /* device input: CIC decimation of the 1 Msps 4-sums, droop equalised; 0 none */
+        Artefacts art{};         /* the receiver's own lines; empty = none */
     };
 
     void configure(const Config& c) {
@@ -179,17 +244,34 @@ class Engine {
     bool located() const { return loc_.found; }
 
     /* ---------------------------------------------------------------- locate */
-    void begin_locate() {
+    SIGDET_MS_COLD void begin_locate() {
         phase_ = LOCATE;
         n_psd_ = kFft;
         psd_reset();
         loc_pow_.reset();
+        loc_re_.reset();
+        loc_im_.reset();
         loc_n_ = 0;
+        dc_iq_ = {0.0f, 0.0f};
+        /* RF artefact lines inside the input band: adaptive notches (a clock
+         * harmonic left in the time-domain stream after the spectral mask
+         * reaches the discriminator, envelope and rate features) */
+        nnotch_ = 0;
+        for (int i = 0; i < cfg_.art.nrf && nnotch_ < fv::kArtNotch; ++i)
+            if (std::fabs(cfg_.art.rf[i].hz) < 0.49f * cfg_.fs) {
+                notch_[nnotch_].rot.set(cfg_.art.rf[i].hz, cfg_.fs);
+                notch_[nnotch_].m = {0.0f, 0.0f};
+                notch_[nnotch_].first = true;
+                ++nnotch_;
+            }
     }
 
     SIGDET_MS_NOINLINE void push(cpx x) {
         if (phase_ == LOCATE) {
+            if (nnotch_) x = notch(x);
             loc_pow_.add(cmag2(x));
+            loc_re_.add(x.re);
+            loc_im_.add(x.im);
             ++loc_n_;
             psd_push(x);
         } else if (phase_ == MEASURE) {
@@ -204,12 +286,19 @@ class Engine {
         const int n = n_psd_;
         const float bin = cfg_.fs / static_cast<float>(n);
         const float mean_pow = loc_n_ ? loc_pow_.sum() / static_cast<float>(loc_n_) : 0.0f;
-        g_ = mean_pow > 1e-30f ? 1.0f / std::sqrt(mean_pow) : 1.0f;
+        /* the LO line (device artefact): the complex mean of the input, removed before the NCO */
+        if (cfg_.art.remove_dc && loc_n_)
+            dc_iq_ = {loc_re_.sum() / static_cast<float>(loc_n_), loc_im_.sum() / static_cast<float>(loc_n_)};
+        else
+            dc_iq_ = {0.0f, 0.0f};
+        const float pdc = cmag2(dc_iq_);
+        g_ = mean_pow - pdc > 1e-30f ? 1.0f / std::sqrt(mean_pow - pdc) : 1.0f;
         centred_psd(n, 0.0f, bin);
         /* the whole input band minus its outer 2 % (device: 10 %, where the
          * CIC's droop and aliasing are largest) */
         const int edge = static_cast<int>((cfg_.cic_r ? 0.10f : 0.02f) * static_cast<float>(n));
         analyse_band(n, edge, n - edge, psd_frames_, loc_);
+        mask_fill(n, loc_.floor);
         float obw, centre;
         if (loc_.found) {
             const float f1 = idx_freq(loc_.k1, n, bin, 0.0f) - 0.5f * bin;
@@ -251,6 +340,9 @@ class Engine {
         nblk_ = 0;
         blk_cnt_ = 0;
         blk_acc_ = 0;
+        /* the filters' start-up transient (half-band cascade + channel filter,
+         * from zero state) is not a burst */
+        blk_skip_ = 2 * kChTaps + 64;
         nw_ = loc_floor_norm_ * fs_w_ / cfg_.fs;
         if (!(nw_ > 1e-12f)) nw_ = 1e-12f;
         ch_design();
@@ -349,8 +441,16 @@ class Engine {
     Decimator<kMaxStages> dec_{};
 
     /* locate */
-    Acc loc_pow_{};
+    Acc loc_pow_{}, loc_re_{}, loc_im_{};
     uint32_t loc_n_{0};
+    cpx dc_iq_{0, 0}; /* the LO line removed in front() (Artefacts::remove_dc) */
+    struct Notch {
+        Nco rot;
+        cpx m{0, 0};
+        bool first = true;
+    };
+    Notch notch_[fv::kArtNotch]{};
+    int nnotch_{0};
     BandInfo loc_{}, ms_{};
     float loc_obw_{1.0f}, loc_floor_norm_{0.0f};
 
@@ -364,6 +464,7 @@ class Engine {
         float sm_[kHist];
     };
     float pc_[kFft]{}; /* the PSD accumulator, centred in place into the analysed spectrum */
+    uint32_t msk_[kFft / 32]{}; /* bins on an RF artefact line (the PC core's !valid_) */
     float framepk_[kFramePk]{};
     int nframepk_{0};
     cpx amc_{0, 0};
@@ -378,7 +479,7 @@ class Engine {
 
     /* blocks */
     uint8_t blk_[kBlocks]{};
-    int nblk_{0}, blk_len_{1}, blk_cnt_{0};
+    int nblk_{0}, blk_len_{1}, blk_cnt_{0}, blk_skip_{0};
     float blk_acc_{0};
 
     /* gate */
@@ -470,15 +571,32 @@ class Engine {
             pc_[i] = pc_[i + n / 2];
             pc_[i + n / 2] = t;
         }
+        const bool art = cfg_.art.nrf || cfg_.art.remove_dc;
+        std::memset(msk_, 0, sizeof(msk_));
         for (int i = 0; i < n; ++i) {
             float v = pc_[i] * norm;
+            const float f = idx_freq(i, n, bin, centre);
             if (cfg_.cic_r) {
-                const float h2 = droop2(idx_freq(i, n, bin, centre));
+                const float h2 = droop2(f);
                 v /= h2 > 1e-3f ? h2 : 1e-3f;
             }
             pc_[i] = v;
+            if (art && cfg_.art.rf_hit(f, bin)) msk_[i >> 5] |= 1u << (i & 31);
         }
     }
+
+    /* a bin that carries content (not on an RF artefact line) */
+    bool vbin(int i) const { return ((msk_[i >> 5] >> (i & 31)) & 1u) == 0u; }
+
+    /* device artefacts: masked bins (excluded from the floor and band by
+     * vbin) read as the floor afterwards, so the later users of pc_ (y^1
+     * line, peaks, carrier comb, edges, envelope noise) do not see the line */
+    SIGDET_MS_COLD void mask_fill(int n, float floor) {
+        if (cfg_.art.empty()) return;
+        for (int i = 0; i < n; ++i)
+            if (!vbin(i)) pc_[i] = floor;
+    }
+    bool mod_masked(float f, float res) const { return cfg_.art.nmod && cfg_.art.mod_hit(f, res); }
 
     /* Floor (with the pedestal test), occupied band (99 % of the excess), SNR. */
     SIGDET_MS_COLD void analyse_band(int n, int lo, int hi, int frames, BandInfo& b, float hint = 0.0f) {
@@ -487,14 +605,14 @@ class Engine {
         b.hi = hi;
         int nv = 0;
         for (int i = lo; i < hi; ++i)
-            if (pc_[i] > 0.0f) scratch_[nv++] = pc_[i];
+            if (vbin(i) && pc_[i] > 0.0f) scratch_[nv++] = pc_[i];
         if (nv < 8) return;
         const float F = static_cast<float>(frames > 0 ? frames : 1);
         const float q30 = select_kth(scratch_, nv, static_cast<int>(0.30f * static_cast<float>(nv)));
         float floor = q30 / gamma_q(F, -0.524f);
         int ne = 0;
         for (int i = lo; i < hi; ++i)
-            if (pc_[i] > 8.0f * floor) scratch_[ne++] = pc_[i];
+            if (vbin(i) && pc_[i] > 8.0f * floor) scratch_[ne++] = pc_[i];
         if (ne >= nv / 4 && ne >= 16) {
             const float e30 = select_kth(scratch_, ne, static_cast<int>(0.30f * static_cast<float>(ne)));
             const float e70 = select_kth(scratch_, ne, static_cast<int>(0.70f * static_cast<float>(ne)));
@@ -503,6 +621,7 @@ class Engine {
             if (e70 / (e30 > 1e-30f ? e30 : 1e-30f) <= 1.6f * spread) {
                 float above = 0.0f, all = 0.0f;
                 for (int i = lo; i < hi; ++i) {
+                    if (!vbin(i)) continue;
                     const float x = pc_[i] - ped;
                     if (x > 0.0f) all += x;
                     if (pc_[i] > 6.0f * ped) above += x;
@@ -519,6 +638,7 @@ class Engine {
         float total = 0.0f;
         int kp = -1;
         for (int i = lo; i < hi; ++i) {
+            if (!vbin(i)) continue;
             if (pc_[i] > thr) total += pc_[i] - thr;
             if (kp < 0 || pc_[i] > pc_[kp]) kp = i;
         }
@@ -528,7 +648,7 @@ class Engine {
         float c = 0.0f;
         int k1 = lo, k2 = hi - 1;
         for (int i = lo; i < hi; ++i) {
-            if (pc_[i] > thr) c += pc_[i] - thr;
+            if (vbin(i) && pc_[i] > thr) c += pc_[i] - thr;
             if (c >= 0.005f * total) {
                 k1 = i;
                 break;
@@ -536,7 +656,7 @@ class Engine {
         }
         c = 0.0f;
         for (int i = hi - 1; i >= lo; --i) {
-            if (pc_[i] > thr) c += pc_[i] - thr;
+            if (vbin(i) && pc_[i] > thr) c += pc_[i] - thr;
             if (c >= 0.005f * total) {
                 k2 = i;
                 break;
@@ -546,7 +666,8 @@ class Engine {
         b.k1 = k1;
         b.k2 = k2;
         float sig = 0.0f;
-        for (int i = k1; i <= k2; ++i) sig += pc_[i] - floor;
+        for (int i = k1; i <= k2; ++i)
+            if (vbin(i)) sig += pc_[i] - floor;
         const float nb = static_cast<float>(k2 - k1 + 1);
         b.snr_db = db10(sig > 0 ? sig / (floor * nb) : 1e-30f);
         b.found = true;
@@ -613,10 +734,33 @@ class Engine {
     }
 
     void front(cpx x) {
-        const cpx v = nco_.mix(cscale(x, g_));
+        if (nnotch_) x = notch(x);
+        const cpx v = nco_.mix(cscale({x.re - dc_iq_.re, x.im - dc_iq_.im}, g_));
         cpx y;
         if (!dec_.push(v, y)) return;
         proc_measure(y);
+    }
+
+    /* one-pole LMS notch per RF artefact line: m tracks the line's complex
+     * amplitude (x rotated down by its nominal frequency; mu = 1/1024 follows
+     * offsets up to ~mu fs / 2 pi, -3 dB width ~mu fs / pi). ~30 flops a line
+     * an input sample. */
+    SIGDET_MS_NOINLINE cpx notch(cpx x) {
+        for (int i = 0; i < nnotch_; ++i) {
+            Notch& q = notch_[i];
+            const cpx w = q.rot.mix({1.0f, 0.0f}); /* e^{-j w n} */
+            const cpx b = cmul(x, w);
+            if (q.first) {
+                q.m = b;
+                q.first = false;
+            } else {
+                q.m.re += (b.re - q.m.re) * (1.0f / 1024.0f);
+                q.m.im += (b.im - q.m.im) * (1.0f / 1024.0f);
+            }
+            const cpx l = cmulc(q.m, w); /* m e^{+j w n} */
+            x = {x.re - l.re, x.im - l.im};
+        }
+        return x;
     }
 
     void disc_reset() {
@@ -679,16 +823,21 @@ class Engine {
         const bool on = gate(p);
         ++n_tot_;
         if (on) ++n_on_;
-        /* blocks: u8 log power, 8 steps an octave, noise at 128 */
-        blk_acc_ += p;
-        if (++blk_cnt_ >= blk_len_) {
-            if (nblk_ < kBlocks) {
-                const float r = blk_acc_ / (static_cast<float>(blk_cnt_) * nw_ * ch_g2_);
-                const float v = 128.0f + 8.0f * flog2(r > 1e-12f ? r : 1e-12f);
-                blk_[nblk_++] = static_cast<uint8_t>(clampi(iround(v), 0, 255));
+        /* blocks: u8 log power, 8 steps an octave, noise at 128 (after the
+         * filters' start-up) */
+        if (blk_skip_ > 0) {
+            --blk_skip_;
+        } else {
+            blk_acc_ += p;
+            if (++blk_cnt_ >= blk_len_) {
+                if (nblk_ < kBlocks) {
+                    const float r = blk_acc_ / (static_cast<float>(blk_cnt_) * nw_ * ch_g2_);
+                    const float v = 128.0f + 8.0f * flog2(r > 1e-12f ? r : 1e-12f);
+                    blk_[nblk_++] = static_cast<uint8_t>(clampi(iround(v), 0, 255));
+                }
+                blk_acc_ = 0.0f;
+                blk_cnt_ = 0;
             }
-            blk_acc_ = 0.0f;
-            blk_cnt_ = 0;
         }
         /* discriminator */
         const float d = disc_raw(y);
@@ -797,7 +946,7 @@ class Engine {
         if (w > kHalf) return;
         for (int k = 0; k < w; ++k) {
             const float v = pc_[k1 + k] - b.floor;
-            x[k] = v > 0 ? v : 0.0f;
+            x[k] = (vbin(k1 + k) && v > 0) ? v : 0.0f;
         }
         float* r = scratch_ + kHalf;
         const int mmax = w / 3;
@@ -864,6 +1013,7 @@ class Engine {
         const int half = static_cast<int>(0.35f * static_cast<float>(n));
         const int lo = n / 2 - half, hi = n / 2 + half;
         analyse_band(n, lo, hi, psd_frames_, ms_, nw_);
+        mask_fill(n, ms_.floor);
         F.floor_db = db10(ms_.floor / (g_ * g_));
         if (!ms_.found) {
             F.snr_db = ms_.total > 0 ? db10(ms_.total / (ms_.floor * 4.0f)) : -30.0f;
@@ -879,6 +1029,7 @@ class Engine {
         const float pk = pc_[b.kp];
         int a3 = b.kp, z3 = b.kp, a20 = b.kp, z20 = b.kp;
         for (int i = lo; i < hi; ++i) {
+            if (!vbin(i)) continue;
             if (pc_[i] >= 0.5f * pk) {
                 if (i < a3) a3 = i;
                 if (i > z3) z3 = i;
@@ -895,6 +1046,7 @@ class Engine {
         int cnt = 0;
         const float mid = 0.5f * static_cast<float>(b.k1 + b.k2);
         for (int i = b.k1; i <= b.k2; ++i) {
+            if (!vbin(i)) continue;
             float e = pc_[i] - fl;
             if (e < 1e-3f * (pk - fl)) e = 1e-3f * (pk - fl);
             lg.add(fln(e));
@@ -934,7 +1086,7 @@ class Engine {
         }
         for (int i = lo; i < hi; ++i) {
             const float a = pc_[i > lo ? i - 1 : i], c = pc_[i < hi - 1 ? i + 1 : i];
-            scratch_[i] = 0.25f * a + 0.5f * pc_[i] + 0.25f * c;
+            scratch_[i] = vbin(i) ? 0.25f * a + 0.5f * pc_[i] + 0.25f * c : 0.0f;
         }
         PeakIdx pk_[16];
         const int np = find_peaks(scratch_, lo, hi, 10.0f * fl, 2.0f, 2, n / 16, pk_, 16);
@@ -1007,11 +1159,25 @@ class Engine {
         };
         const int fl = pct(0.10f), top = pct(0.90f);
         const float blk_ms = 1000.0f * static_cast<float>(blk_len_) / fs_w_;
-        if (top - fl < 16) {
+        /* Noise alone spreads the blocks (short blocks of channel-filtered
+         * noise span 114..137 on an empty channel): a block counts as "on"
+         * only above the 99.9 % quantile of a noise block (a mean of blk_len x
+         * the filter's noise bandwidth independent exponentials; 128 = the
+         * noise floor). */
+        float n_eff = static_cast<float>(blk_len_) * (ch_on_ ? ch_g2_ : 1.0f);
+        if (n_eff < 1.0f) n_eff = 1.0f;
+        const int noise_hi = 128 + iceil(8.0f * flog2(gamma_q(n_eff, 3.09f)));
+        /* Keying means an off state: the off level is noise, or at least
+         * 15 dB (40 steps) under the on level. A modulated envelope that never
+         * goes off (a 1 kHz AM tone at 60 % in a short park) is not a burst
+         * train. */
+        const bool keyed = fl <= noise_hi || top - fl >= 40;
+        if (top - fl < 16 || top <= noise_hi || !keyed) {
             F.duty = 1.0f;
             F.nbursts = 0;
         } else {
-            const int thr = fl + ((top - fl) / 2 > 16 ? (top - fl) / 2 : 16);
+            int thr = fl + ((top - fl) / 2 > 16 ? (top - fl) / 2 : 16);
+            if (thr < noise_hi) thr = noise_hi;
             const float lfl = blk_lin(fl);
             int on = 0, runs = 0;
             int start = -1, last_start = -1, last_end = -1;
@@ -1280,10 +1446,13 @@ class Engine {
                     break;
                 }
                 if (F.obw99_hz > 0 && hz < F.obw99_hz / 70.0f) continue;
+                if (mod_masked(hz, bin)) continue; /* a device artefact line (the USB-frame comb) */
                 c[nc++] = {hz, dbv, static_cast<uint8_t>(which)};
             }
         }
-        if (key_rate_ >= 5.0f && nc < 8) c[nc++] = {key_rate_, 20.0f, 2};
+        if (key_rate_ >= 5.0f && nc < 8 && !mod_masked(key_rate_, bin)) c[nc++] = {key_rate_, 20.0f, 2};
+        /* TODO(confirm, M10, M8): the PC core also drops confirm rates and tones and blind demodulated tones on a mod
+         * line (mod_masked) and blind lags at its periods (lag_hit); they come with those measurements */
         const bool const_env = F.kappa > 0 && F.kappa <= 1.2f;
         auto rank = [&](const Cand& x) { return x.db - (const_env && x.src == 1 ? 6.0f : 0.0f); };
         for (int i = 1; i < nc; ++i) {
@@ -1557,20 +1726,40 @@ class Engine {
         else if (F.pl_db[3] >= kLineT)
             F.psk_order = 8;
         F.pi4 = 0;
-        const bool bursty = F.duty < 0.85f && F.nbursts >= 2;
+        /* On/off keying with duty d leaves ~d of the power in the carrier
+         * line. When the burst rate is resolved by the spectrum and the line
+         * keeps more than 0.4 + 0.6 d, the envelope is modulated, not keyed
+         * (a 1 kHz AM tone at 60 % in a short park) */
+        const bool keyed_ok = !(F.period_ms > 0 && 1000.0f / F.period_ms >= 3.0f * F.bin_hz && F.line_frac > 0.4f + 0.6f * F.duty);
+        const bool bursty = F.duty < 0.85f && F.nbursts >= 2 && keyed_ok;
         float side_db = -99.0f;
         for (int i = 1; i < F.npeaks; ++i)
             if (F.peaks[i].db - F.peaks[0].db > side_db) side_db = F.peaks[i].db - F.peaks[0].db;
-        const bool chirp = (F.chirp_ok && F.chirp_span_hz >= 0.4f * F.obw99_hz) ||
+        /* A fast chirp sweeps a good part of its width while it is on:
+         * |slope| x on-time >= 0.4 x width (the delay-multiply angle of an OOK
+         * pulse train is not a chirp). TODO(M9): chirp_ok, chirp_slope and the
+         * delay-multiply span come with the fast-chirp measurement; until then
+         * only the slow sweep can call a chirp. */
+        const float t_on = (bursty && F.burst_ms > 0) ? 1e-3f * F.burst_ms : F.dur_s;
+        const bool chirp = (F.chirp_ok && F.chirp_span_hz >= 0.4f * F.obw99_hz && std::fabs(F.chirp_slope) * t_on >= 0.4f * F.obw99_hz) ||
                            (F.sweep_frac >= 0.7f && std::fabs(F.sweep_slope) * F.dur_s >= 0.5f * F.obw99_hz &&
                             F.obw99_hz > 8.0f * F.bin_hz);
-        /* M8 is not measured yet: no cyclic-prefix lag */
-        const bool acf_peak = false, acf_strong = false;
+        /* TODO(M8): no cyclic-prefix lag yet. With the blind lags come the PC
+         * core's OFDM lag rules: lag x width >= 12 (an empty pass band and its
+         * ripple correlate at 2-8), no envelope series (three lags at 1, 2,
+         * 3-4 x a period of comparable strength: acf_series), not a whole
+         * multiple of a strong symbol period. */
+        const bool acf_peak = false, acf_strong = false, acf_series = false;
         uint8_t fam;
-        const bool ofdm_like = acf_peak && (F.flatness >= 0.5f || acf_strong);
-        if (F.snr_db < 3.0f && !ofdm_like) {
+        /* Band-filling OFDM (no out-of-band floor, SNR ~0 dB) needs a wide CP
+         * lag, no lag series and no line holding most of the excess */
+        const bool ofdm_like = acf_peak && !acf_series && F.line_frac < 0.5f && (F.flatness >= 0.5f || acf_strong);
+        /* no occupied band located (obw99 0: the SNR is only a capped
+         * estimate) is no signal either */
+        const bool weak = F.snr_db < 3.0f || F.obw99_hz <= 0.0f;
+        if (weak && !ofdm_like) {
             fam = fv::FAM_NOSIG;
-        } else if (F.snr_db < 3.0f) {
+        } else if (weak) {
             fam = fv::FAM_OFDM;
         } else if (F.pl_db[0] >= 10.0f && (F.line_frac >= 0.75f || (bursty && F.line_frac >= 0.5f)) &&
                    (bursty || side_db < -20.0f)) {
@@ -1584,6 +1773,11 @@ class Engine {
                    F.pl_db[0] < 10.0f && F.dkurt >= 2.4f) {
             fam = (F.psk_order == 4 && F.kappa >= 1.75f) ? fv::FAM_QAM : fv::FAM_PSK;
         } else if (F.kappa > 0 && F.kappa <= 1.2f) {
+            /* TODO(M6, M10): constant-envelope PSK also needs no discrete FM-
+             * audio tone that is not a symbol-rate line (the PC core's
+             * fm_audio_tone(): a stereo pilot or CTCSS is analog FM). The
+             * firmware has no PSK order (M6) and no FM-audio tones (M10) yet,
+             * so this branch cannot fire. */
             if (F.ntones >= 2 || F.dkurt < 2.2f)
                 fam = fv::FAM_FSK;
             else if (F.psk_order > 0 && F.line_frac < 0.2f)
@@ -1595,10 +1789,17 @@ class Engine {
         } else if (F.pl_db[0] >= 10.0f && F.line_frac >= 0.2f && std::fabs(F.symmetry_db) <= 4.0f &&
                    std::fabs(F.pl_hz[0] - band_mid_hz()) <= 0.15f * F.obw99_hz + 2.0f * F.bin_hz) {
             fam = fv::FAM_AM;
-        } else if (acf_peak && F.flatness >= 0.5f) {
+        } else if (acf_peak && !acf_series && F.flatness >= 0.5f) {
             fam = fv::FAM_OFDM;
         } else if (F.psk_order > 0) {
             fam = (F.psk_order == 4 && F.kappa >= 1.75f) ? fv::FAM_QAM : fv::FAM_PSK;
+        } else if (bursty && F.nbursts >= 8 && F.burst_ms > 0 && F.burst_ms <= 20.0f && F.duty <= 0.6f &&
+                   F.obw99_hz * 1e-3f * F.burst_ms <= 20.0f) {
+            /* many short bursts with a real off state, no wider than keying
+             * explains (width x burst <= 20) and no other structure: data-
+             * keyed OOK (PWM / Manchester fobs and sensors) whose carrier
+             * drifts too much between pulses for the line test above */
+            fam = fv::FAM_OOK;
         } else if (F.kappa >= 1.75f) {
             fam = fv::FAM_NOISE;
         } else {
@@ -1693,6 +1894,8 @@ class Park {
         c.fs = 1000000.0f / static_cast<float>(r_);
         c.expect_s = static_cast<float>(ms_ - loc) * 1e-3f;
         c.cic_r = r_;
+        /* the descriptor only from a request of this layout (an older one has none) */
+        if (req.version == fv::kRequestVersion) c.art.decode(req.art);
         eng_.configure(c);
         eng_.begin_locate();
         n_ = 0;

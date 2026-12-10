@@ -246,37 +246,36 @@ class Fft {
 /* ------------------------------------------------------------------ decimation
  * Complex half-band decimator by 2: 31 taps (16 non-zero), Blackman
  * windowed, ~74 dB stop band, pass band to ~0.16 of the input rate. ~40
- * cycles an output. */
+ * cycles an output. The taps are the same in every stage: the cascade
+ * (Decimator) holds one copy. */
 class Halfband {
    public:
     static constexpr int kTaps = 31;
     static constexpr int kMid = kTaps / 2;
-    Halfband() { init(); }
-    SIGDET_MS_COLD void init() {
+    SIGDET_MS_COLD static void design(float* h) {
         float sum = 0.0f;
         for (int n = -kMid; n <= kMid; ++n) {
-            float h;
+            float v;
             if (n == 0) {
-                h = 0.5f;
+                v = 0.5f;
             } else if ((n & 1) == 0) {
-                h = 0.0f;
+                v = 0.0f;
             } else {
-                h = fsin(kPi * static_cast<float>(n) * 0.5f) / (kPi * static_cast<float>(n));
+                v = fsin(kPi * static_cast<float>(n) * 0.5f) / (kPi * static_cast<float>(n));
             }
             const float a = kPi * static_cast<float>(n) / static_cast<float>(kMid + 1);
             const float w = 0.42f + 0.5f * fcos(a) + 0.08f * fcos(2.0f * a);
-            h_[n + kMid] = h * w;
-            sum += h * w;
+            h[n + kMid] = v * w;
+            sum += v * w;
         }
-        for (float& v : h_) v /= sum;
-        reset();
+        for (int i = 0; i < kTaps; ++i) h[i] /= sum;
     }
     void reset() {
         std::memset(buf_, 0, sizeof(buf_));
         pos_ = 0;
         odd_ = false;
     }
-    bool push(cpx x, cpx& out) {
+    bool push(cpx x, cpx& out, const float* h_) {
         buf_[pos_] = x;
         buf_[pos_ + kTaps] = x;
         pos_ = (pos_ + 1) % kTaps;
@@ -294,8 +293,7 @@ class Halfband {
     }
 
    private:
-    float h_[kTaps];
-    cpx buf_[2 * kTaps];
+    cpx buf_[2 * kTaps]{};
     int pos_ = 0;
     bool odd_ = false;
 };
@@ -305,6 +303,7 @@ template <int N>
 class Decimator {
    public:
     static constexpr int kMaxStages = N;
+    Decimator() { Halfband::design(h_); }
     void set_stages(int s) {
         stages_ = clampi(s, 0, kMaxStages);
         for (int i = 0; i < stages_; ++i) hb_[i].reset();
@@ -314,7 +313,7 @@ class Decimator {
         cpx v = x;
         for (int i = 0; i < stages_; ++i) {
             cpx o;
-            if (!hb_[i].push(v, o)) return false;
+            if (!hb_[i].push(v, o, h_)) return false;
             v = o;
         }
         out = v;
@@ -322,6 +321,7 @@ class Decimator {
     }
 
    private:
+    float h_[Halfband::kTaps];
     Halfband hb_[N];
     int stages_ = 0;
 };
