@@ -34,6 +34,7 @@
 #include "sigdet_log.hpp"
 #include "sigdet_phase.hpp"
 #include "sigdet_pivot_app.hpp"
+#include "sigdet_rowbuf.hpp"
 #include "apps/analog_audio_app.hpp"
 #include "apps/ui_freqman.hpp"
 #include "ui_textentry.hpp"
@@ -54,6 +55,10 @@ using namespace portapack;
 #ifdef PRALINE
 
 namespace ui::external_app::signature_detect {
+
+/* The row builders' shared buffer (sigdet_rowbuf.hpp); word aligned. */
+alignas(4) char g_row_buf[kRowBufLen];
+
 namespace {
 
 /* The state file of a pivot (sigdet_resume.hpp): the app's own folder, not
@@ -525,47 +530,11 @@ void pivot_settings_note();
 
 SignatureDetectView::SignatureDetectView(NavigationView& nav)
     : nav_{nav},
-      settings_{
-          "rx_sig_detect",
-          app_settings::Mode::RX,
-          {{"opts"sv, &opts_},
-           {"man_lat"sv, &opt_.man_lat},
-           {"man_lon"sv, &opt_.man_lon},
-           {"man_meta"sv, &opt_.man_meta},
-           {"sig_class"sv, &sig_name_},
-           {"fox_khz"sv, &fox_khz_},
-           {"fox_opt"sv, &fox_opt_}}} {
+      settings_{"rx_sig_detect", app_settings::Mode::RX, settings_keys(false)} {
     /* The app a detection opened in gets its settings file back as it was
      * before (also after Home from it, or a power cycle). */
     pivot_settings_restore();
-    /* First start after the rename (Drone Detect -> Signature Detect): the
-     * old settings file, read into the same fields and the radio model. */
-    bool settings_loaded = settings_.loaded();
-    /* only when that file is there: the manager writes its file when it goes out of scope */
-    static constexpr char kOldSettings[] = "/SETTINGS/rx_drone_detect.ini";
-    if (!settings_loaded && file_exists(std::filesystem::path{kOldSettings, kOldSettings + sizeof(kOldSettings) - 1})) {
-        app_settings::SettingsManager old{
-            "rx_drone_detect",
-            app_settings::Mode::RX,
-            {{"opts"sv, &opts_},
-             {"man_lat"sv, &opt_.man_lat},
-             {"man_lon"sv, &opt_.man_lon},
-             {"man_meta"sv, &opt_.man_meta},
-             {"sig_class"sv, &sig_name_},
-             {"trk_khz"sv, &fox_khz_},
-             {"trk_opt"sv, &fox_opt_}}};
-        settings_loaded = old.loaded();
-    }
-    /* The fox hunt keys were trk_khz / trk_opt before 2026-12 ("Track"):
-     * read the old ones (read only) when the new ones are absent; only the
-     * new ones are written back. */
-    if (fox_khz_ == kNoSetting || fox_opt_ == kNoSetting) {
-        uint32_t old_khz = kNoSetting, old_opt = kNoSetting;
-        SettingBindings old_keys{{"trk_khz"sv, &old_khz}, {"trk_opt"sv, &old_opt}};
-        load_settings("rx_sig_detect"sv, old_keys);
-        if (fox_khz_ == kNoSetting) fox_khz_ = old_khz;
-        if (fox_opt_ == kNoSetting) fox_opt_ = old_opt;
-    }
+    const bool settings_loaded = old_settings(settings_.loaded());
     if (fox_khz_ == kNoSetting) fox_khz_ = 462160;
     if (fox_opt_ == kNoSetting) fox_opt_ = 0x4405;
     /* "opts" is new: an older settings file leaves the defaults; whatever was
@@ -578,6 +547,43 @@ SignatureDetectView::SignatureDetectView(NavigationView& nav)
     async_tx_was_ = portapack::async_tx_enabled;
     baseband::run_image(portapack::spi_flash::image_tag_signature_detect);
 
+    wire_ui();
+
+    if (!settings_loaded) {
+        receiver_model.set_rf_amp(false);
+        receiver_model.set_lna(32);
+        receiver_model.set_vga(20);
+    }
+    /* The fields read receiver_model when built, before the defaults above. */
+    field_lna_.set_value(receiver_model.lna());
+    field_vga_.set_value(receiver_model.vga());
+    field_amp_.set_value(receiver_model.rf_amp());
+
+    tracker_.set_notify(on_tracker_event, this);
+    rf_.set_notify(on_rf_event, this);
+    tick_token_ = rtc_time::signal_tick_second += [this]() {
+        on_tick_second();
+    };
+
+    /* Each hop and each sweep slice retunes the first LO; without this every
+     * retune sleeps 10 ms. */
+    radio::set_fast_retune(true);
+    receiver_model.set_sampling_rate(sampling_rate);
+    receiver_model.enable();
+    receiver_model.set_target_frequency(ble_channel_frequency(channel_));
+    configure(SignatureDetectConfigMessage::FLAG_RESET_STATS);
+    cycle_t0_ = phase_t0_ = chTimeNow();                               /* airtime counts from here, not from boot */
+    did_last_end_ = cycle_t0_ - (tune::kDidGapMs - tune::kDidFirstMs); /* the first DroneID dwell after kDidFirstMs */
+    next_phase();
+
+    apply_options();
+    refresh_status();
+}
+
+/* The constructor's children and their callbacks: out of line, so that
+ * the child lists and the callbacks' temporaries are not in the
+ * constructor's frame under next_phase(). */
+__attribute__((noinline)) void SignatureDetectView::wire_ui() {
     add_children({&labels_, &field_lna_, &field_vga_, &field_amp_, &check_log_, &field_vol_, &text_status_, &labels_sig_, &field_sig_,
                   &check_survey_, &list_, &button_map_, &button_track_, &button_setup_});
 #if SIGDET_DEBUG
@@ -627,36 +633,57 @@ SignatureDetectView::SignatureDetectView(NavigationView& nav)
         debug_ = nav_.push<DebugView>(*this);
     };
 #endif
+}
 
-    if (!settings_loaded) {
-        receiver_model.set_rf_amp(false);
-        receiver_model.set_lna(32);
-        receiver_model.set_vga(20);
+/* The settings file's keys, bound to the fields (old: the Drone Detect
+ * file's, whose fox hunt keys were trk_khz / trk_opt). Out of line: the
+ * initializer list is not in the constructor's frame. */
+__attribute__((noinline)) SettingBindings SignatureDetectView::settings_keys(bool old) {
+    if (old)
+        return {{"opts"sv, &opts_},
+                {"man_lat"sv, &opt_.man_lat},
+                {"man_lon"sv, &opt_.man_lon},
+                {"man_meta"sv, &opt_.man_meta},
+                {"sig_class"sv, &sig_name_},
+                {"trk_khz"sv, &fox_khz_},
+                {"trk_opt"sv, &fox_opt_}};
+    return {{"opts"sv, &opts_},
+            {"man_lat"sv, &opt_.man_lat},
+            {"man_lon"sv, &opt_.man_lon},
+            {"man_meta"sv, &opt_.man_meta},
+            {"sig_class"sv, &sig_name_},
+            {"fox_khz"sv, &fox_khz_},
+            {"fox_opt"sv, &fox_opt_}};
+}
+
+/* The constructor's reads of older settings: out of line (cold), so that
+ * their bindings and second manager are not in the constructor's frame under
+ * next_phase(). Returns whether settings were loaded. */
+__attribute__((noinline)) bool SignatureDetectView::old_settings(bool settings_loaded) {
+    /* First start after the rename (Drone Detect -> Signature Detect): the
+     * old settings file, read into the same fields and the radio model. */
+    /* only when that file is there: the manager writes its file when it goes out of scope */
+    static constexpr char kOldSettings[] = "/SETTINGS/rx_drone_detect.ini";
+    if (!settings_loaded && file_exists(std::filesystem::path{kOldSettings, kOldSettings + sizeof(kOldSettings) - 1})) {
+        /* The manager in the row buffer, not in this frame (it saves its file
+         * from its destructor: FatFs under it). No row is being built while
+         * the view is constructed (sigdet_rowbuf.hpp). */
+        static_assert(sizeof(app_settings::SettingsManager) <= kRowBufLen && alignof(app_settings::SettingsManager) <= 4, "old settings manager");
+        auto* old = new (g_row_buf) app_settings::SettingsManager{"rx_drone_detect", app_settings::Mode::RX, settings_keys(true)};
+        settings_loaded = old->loaded();
+        old->~SettingsManager();
     }
-    /* The fields read receiver_model when built, before the defaults above. */
-    field_lna_.set_value(receiver_model.lna());
-    field_vga_.set_value(receiver_model.vga());
-    field_amp_.set_value(receiver_model.rf_amp());
-
-    tracker_.set_notify(on_tracker_event, this);
-    rf_.set_notify(on_rf_event, this);
-    tick_token_ = rtc_time::signal_tick_second += [this]() {
-        on_tick_second();
-    };
-
-    /* Each hop and each sweep slice retunes the first LO; without this every
-     * retune sleeps 10 ms. */
-    radio::set_fast_retune(true);
-    receiver_model.set_sampling_rate(sampling_rate);
-    receiver_model.enable();
-    receiver_model.set_target_frequency(ble_channel_frequency(channel_));
-    configure(SignatureDetectConfigMessage::FLAG_RESET_STATS);
-    cycle_t0_ = phase_t0_ = chTimeNow();                               /* airtime counts from here, not from boot */
-    did_last_end_ = cycle_t0_ - (tune::kDidGapMs - tune::kDidFirstMs); /* the first DroneID dwell after kDidFirstMs */
-    next_phase();
-
-    apply_options();
-    refresh_status();
+    /* The fox hunt keys were trk_khz / trk_opt before 2026-12 ("Track"):
+     * read the old ones (read only) when the new ones are absent; only the
+     * new ones are written back. */
+    if (fox_khz_ == kNoSetting || fox_opt_ == kNoSetting) {
+        uint32_t old_khz = kNoSetting, old_opt = kNoSetting;
+        SettingBindings old_keys{{"trk_khz"sv, &old_khz}, {"trk_opt"sv, &old_opt}};
+        load_settings("rx_sig_detect"sv, old_keys);
+        if (fox_khz_ == kNoSetting) fox_khz_ = old_khz;
+        if (fox_opt_ == kNoSetting) fox_opt_ = old_opt;
+    }
+    return settings_loaded;
 }
 
 SignatureDetectView::~SignatureDetectView() {
@@ -917,7 +944,13 @@ void SignatureDetectView::stop_row(const char* why) {
     }
     drop_stop_ = false;
     survey_flush();
-    char row[200]; /* 128 could cut it with large counts */
+    stop_line(why);
+}
+
+/* stop_row's STOP row: a builder of its own, as the summaries before it
+ * (sigdet_rowbuf.hpp: no builder calls another). */
+__attribute__((noinline)) void SignatureDetectView::stop_line(const char* why) {
+    char(&row)[200] = row_buf<200>(); /* 128 could cut it with large counts */
     Fmt f{row, sizeof(row)};
     row_begin(f, "STOP", "");
     f.s(",,").s(sig_name_.c_str(), Fmt::Esc::Csv).s(",,,,,,,,rows=").d(log_rows_ + 1).s(";lost=").d(log_lost_).s(";why=").s(why);
@@ -998,7 +1031,7 @@ void SignatureDetectView::row_begin(Fmt& f, const char* event, const char* src) 
 /* POS_LOAD / POS_SAVE: label = source, kind position, lat/lon; detail source
  * (number), alt_m, age_s (-1 unknown), acc_m, sats, file. */
 void SignatureDetectView::log_position(const char* event, const saved_position::Position& p) {
-    char row[200];
+    char(&row)[200] = row_buf<200>();
     Fmt f{row, sizeof(row)};
     row_begin(f, event, "");
     f.s(",,").s(saved_position::source_name(p.source)).s(",position,,,,,").e7(p.lat_e7).c(',').e7(p.lon_e7);
@@ -1019,7 +1052,7 @@ bool SignatureDetectView::manual_position(saved_position::Position& p) const {
 }
 
 void SignatureDetectView::start_row(const char* event) {
-    char row[240];
+    char(&row)[240] = row_buf<240>();
     Fmt f{row, sizeof(row)};
     row_begin(f, event, "");
     f.s(",,").s(sig_name_.c_str(), Fmt::Esc::Csv).s(",,,,,,,,format=2;fw=");
@@ -1571,8 +1604,16 @@ void SignatureDetectView::end_sweep() {
     }
 
 #if SIGDET_DEBUG
-    /* Bench dump of the dwell: USB (asyncmsg) and optionally the SD card.
-     * One band at most once a second; all bands every dwell (captures). */
+    dump_dwell(b, ms);
+#endif
+}
+
+#if SIGDET_DEBUG
+/* Bench dump of the dwell (end_sweep): USB (asyncmsg) and optionally the SD
+ * card. One band at most once a second; all bands every dwell (captures).
+ * Out of line: its file name and path are not in end_sweep's frame under
+ * the dwell's detections. */
+__attribute__((noinline)) void SignatureDetectView::dump_dwell(uint8_t b, uint16_t ms) {
     const systime_t now = chTimeNow();
     if (dump_band_ != kDumpAll && (b != dump_band_ || now - dump_t_ < tune::kDumpMinGapMs)) return;
     dump_t_ = now;
@@ -1584,8 +1625,8 @@ void SignatureDetectView::end_sweep() {
         if (dump_log_->append(std::filesystem::path{name}).is_valid()) dump_log_.reset();
     }
     rf_.dump(dump_line, this, dwell_seq_, now, ms, slices_);
-#endif
 }
+#endif
 
 /* ---------------------------------------------------------------- interference scan */
 
@@ -1840,7 +1881,7 @@ void SignatureDetectView::hum_row(const sigdet::HumVerdict& v, bool lost, bool c
             l.s(clipped ? "Clip " : "NoHum ");
         l.d(static_cast<int32_t>(hum_khz_ / 1000)).c('.').d(static_cast<int32_t>(hum_khz_ % 1000 / 100)).d(static_cast<int32_t>(hum_khz_ % 100 / 10)).d(static_cast<int32_t>(hum_khz_ % 10));
     }
-    char row[400];
+    char(&row)[400] = row_buf<400>();
     Fmt f{row, sizeof(row)};
     row_begin(f, "SCN_HUM", "R");
     f.s(",SC").d(hum_uid_).c(',').s(label, Fmt::Esc::Csv).s(",noise,").d(static_cast<int32_t>(hum_khz_)).s(",14,");
@@ -1977,7 +2018,7 @@ void SignatureDetectView::scan_event(const ScanEvent& e) {
 void SignatureDetectView::scan_row(const char* event, const ScanEvent& e, const char* drop_why, bool requeued) {
     char label[kSigLabelLen];
     scan_label(e, label, sizeof(label));
-    char row[384]; /* SCN_NEW / SCN_DROP with the comb fields and pos_age_s need more than 300 (build 36: ;cut) */
+    char(&row)[384] = row_buf<384>(); /* SCN_NEW / SCN_DROP with the comb fields and pos_age_s need more than 300 (build 36: ;cut) */
     Fmt f{row, sizeof(row)};
     row_begin(f, event, "R");
     f.s(",SC").d(e.uid).c(',').s(label, Fmt::Esc::Csv).s(",noise,").d(static_cast<int32_t>(e.f_khz)).c(',').d(static_cast<int32_t>(e.hi_khz - e.lo_khz));
@@ -2021,15 +2062,18 @@ void SignatureDetectView::report_scan(Tracker::Event ev, const Entity& e) {
         s.level_cdb = static_cast<int16_t>((e.rssi_max != kNoRssi ? e.rssi_max : 0) * 100);
     }
     if (log_on() || drop_stop_) scan_row(drop ? "SCN_DROP" : "SCN_NEW", s, drop ? Tracker::drop_why_name(drop_stop_ ? Tracker::DROP_STOP : tracker_.drop_why()) : nullptr, drop && e.requeued);
-    if (opt_.json && !drop_stop_) {
-        char label[kSigLabelLen];
-        scan_label(s, label, sizeof(label));
-        char row[200];
-        Fmt f{row, sizeof(row)};
-        f.s("{\"event\":\"scan_").s(drop ? "drop" : "new").s("\",\"class\":\"").s(sig_name_.c_str(), Fmt::Esc::Json).s("\",\"type\":\"").s(scan_type_tag(s.type));
-        f.s("\",\"label\":\"").s(label, Fmt::Esc::Json).s("\",\"freq_khz\":").d(static_cast<int32_t>(s.f_khz)).s(",\"conf\":").d(s.conf).c('}');
-        usb_line(row);
-    }
+    if (opt_.json && !drop_stop_) scan_json(drop, s);
+}
+
+/* report_scan's USB JSON line (a builder of its own: sigdet_rowbuf.hpp). */
+__attribute__((noinline)) void SignatureDetectView::scan_json(bool drop, const ScanEvent& s) {
+    char label[kSigLabelLen];
+    scan_label(s, label, sizeof(label));
+    char(&row)[200] = row_buf<200>();
+    Fmt f{row, sizeof(row)};
+    f.s("{\"event\":\"scan_").s(drop ? "drop" : "new").s("\",\"class\":\"").s(sig_name_.c_str(), Fmt::Esc::Json).s("\",\"type\":\"").s(scan_type_tag(s.type));
+    f.s("\",\"label\":\"").s(label, Fmt::Esc::Json).s("\",\"freq_khz\":").d(static_cast<int32_t>(s.f_khz)).s(",\"conf\":").d(s.conf).c('}');
+    usb_line(row);
 }
 
 void SignatureDetectView::dump_line(void* ctx, const char* line) {
@@ -2535,7 +2579,13 @@ void SignatureDetectView::on_rf(RfEngine::Event ev, const RfTrack& t) {
     if (ev == RfEngine::EV_CONF && opt_.alert && (t.conf >= CONF_MED || opt_.beep_low)) {
         baseband::request_audio_beep(500 + 100 * t.cls, 24000, 200);
     }
+    rf_row(ev, t);
+}
 
+/* on_rf's RF_NEW / RF_CONF / RF_DROP row and JSON line: out of line, so
+ * that its buffers are not in on_rf's frame under the tracker's calls (a
+ * builder of its own: sigdet_rowbuf.hpp). */
+__attribute__((noinline)) void SignatureDetectView::rf_row(RfEngine::Event ev, const RfTrack& t) {
     /* The same fields for the CSV row (in its self_id column, commas made
      * ';') and the JSON line. */
     using I = int32_t;
@@ -2544,13 +2594,13 @@ void SignatureDetectView::on_rf(RfEngine::Event ev, const RfTrack& t) {
     const char* const* ps = str;
     const I v[] = {I(t.f_khz), I(t.bw_khz), t.level, t.duty, t.flat, t.conf};
     const I* pv = v;
-    char det[140];
+    char(&det)[140] = row_buf<140, 256>(); /* after the row (buf) */
     Fmt{det, sizeof(det)}.t(
         "\"rf_class\":\"$\",\"label\":\"$\",\"band\":\"$\",\"freq_khz\":#,\"bw_khz\":#,\"level\":#,"
         "\"duty\":#,\"flat\":#,\"conf\":#",
         pv, ps);
     const char* evn = kEv[ev == RfEngine::EV_NEW ? 0 : (ev == RfEngine::EV_CONF ? 1 : 2)];
-    char buf[256];
+    char(&buf)[256] = row_buf<256>();
     if (log_on()) { /* log_line() counts it as lost while the file is in error */
         static constexpr const char* kEvRow[3] = {"RF_NEW", "RF_CONF", "RF_DROP"};
         Fmt f{buf, sizeof(buf)};
@@ -2617,7 +2667,7 @@ void SignatureDetectView::report(Tracker::Event ev, const Entity& e) {
 __attribute__((noinline)) void SignatureDetectView::report_rid(Tracker::Event ev, const Entity& e) {
     using I = int32_t;
     constexpr I N = Fmt::kNone;
-    RidRecord none{};
+    static constexpr RidRecord none{}; /* flash, not the frame */
     const RidRecord& r = e.rid ? *e.rid : none;
     const bool loc = r.msg_seen & MSG_LOCATION;
     const bool pos = odid_pos_valid(r.lat_e7, r.lon_e7);
@@ -2641,7 +2691,7 @@ __attribute__((noinline)) void SignatureDetectView::report_rid(Tracker::Event ev
                    sys && odid_alt_valid(r.op_alt_raw) ? odid_alt_dm(r.op_alt_raw) : N,
                    sys ? I(r.op_loc_type) : N, e.rssi != kNoRssi ? I(e.rssi) : N};
     auto z = [&](size_t i, I div) { return v[i] == N ? 0 : v[i] / div; };
-    char buf[360];
+    char(&buf)[360] = row_buf<360>();
 
     if (log_on()) { /* log_line() counts it as lost while the file is in error */
         /* id: UAS ID (else the address); level, unit; drone lat, lon; the
@@ -2703,7 +2753,8 @@ void SignatureDetectView::report_other(Tracker::Event ev, const Entity& e) {
     if (ev == Tracker::EV_LOCATION || (!log_on() && !opt_.json)) return;
     const bool drop = ev == Tracker::EV_DROPPED;
     using I = int32_t;
-    char det[220], mac[18];
+    char(&det)[220] = row_buf<220, 320>(); /* after the row (buf) */
+    char mac[18];
     const I rssi = e.rssi != kNoRssi ? e.rssi : 0;
     if (pat) {
         const char* const str[] = {e.cls, e.label};
@@ -2735,7 +2786,7 @@ void SignatureDetectView::report_other(Tracker::Event ev, const Entity& e) {
         Fmt{det, sizeof(det)}.t("\"mac\":\"$\",\"name\":\"$\",\"match\":\"$\",\"rssi\":#,\"note\":\"presence only, no position\"", pv, ps,
                                 Fmt::Esc::Json);
     }
-    char buf[320];
+    char(&buf)[320] = row_buf<320>();
     if (log_on()) { /* log_line() counts it as lost while the file is in error */
         Fmt f{buf, sizeof(buf)};
         char ev_name[12];
@@ -2875,26 +2926,9 @@ void SignatureDetectView::load_class() {
     sig_loaded_ = true;
     sig_crc_ = 0;
     Fmt{m.cls.name, sizeof(m.cls.name)}.s(sig_name_.c_str());
-    char path[48];
-    Fmt{path, sizeof(path)}.s(sd_root()).s("/SIGS/").s(sig_name_.c_str()).s(".TXT");
     SigParser& parser = *new (stats_.scratch + SignatureDetectStatsMessage::kScratchRf) SigParser{};
     parser.begin(m.cls, &pat_table_);
-    File f;
-    if (f.open(std::filesystem::path{path, path + strlen(path)}).is_valid()) {
-        sig_load_failed_ = true;
-    } else {
-        char buf[64];
-        uint32_t crc = 0;
-        for (size_t total = 0; total < 32768;) {
-            const auto r = f.read(buf, sizeof(buf));
-            if (!r || r.value() == 0) break;
-            parser.feed(buf, r.value());
-            crc = crc32_update(crc, buf, r.value());
-            total += r.value();
-        }
-        parser.finish();
-        sig_crc_ = crc; /* the state file of a pivot belongs to this content (sigdet_resume.hpp) */
-    }
+    read_class(parser);
     parser.~SigParser();
     pat_scan_.reset();
     pat_load_pending_ = false;
@@ -2914,6 +2948,30 @@ void SignatureDetectView::load_class() {
     apply_options();
     configure(); /* FLAG_FWD_ADV for BLE rules */
     apply_class_gain();
+}
+
+/* load_class's read of the class file into parser: out of line, so that the
+ * File (its FatFs sector buffer: ~0.6 KB) is not in load_class's frame under
+ * apply_options() and the rows it writes. */
+__attribute__((noinline)) void SignatureDetectView::read_class(SigParser& parser) {
+    char path[48];
+    Fmt{path, sizeof(path)}.s(sd_root()).s("/SIGS/").s(sig_name_.c_str()).s(".TXT");
+    File f;
+    if (f.open(std::filesystem::path{path, path + strlen(path)}).is_valid()) {
+        sig_load_failed_ = true;
+    } else {
+        char buf[64];
+        uint32_t crc = 0;
+        for (size_t total = 0; total < 32768;) {
+            const auto r = f.read(buf, sizeof(buf));
+            if (!r || r.value() == 0) break;
+            parser.feed(buf, r.value());
+            crc = crc32_update(crc, buf, r.value());
+            total += r.value();
+        }
+        parser.finish();
+        sig_crc_ = crc; /* the state file of a pivot belongs to this content (sigdet_resume.hpp) */
+    }
 }
 
 /* A class with a GAIN line: its gains, the user's own kept aside (the first
@@ -2994,16 +3052,21 @@ void SignatureDetectView::sig_dwell_end(uint16_t ms) {
                 list_.set_dirty();
         }
     }
-    if (survey_on() && log_ && floor_known_) {
-        NrgEvent ev[kNrgPerDwell];
-        const size_t n = nrg_extract(rf_, ev, kNrgPerDwell);
-        const uint32_t now = uptime_ms();
-        for (size_t k = 0; k < n; k++) {
-            NrgSeen* e = sig_mem_->nrg.add(band, ev[k], now);
-            if (e && sig_mem_->budget.take(now)) {
-                NrgSurvey::mark(*e, now);
-                survey_nrg_row("NRG_NEW", *e);
-            }
+    if (survey_on() && log_ && floor_known_) survey_dwell(band);
+}
+
+/* The survey's energy events of the sweep dwell just finished (sig_dwell_end):
+ * out of line, so that the events are not in the frame under the NB rules'
+ * tracker calls. */
+__attribute__((noinline)) void SignatureDetectView::survey_dwell(uint8_t band) {
+    NrgEvent ev[kNrgPerDwell];
+    const size_t n = nrg_extract(rf_, ev, kNrgPerDwell);
+    const uint32_t now = uptime_ms();
+    for (size_t k = 0; k < n; k++) {
+        NrgSeen* e = sig_mem_->nrg.add(band, ev[k], now);
+        if (e && sig_mem_->budget.take(now)) {
+            NrgSurvey::mark(*e, now);
+            survey_nrg_row("NRG_NEW", *e);
         }
     }
 }
@@ -3058,13 +3121,7 @@ void SignatureDetectView::nb_raster_end(size_t i, uint16_t ms) {
     /* Survey: every channel of the rule once a minute (NB_CHANS) */
     if (survey_on() && log_ && static_cast<uint16_t>(now16 - sig_mem_->nb_chans_row_s[i]) >= kNbChansRowS && sig_mem_->budget.take(uptime_ms())) {
         sig_mem_->nb_chans_row_s[i] = now16;
-        char map[kNbMaxChan + 1];
-        for (uint16_t k = 0; k < r.nchan; k++) {
-            const NbChan& cc = ch[r.chan0 + k];
-            map[k] = (hit[k >> 3] & (1u << (k & 7))) ? '+' : (cc.max_db >= r.min_db ? 'o' : '.');
-        }
-        map[r.nchan] = 0;
-        nb_chans_row(i, map, on);
+        nb_chans_row(i, hit, on);
     }
     auto ingest = [&](uint16_t k) {
         const NbChan& cc = ch[r.chan0 + k];
@@ -3103,11 +3160,12 @@ void SignatureDetectView::nb_raster_end(size_t i, uint16_t ms) {
 }
 
 /* Survey row NB_CHANS of a raster rule: a character a channel from f= on,
- * '+' a hit this dwell, 'o' energy over db= that failed duty / peak / min,
- * '.' nothing. Not inlined: its line buffer stays off the dwell's frame. */
-__attribute__((noinline)) void SignatureDetectView::nb_chans_row(size_t i, const char* map, uint16_t on) {
+ * '+' a hit this dwell (hit: a bit a channel), 'o' energy over db= that
+ * failed duty / peak / min, '.' nothing. Not inlined: its line buffer stays
+ * off the dwell's frame; the map goes straight into the row. */
+__attribute__((noinline)) void SignatureDetectView::nb_chans_row(size_t i, const uint8_t* hit, uint16_t on) {
     const NbRule& r = sig_mem_->cls.nb[i];
-    char row[kNbMaxChan + 160];
+    char(&row)[kNbMaxChan + 160] = row_buf<kNbMaxChan + 160>();
     Fmt f{row, sizeof(row)};
     row_begin(f, "NB_CHANS", "R");
     f.c(',').s("NB").d(static_cast<int32_t>(i)).c(',').s(r.label, Fmt::Esc::Csv).c(',').s(sig_kind_name(r.kind)).c(',').d(static_cast<int32_t>(r.f_khz));
@@ -3118,7 +3176,9 @@ __attribute__((noinline)) void SignatureDetectView::nb_chans_row(size_t i, const
     else
         f.c(',');
     f.s(",class=").s(sig_name_.c_str(), Fmt::Esc::Kv).s(";rule=").d(static_cast<int32_t>(i)).s(";step_khz=").d(r.step_khz);
-    f.s(";chans=").d(r.nchan).s(";chans_on=").d(on).s(";map=").s(map);
+    f.s(";chans=").d(r.nchan).s(";chans_on=").d(on).s(";map=");
+    for (uint16_t k = 0; k < r.nchan; k++)
+        f.c((hit[k >> 3] & (1u << (k & 7))) ? '+' : (nb_chans_[r.chan0 + k].max_db >= r.min_db ? 'o' : '.'));
     put_pos_src(f);
     log_line(row);
 }
@@ -3144,7 +3204,7 @@ void SignatureDetectView::report_sig(Tracker::Event ev, const Entity& e) {
     else
         fi.hex(e.mac, 6, ':');
     if (chan >= 0) fi.c('@').d(static_cast<int32_t>(nb_key_khz(*nr, e.mac)));
-    char row[300];
+    char(&row)[300] = row_buf<300>();
     if (logging) { /* log_line() counts it as lost while the file is in error */
         Fmt f{row, sizeof(row)};
         row_begin(f, drop ? "SIG_DROP" : "SIG_NEW", nb ? "R" : "B");
@@ -3237,7 +3297,7 @@ const char* pdu_name(uint8_t pdu) {
 }  // namespace
 
 void SignatureDetectView::survey_ble_row(const char* event, const BleSeen& s) {
-    char row[300];
+    char(&row)[300] = row_buf<300>();
     Fmt f{row, sizeof(row)};
     row_begin(f, event, "B");
     f.c(',').hex(s.addr, 6, ':').s(",,ble,,,").d(s.rssi_max).s(",dBFS,");
@@ -3283,7 +3343,7 @@ void SignatureDetectView::survey_ble_row(const char* event, const BleSeen& s) {
 }
 
 void SignatureDetectView::survey_nrg_row(const char* event, const NrgSeen& s) {
-    char row[260];
+    char(&row)[260] = row_buf<260>();
     Fmt f{row, sizeof(row)};
     row_begin(f, event, "R");
     f.c(',').s(kBands[s.band].name).c(',').s(s.cls != RC_NONE ? rf_class_tag(s.cls) : "").s(",energy,").d(s.f_khz).c(',').d(s.bw_khz);
@@ -3365,7 +3425,7 @@ void SignatureDetectView::heartbeat_row() {
     int32_t lat = 0, lon = 0;
     const bool own = own_position(lat, lon);
     for (size_t part = 0; part < 2; part++) {
-        char row[512];
+        char(&row)[512] = row_buf<512>();
         Fmt f{row, sizeof(row)};
         row_begin(f, part ? "HB2" : "HB", "");
         f.s(",,").s(sig_name_.c_str(), Fmt::Esc::Csv).s(",,,,,,");
@@ -3393,7 +3453,7 @@ void SignatureDetectView::heartbeat_row() {
      * without a result, starts deferred for a busy Wi-Fi slot (M4), ladder
      * windows (M4), hum airtime ms. */
     if (scan_on()) {
-        char row[300];
+        char(&row)[300] = row_buf<300>();
         Fmt f{row, sizeof(row)};
         row_begin(f, "HB3", "");
         f.s(",,").s(sig_name_.c_str(), Fmt::Esc::Csv).s(",,,,,,");
@@ -3637,8 +3697,7 @@ DetailView::DetailView(NavigationView& nav, SignatureDetectView& main, Entity::K
         auto& n = nav;
         const Entity::Key key = key_;
         const Entity* e = main_.tracker_.find_key(key);
-        CaptureContext c{};
-        if (!e || !main_.capture_of(*e, c)) return;
+        if (!e || !main_.capture_ok(*e)) return;
         n.pop();
         main.open_in(sigdet::OpenApp::Capture, key);
     };
@@ -4179,7 +4238,7 @@ void SignatureDetectView::fsk_row(const char* event, uint8_t rule, const Signatu
     if (!log_on() || !sig_ready() || rule >= sig_mem_->cls.nfsk) return;
     const FskRuleDef& d = sig_mem_->cls.fsk[rule];
     const FskSeen& x = sig_mem_->fsk[rule];
-    char row[256];
+    char(&row)[256] = row_buf<256>();
     Fmt f{row, sizeof(row)};
     row_begin(f, event, "F");
     f.s(",F").d(rule + 1).c(',').s(d.label, Fmt::Esc::Csv).c(',').s(sig_kind_name(d.kind));
@@ -4244,7 +4303,7 @@ void SignatureDetectView::on_zwave(const SignatureDetectFskMessage& message) {
  * nodes and frames. */
 void SignatureDetectView::zw_row(const char* event, const ZwNet& n, const ZwHeader* h, int16_t rssi_cdb) {
     if (!log_on()) return;
-    char row[320];
+    char(&row)[320] = row_buf<320>();
     Fmt f{row, sizeof(row)};
     row_begin(f, event, "Z");
     const uint8_t kind = sig_ready() ? sig_mem_->cls.zw.kind : static_cast<uint8_t>(SK_HOME);
@@ -4753,7 +4812,7 @@ void SignatureDetectView::vfy_log(const VfyEntry& x, const char* cut, uint32_t m
     const sigdet::vfy::Report& p = vfy_rep_;
     char label[kSigLabelLen + 12];
     vfy_label(x, label, sizeof(label));
-    char row[512]; /* a full row runs to about 420 (360 cut park_ms, m4_pct, total_ms and the position) */
+    char(&row)[512] = row_buf<512>(); /* a full row runs to about 420 (360 cut park_ms, m4_pct, total_ms and the position) */
     Fmt f{row, sizeof(row)};
     row_begin(f, "VFY", "R");
     f.s(",NB").d(x.rule);
@@ -4811,27 +4870,31 @@ const sigdet::hfband::Segment* SignatureDetectView::band_segment(uint32_t f_khz)
 void SignatureDetectView::listen(const TrackTarget& t, uint8_t screen, Entity::Key view_key) {
     const sigdet::Listen l = listen_for(t);
     const uint64_t f_hz = static_cast<uint64_t>(t.f_khz) * 1000; /* up to 7.25 GHz: past a uint32 */
-    if (log_on()) {
-        char row[160];
-        Fmt f{row, sizeof(row)};
-        row_begin(f, "LISTEN", "M");
-        f.c(',').d(t.f_khz).c(',').s(t.label, Fmt::Esc::Csv).s(",audio,").d(t.f_khz).s(",,,,,,mode=").s(sigdet::listen_key(l));
-        /* Fmt::d is 32 bits: kHz, then the 3 digits of Hz */
-        const uint64_t dial = sigdet::listen_dial_hz(f_hz, l);
-        f.s(";dial_hz=");
-        if (dial >= 1000) {
-            const int32_t r = static_cast<int32_t>(dial % 1000);
-            f.d(static_cast<int32_t>(dial / 1000)).d(r / 100).d2(r % 100);
-        } else {
-            f.d(static_cast<int32_t>(dial));
-        }
-        f.s(";from=").s(t.listen && sigdet::listen_still_applies(t.f_khz, t.listen_khz) ? "rule" : (band_segment(t.f_khz) ? "band_plan" : "default"));
-        log_line(row);
-    }
+    if (log_on()) listen_row(t, l, f_hz);
     exit_why_ = "listen";
     auto back = leave(sigdet::OpenApp::Audio, screen, view_key, screen == RS_FOX ? &t : nullptr);
     sigdet::listen_handoff(nav_, f_hz, l, back, &pivot_settings_note);
     /* this view is gone */
+}
+
+/* listen's LISTEN row: out of line, its buffer not under the hand-off (a
+ * builder of its own: sigdet_rowbuf.hpp). */
+__attribute__((noinline)) void SignatureDetectView::listen_row(const TrackTarget& t, sigdet::Listen l, uint64_t f_hz) {
+    char(&row)[160] = row_buf<160>();
+    Fmt f{row, sizeof(row)};
+    row_begin(f, "LISTEN", "M");
+    f.c(',').d(t.f_khz).c(',').s(t.label, Fmt::Esc::Csv).s(",audio,").d(t.f_khz).s(",,,,,,mode=").s(sigdet::listen_key(l));
+    /* Fmt::d is 32 bits: kHz, then the 3 digits of Hz */
+    const uint64_t dial = sigdet::listen_dial_hz(f_hz, l);
+    f.s(";dial_hz=");
+    if (dial >= 1000) {
+        const int32_t r = static_cast<int32_t>(dial % 1000);
+        f.d(static_cast<int32_t>(dial / 1000)).d(r / 100).d2(r % 100);
+    } else {
+        f.d(static_cast<int32_t>(dial));
+    }
+    f.s(";from=").s(t.listen && sigdet::listen_still_applies(t.f_khz, t.listen_khz) ? "rule" : (band_segment(t.f_khz) ? "band_plan" : "default"));
+    log_line(row);
 }
 
 /* ---------------------------------------------------------------- open in app */
@@ -4888,23 +4951,35 @@ void SignatureDetectView::open_in(sigdet::OpenApp app, Entity::Key key) {
     using sigdet::OpenApp;
     const Entity* e = tracker_.find_key(key);
     if (!e || app == OpenApp::None) return;
-    if (app == OpenApp::Audio) {
-        TrackTarget t{};
-        if (target_of(*e, t) && t.kind == TrackTarget::FREQ) listen(t, RS_DETAIL, key);
-        return;
-    }
     if (app == OpenApp::Capture) {
-        CaptureContext c{};
-        if (capture_of(*e, c)) capture(c, RS_DETAIL, key);
+        open_capture(*e, key);
         return;
     }
     TrackTarget t{};
     const bool freq = target_of(*e, t) && t.kind == TrackTarget::FREQ;
+    if (app == OpenApp::Audio) {
+        if (freq) listen(t, RS_DETAIL, key);
+        return;
+    }
     if (!freq) t.f_khz = 0;
     char name[24];
     entity_name(*e, name, sizeof(name));
     pivot_to(app, t, open_bw_khz(*e), name, RS_DETAIL, key, nullptr);
     /* this view is gone */
+}
+
+/* open_in's Capture: out of line, the capture context (~0.2 KB) not in
+ * open_in's frame on the Listen and pivot hand-offs. */
+__attribute__((noinline)) void SignatureDetectView::open_capture(const Entity& e, Entity::Key key) {
+    CaptureContext c{};
+    if (capture_of(e, c)) capture(c, RS_DETAIL, key);
+}
+
+/* A capture context for e can be made (the Detection view's Cap button):
+ * out of line, the context not in the button's frame under the hand-off. */
+__attribute__((noinline)) bool SignatureDetectView::capture_ok(const Entity& e) const {
+    CaptureContext c{};
+    return capture_of(e, c);
 }
 
 /* From the Fox Hunt (its Morse view's "Morse app" button): that view went
@@ -4920,15 +4995,7 @@ void SignatureDetectView::open_fox_in(sigdet::OpenApp app, const TrackTarget& t)
  * then the app in this view's place (sigdet::pivot_launch). */
 void SignatureDetectView::pivot_to(sigdet::OpenApp app, const TrackTarget& t, uint16_t bw, const char* name, uint8_t screen, Entity::Key key, const TrackTarget* fox) {
     const uint64_t f_hz = static_cast<uint64_t>(t.f_khz) * 1000;
-    if (log_on()) {
-        const uint64_t handed = sigdet::open_dial_hz(app, sigdet::open_hz(app, f_hz, bw));
-        char row[160];
-        Fmt f{row, sizeof(row)};
-        row_begin(f, "PIVOT", "M");
-        f.c(',').d(static_cast<int32_t>(t.f_khz)).c(',').s(name, Fmt::Esc::Csv).c(',').s(sigdet::open_key(app)).c(',').d(static_cast<int32_t>(t.f_khz)).c(',').d(bw);
-        f.s(",,,,,app=").s(sigdet::open_key(app)).s(";tuned_khz=").d(static_cast<int32_t>(handed / 1000));
-        log_line(row);
-    }
+    if (log_on()) pivot_row(app, t, bw, name, f_hz);
     exit_why_ = "pivot";
     auto back = leave(app, screen, key, fox);
     auto& nav = nav_;
@@ -4936,6 +5003,18 @@ void SignatureDetectView::pivot_to(sigdet::OpenApp app, const TrackTarget& t, ui
     /* this view is gone: the app's settings file as handed over (Morse
      * Radio's was written by the hand-off) */
     pivot_settings_note();
+}
+
+/* pivot_to's PIVOT row: out of line, its buffer not under the hand-off (a
+ * builder of its own: sigdet_rowbuf.hpp). */
+__attribute__((noinline)) void SignatureDetectView::pivot_row(sigdet::OpenApp app, const TrackTarget& t, uint16_t bw, const char* name, uint64_t f_hz) {
+    const uint64_t handed = sigdet::open_dial_hz(app, sigdet::open_hz(app, f_hz, bw));
+    char(&row)[160] = row_buf<160>();
+    Fmt f{row, sizeof(row)};
+    row_begin(f, "PIVOT", "M");
+    f.c(',').d(static_cast<int32_t>(t.f_khz)).c(',').s(name, Fmt::Esc::Csv).c(',').s(sigdet::open_key(app)).c(',').d(static_cast<int32_t>(t.f_khz)).c(',').d(bw);
+    f.s(",,,,,app=").s(sigdet::open_key(app)).s(";tuned_khz=").d(static_cast<int32_t>(handed / 1000));
+    log_line(row);
 }
 
 /* The firmware build, for the state file: a file is read only by the build
@@ -5467,7 +5546,7 @@ void SignatureDetectView::apply_resume() {
  * records, the tables, the screen), or why nothing did (status=...). */
 void SignatureDetectView::restore_row(uint8_t status, const ResumeApplied* a) {
     if (!log_on()) return;
-    char row[160];
+    char(&row)[160] = row_buf<160>();
     Fmt f{row, sizeof(row)};
     row_begin(f, "RESTORE", "");
     f.s(",,").s(sig_name_.c_str(), Fmt::Esc::Csv).s(",,,,,,,,status=").s(resume_status_name(status));
@@ -5951,7 +6030,7 @@ void TrackView::second() {
 void TrackView::log_row(const char* event) {
     if (!main_.log_on()) return;
     const bool freq = target_.kind == TrackTarget::FREQ;
-    char row[384]; /* FOX / FOX_STOP with the cw fields and pos_age_s need more than 300 (build 36: ;cut) */
+    char(&row)[384] = row_buf<384>(); /* FOX / FOX_STOP with the cw fields and pos_age_s need more than 300 (build 36: ;cut) */
     Fmt f{row, sizeof(row)};
     main_.row_begin(f, event, freq ? "M" : "B");
     f.c(',');
@@ -6262,7 +6341,7 @@ void MorseView::log_flush() {
     auto& main = fox_.main_;
     if (main.log_on()) {
         log_[log_n_] = 0;
-        char row[200];
+        char(&row)[200] = row_buf<200>();
         Fmt f{row, sizeof(row)};
         main.row_begin(f, "CW_TEXT", "M");
         f.c(',').d(fox_.target_.f_khz).c(',').s(log_, Fmt::Esc::Csv).s(",cw,").d(fox_.target_.f_khz).s(",,").d(fox_.cw_snr_cdb_ / 100).s(",dB,,,");
@@ -6359,7 +6438,7 @@ bool SignatureDetectView::capture_of(const Entity& e, CaptureContext& c) const {
 /* This app closes (log STOP, baseband down) and the capture view opens with
  * the stock capture baseband. c lives on this function's stack, so it
  * outlives this view's destruction inside replace(). */
-void SignatureDetectView::capture(CaptureContext c, uint8_t screen, Entity::Key view_key, const TrackTarget* fox) {
+void SignatureDetectView::capture(const CaptureContext& c, uint8_t screen, Entity::Key view_key, const TrackTarget* fox) {
     if (!c.f_hz) return;
     exit_why_ = "capture";
     auto back = leave(sigdet::OpenApp::Capture, screen, view_key, fox);
