@@ -68,7 +68,9 @@
  * the derived grade. Additions the vector demands:
  * - a key whose measurement groups did not run (FeatureVector::groups) is
  *   UNMEASURED, never MISS (the PC, whose vectors have every group, says MISS
- *   for an empty ACF / timing / tone / chirp result);
+ *   for an empty ACF / timing / tone / chirp result); acf= without the blind
+ *   autocorrelation also when none of its lags was in the request (the
+ *   targeted lag did not run for it);
  * - a vector of another version or size, with a "do not match" bit
  *   (kNoMatchGroups, kNoMatchFlags: G_DROP today), or with no measurement
  *   group at all (a re-park request) gets no verdict.
@@ -784,10 +786,12 @@ inline KS judge_acf(const Ctx& c, Cur v, bool& bad) {
     const int32_t n8 = 8 * static_cast<int32_t>(c.v->acf_noise_r4);
     const int32_t floor_r4 = n8 > 200 ? n8 : 200; /* max(0.02, 8 x noise) */
     int w = -1;
+    bool asked = false; /* one of the rule's lags is in the request (a targeted lag was measured for it) */
     {
         AltIter it(v, '/', 1);
         Alt a;
         while (it.next(a)) {
+            for (int j = 0; j < ncl && !asked && !a.range; ++j) asked = mth::near_rel(cl_val(c, j), a.lo, 1, 1000);
             if (w >= 0 || a.range || !lobe_ok(c, a.lo)) continue;
             for (int j = 0; j < ncl && w < 0; ++j)
                 if (mth::near_rel(cl_val(c, j), a.lo, 1, 1000) && c.v->cl_r4[j] >= floor_r4 && cl_dominant_at(c, j, a.lo, ncl)) w = it.n - 1;
@@ -797,7 +801,9 @@ inline KS judge_acf(const Ctx& c, Cur v, bool& bad) {
             return KS_NONE;
         }
     }
-    if (!(c.g & (fv::G_ACF | fv::G_LAGS))) return KS_UNMEAS;
+    /* no blind autocorrelation and none of the rule's lags asked (none at all, or other rules' lags filled the
+     * request): not measured, not a miss */
+    if (!(c.g & fv::G_ACF) && !asked) return KS_UNMEAS;
     /* blind lags: 1 % or half a sample (|x - v| fs <= 5e11) */
     const uint64_t fs = c.v->fs_w_hz;
     for (int j = 0; j < nacf && w < 0; ++j) {
@@ -1296,6 +1302,9 @@ struct ConfirmInfo {
     uint16_t park_ms; /* the longest park= of those rules (0: none) */
     uint32_t obw_hz;  /* the widest obw= of those rules, top of its tolerance (0: none) */
     uint32_t find_bw_hz; /* bw= of the FIND window holding f (0: none) */
+    uint32_t obw_fit_hz; /* as obw_hz, of the rules whose obw= fits the finder's width (width_hz; all when 0): the
+                          * park's width (a broad-window wide rule, e.g. 5.4 MHz over 54-700 MHz, would make every
+                          * park there a 500 kS/s one and a re-park) */
 };
 
 namespace detail {
@@ -1375,6 +1384,7 @@ SIGDET_RULES_FRAME inline int confirm_rule(Cur body, uint32_t f_khz, uint64_t hi
                 const uint64_t top = a.range ? a.hi : a.lo + (a.lo / 100u) * 15u + ((a.lo % 100u) * 15u) / 100u;
                 const uint64_t hz = top / 1000000000ull + ((top % 1000000000ull) ? 1u : 0u);
                 if (hz > info.obw_hz && hz < 0xFFFFFFFFull) info.obw_hz = static_cast<uint32_t>(hz);
+                if (!incompat && hz > info.obw_fit_hz && hz < 0xFFFFFFFFull) info.obw_fit_hz = static_cast<uint32_t>(hz);
             }
         } else if (eq(k, "baud") || eq(k, "acf")) {
             const bool baud = k.p[0] == 'b';
