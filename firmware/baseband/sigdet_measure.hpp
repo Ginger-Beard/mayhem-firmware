@@ -2138,10 +2138,14 @@ class Engine {
             int nrl = 0, nivl = 0, nall = 0;
             const int thr_lo = thr - ((top - fl) / 6 > 8 ? (top - fl) / 6 : 8);
             bool st_on = false;
+            float off_sum = 0.0f;
             for (int i = 0; i <= nb; ++i) {
                 st_on = i < nb && (st_on ? m_.blk[i] > thr_lo : m_.blk[i] > thr);
                 const bool o = st_on;
-                if (o) ++on;
+                if (o)
+                    ++on;
+                else if (i < nb)
+                    off_sum += blk_lin(m_.blk[i]);
                 if (o && start < 0) {
                     start = i;
                     if (last_start >= 0) {
@@ -2182,6 +2186,13 @@ class Engine {
                     last_end = i;
                     start = -1;
                 }
+            }
+            /* keying's off state is noise (fv::kKeyOffNoise8), unless it is
+             * 15 dB under the on state: otherwise the "bursts" are the
+             * short blocks of a continuous signal crossing the threshold */
+            if (top - fl < 40 && 8.0f * off_sum > static_cast<float>(fv::kKeyOffNoise8 * static_cast<uint32_t>(nb - on))) {
+                on = nb;
+                runs = nrl = niv = nall = 0;
             }
             F.duty = static_cast<float>(on) / static_cast<float>(nb);
             F.nbursts = static_cast<uint16_t>(runs);
