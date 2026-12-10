@@ -305,7 +305,12 @@ class SignatureDetectView : public View {
     uint32_t fox_opt_{kNoSetting};
     app_settings::SettingsManager settings_;
 
-    Tracker tracker_{};
+    /* The two biggest parts (Tracker ~2.7 KB, PatternTable ~1.6 KB) are heap
+     * blocks of their own: the view is then ~4.4 KB in one piece instead of
+     * ~8.7 KB, which a fragmented M0 heap finds far more easily at every open
+     * and hand-off return. The references keep every use as it was. */
+    std::unique_ptr<Tracker> tracker_own_{new Tracker{}};
+    Tracker& tracker_{*tracker_own_};
     EspFeed esp_{};
 #if SIGDET_DEBUG
     DemoDrones demo_{};
@@ -431,7 +436,8 @@ class SignatureDetectView : public View {
     uint32_t did_rx_{0};        /* SignatureDetectDroneIdMessages received */
 
     /* Pattern scan: table (built-in + /SIGDET/PATTERNS.TXT), dwell cursor. */
-    PatternTable pat_table_{};
+    std::unique_ptr<PatternTable> pat_table_own_{new PatternTable{}};
+    PatternTable& pat_table_{*pat_table_own_};
     PatternScan pat_scan_{pat_table_};
     bool pat_load_pending_{true}; /* read the file on the first frame */
     uint8_t pat_entry_{0};        /* of the current / last pattern dwell */
