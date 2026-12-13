@@ -79,6 +79,12 @@ void _default_exit(void) {
 
     shared_memory.baseband_message = nullptr;
 
+    /* Nothing of this image runs past here but halt(): the M0 may load the
+     * next one (baseband::shutdown() waits for this). */
+    __asm__ volatile("dsb" ::: "memory");
+    shared_memory.m4_exited = 1;
+    __asm__ volatile("dsb" ::: "memory");
+
     halt();
 }
 }

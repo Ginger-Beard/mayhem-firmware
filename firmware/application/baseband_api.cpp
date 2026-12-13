@@ -629,16 +629,35 @@ void shutdown() {
 
     creg::m4txevent::disable();
 
+    shared_memory.m4_exited = 0;
     ShutdownMessage message;
     send_message(&message);
 
+    // Wait for the baseband core to stop before another image is started: loaded
+    // over the code it still runs, or reset in the middle of a push, it may leave
+    // shared state behind (the application queue's write lock: core_control.cpp).
+    // On Praline the Shutdown message is acknowledged before the M4 exits, and
+    // what it still does then (a processor whose destructor joins a worker thread,
+    // a sweep pass under way) can take longer than the fixed 20 ms this used to
+    // allow. The M4 reports its exit (baseband.cpp _default_exit); an image that
+    // never does is loaded over after kStopWaitMaxMs (before: after 20 ms).
+    constexpr uint32_t kStopWaitMaxMs = 500;
+    auto& st = m4_load_stats();
+    st.stops++;
+    uint32_t ms = 0;
+    while (!shared_memory.m4_exited && ms < kStopWaitMaxMs) {
+        chThdSleepMilliseconds(1);
+        ms++;
+    }
+    if (shared_memory.m4_exited) {
+        if (ms > 20) st.late_stops++;
+        if (ms > st.max_stop_ms) st.max_stop_ms = ms;
+        chThdSleepMilliseconds(1);  // past the flag's store: halt() only
+    } else {
+        st.stop_timeouts++;
+    }
+
     shared_memory.application_queue.reset();
-    // Allow time for the shutdown message to be processed and for the baseband
-    // core to stop before starting another image. Otherwise, the M4 may still be
-    // running and cause a crash when the next image is started. A processor whose
-    // destructor joins a worker thread holds the M4 for as long as that thread's
-    // current pass takes, so the wait applies to every target, not only Praline.
-    chThdSleepMilliseconds(20);
     baseband_image_running = false;
 }
 

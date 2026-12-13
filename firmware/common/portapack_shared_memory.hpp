@@ -93,6 +93,11 @@ struct SharedMemory {
     uint32_t volatile m4_baseband_loops{0};   // Main loop iterations
     uint8_t volatile m4_streaming_marker{0};  // Proves streaming_enable() called
 #endif
+    // Set by the M4 as the last thing before it halts (baseband.cpp _default_exit),
+    // cleared by the M0 before it asks an image to stop: baseband::shutdown() waits
+    // for it before the next image is loaded over the running code. Last member,
+    // so the offsets above stay those of images built before it.
+    uint8_t volatile m4_exited{0};
 };
 
 extern SharedMemory& shared_memory;

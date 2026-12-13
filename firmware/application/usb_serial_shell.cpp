@@ -1433,6 +1433,29 @@ static void cmd_heapinfo(BaseSequentialStream* chp, int argc, char* argv[]) {
         chprintf(chp, "%u %c %x %u %x\r\n", (unsigned)(start + i), (ent[i][0] & 0x80000000u) ? 'F' : 'U',
                  (unsigned)(ent[i][0] & 0x7FFFFFFFu), (unsigned)ent[i][1], (unsigned)ent[i][2]);
 }
+
+/* bbinfo [strand | fix 0|1] (test builds): baseband image loads and stops since boot
+ * (core_control.hpp M4LoadStats), whether the application queue's write lock is owned
+ * now, its bytes queued and whether the running image reported its exit.
+ * strand: the lock left owned by no live thread, as an image stopped inside a push
+ * leaves it (every image's messages to the M0 then fail); fix 0: images load with the
+ * lock as found (as before the fix), fix 1: freed at each load (the default). */
+static void cmd_bbinfo(BaseSequentialStream* chp, int argc, char* argv[]) {
+    auto& q = shared_memory.application_queue;
+    if (argc >= 1 && strcmp(argv[0], "strand") == 0) {
+        q.debug_strand_write_lock();
+    } else if (argc >= 2 && strcmp(argv[0], "fix") == 0) {
+        m4_reinit_queue = argv[1][0] != '0';
+    } else if (argc != 0) {
+        chprintf(chp, "usage: bbinfo [strand | fix 0|1]\r\n");
+        return;
+    }
+    const auto& s = m4_load_stats();
+    chprintf(chp, "bb: loads=%u stale_locks=%u stops=%u late_stops=%u stop_timeouts=%u max_stop_ms=%u lock=%s queued=%u exited=%u fix=%u\r\n",
+             (unsigned)s.loads, (unsigned)s.stale_locks, (unsigned)s.stops, (unsigned)s.late_stops, (unsigned)s.stop_timeouts,
+             (unsigned)s.max_stop_ms, q.write_locked() ? "owned" : "free", (unsigned)q.len(), (unsigned)shared_memory.m4_exited,
+             (unsigned)m4_reinit_queue);
+}
 #endif
 
 static void cmd_sysinfo(BaseSequentialStream* chp, int argc, char* argv[]) {
@@ -1871,6 +1894,7 @@ static const ShellCommand commands[] = {
     {"sysinfo", cmd_sysinfo},
 #if defined(EXTAPP_DEBUG) && EXTAPP_DEBUG
     {"heapinfo", cmd_heapinfo},
+    {"bbinfo", cmd_bbinfo},
 #endif
     {"radioinfo", cmd_radioinfo},
     {"pmemreset", cmd_pmemreset},

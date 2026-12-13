@@ -93,6 +93,33 @@ class MessageQueue {
         fifo.reset();
     }
 
+    /* reset() and the write lock made free again. The lock lives in shared
+     * memory, which only the M0's boot constructs: a baseband image stopped
+     * (core reset, or its code overwritten by the next image) between its
+     * push's lock and unlock leaves the lock owned by a thread that no longer
+     * exists, and every later push of every image fails (try-lock) until a
+     * reboot. Only while no baseband image runs (core_control.cpp, just
+     * before the M4 reset). True when the lock was found owned. */
+    bool reinit() {
+        const bool was_owned = write_locked();
+        fifo.reset();
+        chMtxInit(&mutex_write);
+        return was_owned;
+    }
+
+    bool write_locked() const {
+        return mutex_write.m_owner != nullptr;
+    }
+
+#if defined(EXTAPP_DEBUG) && EXTAPP_DEBUG
+    /* Test builds (the shell's bbinfo strand): the lock as such a stopped
+     * image leaves it, owned by no live thread (a non-null owner that is no
+     * thread). */
+    void debug_strand_write_lock() {
+        mutex_write.m_owner = reinterpret_cast<Thread*>(&mutex_write);
+    }
+#endif
+
    private:
     FIFO<uint8_t> fifo;
     Mutex mutex_write{};

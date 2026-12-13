@@ -36,6 +36,21 @@ void m4_set_bundled_reloader(bool (*reload)());
 void m4_restore_bundled();
 void m4_request_shutdown();
 
+/* Baseband image loads and stops since boot (the shell's bbinfo in test builds). */
+struct M4LoadStats {
+    uint32_t loads;         /* M4 resets into an image (m4_init, m4_init_prepared) */
+    uint32_t stale_locks;   /* ... that found the application queue's write lock owned (and freed it) */
+    uint32_t stops;         /* baseband::shutdown() of a running image */
+    uint32_t late_stops;    /* ... whose image took longer than the 20 ms the M0 used to allow */
+    uint32_t stop_timeouts; /* ... that never reported its exit (loaded over regardless) */
+    uint32_t max_stop_ms;   /* the longest stop that did report */
+};
+M4LoadStats& m4_load_stats();
+#if defined(EXTAPP_DEBUG) && EXTAPP_DEBUG
+/* Test builds: false loads images as before this fix (the queue's lock left as found). */
+extern bool m4_reinit_queue;
+#endif
+
 void m0_halt();
 
 #endif /*__CORE_CONTROL_H__*/

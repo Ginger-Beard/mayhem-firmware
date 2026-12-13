@@ -83,7 +83,10 @@ void EventDispatcher::dispatch(const eventmask_t events) {
         handle_baseband_queue();
     }
 
-    if (events & EVT_MASK_SPECTRUM) {
+    /* Not after a Shutdown in this same pass: the M0 waits for the image to
+     * stop, and a spectrum pass (a sweep's FFTs and their replies) only
+     * delays that. */
+    if ((events & EVT_MASK_SPECTRUM) && is_running) {
         handle_spectrum();
     }
 }
