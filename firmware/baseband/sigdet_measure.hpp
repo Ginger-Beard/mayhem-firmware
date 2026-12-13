@@ -759,10 +759,11 @@ class Engine {
         float sps;
         bool usable;
         bool audio; /* a 2-level template on the AFSK keying (audio mode), threshold 0 */
-        bool dph;   /* a 4-level template: the phase change over (up to) a symbol (slicer_dph), its own outer threshold */
+        bool dph;   /* a 4-level template: the phase change over (up to) a symbol (dph_at), its own outer threshold */
         int ma;     /* the moving average (dph: the longest within its delay, for the positions tried) */
         float vsum, dsum; /* dph: sum of v (its centre: the mean) and of |v - centre| over the decision instants so far, */
         uint32_t dn;      /* and their count */
+        float dd, dk;     /* dph: its delay (dph_delay) and the value's scale (dph_scale), set once */
         float next[kSymPh];
         uint64_t hist[kSymPh];
         uint16_t cnt[kSymPh];
@@ -857,6 +858,13 @@ class Engine {
     uint8_t sl_nr_[fv::kMaxSync]{}, sl_first_[fv::kMaxSync]{}; /* each slot's slicers (rates x streams) in the pool */
     bool dph_on_{false}; /* a dph slicer or a request rate runs: the delay line (lag) is written every sample */
     float cbp_d_[fv::kMaxBaud]{}; /* each request rate's dph delay (its symbol) */
+    float cbp_k_[fv::kMaxBaud]{}; /* and its scale (dph_scale) */
+    /* the work a request's results read (the rest is skipped: it would only feed values nothing reads): the
+     * transitions' rate banks (cbg_f: only with a measurable kurtosis), and each tone's banks (bit 0 the AM envelope's,
+     * bit 1 the FM discriminator's: by its demodulation, none at or above 0.45 fs_w) */
+    bool cbf_on_{false};
+    uint8_t tone_bk_[fv::kMaxTone]{};
+    uint8_t tone_use_{0};
     /* AFSK on FM audio (afsk_setup): the two tones, their mixers, the boxcar, the keying value and its counts */
     bool af_on_{false};
     float af_hz_[2]{};
@@ -1050,7 +1058,9 @@ class Engine {
              * obw cap, a 100 Bd FSK lit its 300 Bd line) */
             const float sp = b > 0.0f ? fs_w_ / b : 1.0f;
             cbp_d_[i] = sp < 1.0f ? 1.0f : (sp > static_cast<float>(kAcf - 2) ? static_cast<float>(kAcf - 2) : sp);
+            cbp_k_[i] = dph_scale(cbp_d_[i]);
         }
+        cbf_on_ = f_.dkurt > 0.0f; /* finish_confirm's df needs it (else -99) */
         /* lags */
         ncl_ = c.nl;
         for (int i = 0; i < ncl_; ++i) {
@@ -1069,13 +1079,19 @@ class Engine {
             float delta = 2.5f / (cfg_.expect_s > 0.1f ? cfg_.expect_s : 0.1f);
             if (delta < 0.5f) delta = 0.5f;
             static const float kOff[kTonePts] = {-0.5f, 0.0f, 0.5f, -5, -4, -3, -2, 2, 3, 4, 5};
-            for (int i = 0; i < nct_; ++i)
+            tone_use_ = 0;
+            for (int i = 0; i < nct_; ++i) {
                 for (int k = 0; k < kTonePts; ++k) {
                     float fq = c.tone_hz[i] + kOff[k] * delta;
                     if (fq <= 0.0f) fq = 0.5f * delta;
                     c_.tone1[i][k].set(fq, fs_w_);
                     c_.tone2[i][k].set(fq, fs_w_);
                 }
+                /* finish_confirm: -99 at or above 0.45 fs_w; AT_AM reads bank 1, AT_FM bank 2, AT_ANY the stronger */
+                const uint8_t u = c.tone_hz[i] >= 0.45f * fs_w_ ? 0 : (c.tone_at[i] == fv::AT_AM ? 1 : (c.tone_at[i] == fv::AT_FM ? 2 : 3));
+                tone_bk_[i] = u;
+                tone_use_ |= u;
+            }
         }
         /* AFSK on FM audio: the keying between two audio tones (the request's rates on it, 2-level slicers on it) */
         afsk_setup();
@@ -1239,11 +1255,16 @@ class Engine {
         sl.dph = !audio && t.levels == 4 && sl.sps < static_cast<float>(kAcf - 2);
         sl.vsum = sl.dsum = 0.0f;
         sl.dn = 0;
-        if (sl.dph) dph_on_ = true;
+        sl.dd = sl.dk = 0.0f;
+        if (sl.dph) {
+            dph_on_ = true;
+            sl.dd = dph_delay(sl.sps);
+            sl.dk = dph_scale(sl.dd);
+        }
         int L = 1, li = 0;
         /* the decisions' smoothing: the moving average, (dph: the delay, for the positions tried) or (audio) the
          * boxcar */
-        const float span = sl.audio ? static_cast<float>(af_len_) : (sl.dph ? dph_delay(sl.sps) : 0.4f * sl.sps);
+        const float span = sl.audio ? static_cast<float>(af_len_) : (sl.dph ? sl.dd : 0.4f * sl.sps);
         while (li + 1 < kMaLens && static_cast<float>(L * 2) <= span) {
             L *= 2;
             ++li;
@@ -1326,17 +1347,17 @@ class Engine {
         const float te = on ? p : 0.0f;
         if (grid_on_) {
             const float sg = grid_src_ == 0 ? tf : te;
-            for (SegGoertzel& g : c_.grid) g.push(sg);
-            for (SegGoertzel& g : c_.grid_ref) g.push(sg);
+            push_bank(c_.grid, kGrid, sg);
+            push_bank(c_.grid_ref, 8, sg);
         }
         if (af_on_) af_step(c_.af, d, on);
-        for (int i = 0; i < ncb_; ++i)
-            for (int k = 0; k < 7; ++k) {
-                c_.cbg_f[i][k].push(tf);
-                c_.cbg_e[i][k].push(te);
-                c_.cbg_l[i][k].push(lagsym_); /* the last sample's lag product (below) */
-                if (af_on_) c_.cbg_a[i][k].push(af_tf_);
-            }
+        /* (a bank left out stays at zero: pushing 0 into a zero state, and ending its segments, leave it there) */
+        for (int i = 0; i < ncb_; ++i) {
+            if (cbf_on_) push_bank(c_.cbg_f[i], 7, tf);
+            push_bank(c_.cbg_e[i], 7, te);
+            if (ncl_ > 0) push_bank(c_.cbg_l[i], 7, lagsym_); /* the last sample's lag product (below; 0 without lags) */
+            if (af_on_) push_bank(c_.cbg_a[i], 7, af_tf_);
+        }
         if (++seg_cnt_ >= seg_len_) {
             seg_cnt_ = 0;
             if (grid_on_) {
@@ -1345,9 +1366,9 @@ class Engine {
             }
             for (int i = 0; i < ncb_; ++i)
                 for (int k = 0; k < 7; ++k) {
-                    c_.cbg_f[i][k].end_segment();
+                    if (cbf_on_) c_.cbg_f[i][k].end_segment();
                     c_.cbg_e[i][k].end_segment();
-                    c_.cbg_l[i][k].end_segment();
+                    if (ncl_ > 0) c_.cbg_l[i][k].end_segment();
                     c_.cbg_p[i][k].end_segment();
                     if (af_on_) c_.cbg_a[i][k].end_segment();
                 }
@@ -1359,10 +1380,7 @@ class Engine {
         if (ncl_ > 0 || dph_on_) c_.lag[lag_pos_] = yo; /* the delay line: the lags, the dph slicers and rates */
         /* the request's rates in |the phase change over a symbol|: a 4FSK's or a PSK's symbol-rate line where the
          * transitions' (tf) is weak (alpha 0.2 shaping, TDMA bursts) */
-        for (int i = 0; i < ncb_; ++i) {
-            const float vp = on ? std::fabs(dph_at(cbp_d_[i], c_.lag)) : 0.0f;
-            for (int k = 0; k < 7; ++k) c_.cbg_p[i][k].push(vp);
-        }
+        for (int i = 0; i < ncb_; ++i) push_bank(c_.cbg_p[i], 7, on ? __builtin_fabsf(dph_at(cbp_d_[i], cbp_k_[i], c_.lag)) : 0.0f);
         if (ncl_ > 0) {
             lagsym_ = 0.0f;
             for (int i = 0; i < ncl_; ++i) {
@@ -1379,14 +1397,13 @@ class Engine {
             }
         }
         /* tones (M10 confirm): AM envelope in bank 1, FM discriminator in bank 2 */
-        if (nct_ > 0) {
-            const float a = on ? std::sqrt(p) : 0.0f;
+        if (tone_use_) {
+            const float a = on && (tone_use_ & 1) ? std::sqrt(p) : 0.0f;
             const float fmv = on ? ds1 * H_ : 0.0f;
-            for (int i = 0; i < nct_; ++i)
-                for (int k = 0; k < kTonePts; ++k) {
-                    c_.tone1[i][k].push(a);
-                    c_.tone2[i][k].push(fmv);
-                }
+            for (int i = 0; i < nct_; ++i) {
+                if (tone_bk_[i] & 1) push_bank(c_.tone1[i], kTonePts, a);
+                if (tone_bk_[i] & 2) push_bank(c_.tone2[i], kTonePts, fmv);
+            }
         }
         /* slicers (M11): moving averages of the raw discriminator at 1, 2, 4, ... 64 */
         ma_push(c_.raw_ring, c_.ma_sum, d);
@@ -1443,15 +1460,16 @@ class Engine {
         const float d = sps < dmax ? sps : dmax;
         return d > 1.0f ? d : 1.0f;
     }
-    /* a dph slicer's value now: the phase change over dph_delay(), arg(y(n) y*(n - D)) (the delayed sample
-     * interpolated), as a mean discriminator value (the units of the moving averages) */
-    float slicer_dph(const Slicer& sl, const cpx* ring) const { return dph_at(dph_delay(sl.sps), ring); }
-    SIGDET_MS_NOINLINE float dph_at(float D, const cpx* ring) const {
+    /* the phase change over D samples, arg(y(n) y*(n - D)) (the delayed sample interpolated), times
+     * k = dph_scale(D): a mean discriminator value (the units of the moving averages). k is a constant of the
+     * confirm stage (fs_w_ and H_ are), so a rate or a slicer computes it once: the same value as at each call. */
+    float dph_scale(float D) const { return fs_w_ / (kTwoPi * H_ * D); }
+    SIGDET_MS_NOINLINE float dph_at(float D, float k, const cpx* ring) const {
         const int i0 = static_cast<int>(D);
         const float fr = D - static_cast<float>(i0);
         const cpx a = ring[(lag_pos_ - i0) & (kAcf - 1)], b = ring[(lag_pos_ - i0 - 1) & (kAcf - 1)];
         const cpx z = cmulc(ring[lag_pos_], cpx{a.re + fr * (b.re - a.re), a.im + fr * (b.im - a.im)});
-        return fast_atan2(z.im, z.re) * (fs_w_ / (kTwoPi * H_ * D));
+        return fast_atan2(z.im, z.re) * k;
     }
 
     /* dph: decisions start after this many decision instants (all phases, 32 symbols): its centre and outer
@@ -1461,7 +1479,8 @@ class Engine {
 
     SIGDET_MS_COLD SIGDET_MS_NOINLINE void slicer_step(Slicer& sl, const ConfList::Sync& tp, const float* ma_sum, const cpx* ring, float t, bool on) {
         if (!sl.usable) return;
-        float v = sl.audio ? af_e_ : ma_sum[sl.ma] / static_cast<float>(1 << sl.ma);
+        /* (a dph slicer's value is computed at its first decision instant below; it never reads this one) */
+        float v = sl.audio ? af_e_ : (sl.dph ? 0.0f : ma_sum[sl.ma] / static_cast<float>(1 << sl.ma));
         float mid = sl.audio ? 0.0f : thr_mid_, out = thr_out_;
         bool have = !sl.dph;
         const int nsym = tp.nsym;
@@ -1469,11 +1488,11 @@ class Engine {
             if (t < sl.next[ph]) continue;
             sl.next[ph] += sl.sps;
             if (on && !have) {
-                v = slicer_dph(sl, ring);
+                v = dph_at(sl.dd, sl.dk, ring);
                 ++sl.dn;
                 sl.vsum += v;
                 mid = sl.vsum / static_cast<float>(sl.dn);
-                sl.dsum += std::fabs(v - mid);
+                sl.dsum += __builtin_fabsf(v - mid);
                 out = sl.dsum / static_cast<float>(sl.dn);
                 have = true;
             }

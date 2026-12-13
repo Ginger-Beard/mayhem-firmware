@@ -471,6 +471,18 @@ struct SegGoertzel {
     }
 };
 
+/* One input sample into a bank of n Goertzels: push() on each, in one call. A
+ * caller built for size (SIGDET_MS_COLD) does not inline push(), so a bank
+ * pushed one by one costs a call and a return a Goertzel (~10 of ~20 cycles);
+ * x arrives as an argument, so each push's operations are push()'s own (the
+ * same fused multiply-subtract on the M4). */
+SIGDET_MS_NOINLINE inline void push_bank(Goertzel* g, int n, float x) {
+    for (int i = 0; i < n; ++i) g[i].push(x);
+}
+SIGDET_MS_NOINLINE inline void push_bank(SegGoertzel* g, int n, float x) {
+    for (int i = 0; i < n; ++i) g[i].g.push(x);
+}
+
 /* ------------------------------------------------------------------ helpers on fixed arrays */
 
 SIGDET_MS_COLD inline void sort_small(float* v, int n) {
