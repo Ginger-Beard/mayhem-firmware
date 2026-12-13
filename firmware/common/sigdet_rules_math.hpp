@@ -192,7 +192,9 @@ struct SyncTpl {
     uint8_t nsym;
     uint8_t levels; /* 2 or 4 */
     uint8_t code;   /* fv::LineCode: NRZI tries one polarity */
+    uint8_t period_ms; /* fv::SyncSpec::period_ms: 0, or hits are pairs (one period apart) */
 };
+constexpr uint32_t kPairWin = 3; /* fv::kSyncPairWin (sigdet_feature.hpp): positions of the earlier hit of a pair */
 
 /* log2 of the per-symbol agreement of the template with a stream of the
  * measured symbol shares (sync_q): the geometric mean of the shares of the
@@ -299,7 +301,10 @@ inline bool sync_significant(const SyncTpl& t, int32_t score_milli, uint32_t hit
     const int e_min = static_cast<int>((static_cast<uint64_t>(1000000u - (t.min_u > 1000000u ? 1000000u : t.min_u)) * static_cast<uint64_t>(n) + 100u) / 1000000u);
     const int64_t ltr = log2_q24(trials) + kLog2MarginQ24;
     if (ltr + sync_lpfa(n, e_best, q30) < kLog2AlphaQ24) return true;
-    return hits >= 2 && poisson_tail_small(ltr + sync_lpfa(n, e_min, q30), hits);
+    const int64_t lp = sync_lpfa(n, e_min, q30);
+    /* a periodic template's hits are pairs: chance pairs trials x margin x p1 x (kPairWin x polarities x p1) */
+    if (t.period_ms) return poisson_tail_small(ltr + 2 * lp + log2_q24(kPairWin * (t.code == 1 ? 1u : 2u)), hits);
+    return hits >= 2 && poisson_tail_small(ltr + lp, hits);
 }
 
 /* ------------------------------------------------------------------ text */

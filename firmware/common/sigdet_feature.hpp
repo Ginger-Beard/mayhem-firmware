@@ -208,7 +208,8 @@ constexpr int16_t kLagNone = -10000;   /* cl_r: lag not usable at the working ra
 /* One SYNC template's result (M11). */
 struct SyncScore {
     int16_t score_milli; /* best 1 - errors / length over the park; kScoreNone: not usable */
-    uint16_t hits;       /* positions at or above the template's min */
+    uint16_t hits;       /* positions at or above the template's min; a periodic template (SyncSpec::period_ms):
+                          * pairs, a hit with another hit one period earlier (+-1 symbol, the same clock phase) */
     uint32_t trials;     /* independent positions tried (the matcher's chance-hit test) */
     uint8_t sp_pct[4];   /* share of each decided symbol, percent (0..3 levels) */
 };
@@ -345,7 +346,8 @@ struct SyncSpec {
     uint8_t code;      /* LineCode */
     uint8_t min_pct;   /* hit threshold, percent of symbols agreeing */
     uint8_t demod;     /* ToneAt: AT_ANY (the discriminator, or the AFSK keying when the park finds two FM-audio tones keyed in turn); AT_AM AFSK on AM audio (not on IQ) */
-    uint8_t rsv;
+    uint8_t period_ms; /* 0, or the template's repetition period, ms (NXDN: once a 80 ms frame): hits are then
+                        * pairs (SyncScore::hits); was rsv (0): a request without it is counted as before */
     uint16_t rate_alt[3]; /* lf16 Bd: the template's other rates (0 = none) */
 };
 static_assert(sizeof(SyncSpec) == 24, "SyncSpec layout");
@@ -455,6 +457,15 @@ inline int art_add_clock(ArtefactSpec& a, uint64_t clock_hz, uint64_t park_hz, u
  * matcher does; the M0's integer matcher (step E) must take both as they
  * are. */
 constexpr uint32_t kSyncModelMargin = 4;
+
+/* A periodic template (SyncSpec::period_ms, a word sent once a frame: NXDN's
+ * 10-symbol FSW every 80 ms) counts pairs: a hit whose clock phase also hit
+ * one period earlier within +-1 symbol (kSyncPairWin positions). Chance pairs
+ * (both matchers): trials x margin x p1 x (kSyncPairWin x pol x p1), p1 the
+ * chance of a hit at one position and polarity, pol the polarities tried
+ * (the earlier hit may be either). A 10-symbol word at <= 1 error (p1 ~1.5e-4)
+ * over ~23,000 positions: ~0.01 chance pairs a park, against ~14 chance hits. */
+constexpr uint32_t kSyncPairWin = 3;
 
 /* The independent template positions a slicer tried (SyncScore::trials),
  * the same integer formula in the firmware engine and the PC core: evals

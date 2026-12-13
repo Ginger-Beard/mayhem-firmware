@@ -234,6 +234,7 @@ struct ConfList {
         float rates[4];        /* every listed rate, rates[0] = rate (each sliced: slicers_init) */
         uint8_t nrates;
         uint8_t nsym, levels, code, demod;
+        uint8_t period_ms; /* 0, or the repetition period (hits are then pairs: slicer_step) */
     };
     uint8_t nb{0}, nl{0}, nt{0}, ns{0};
     float baud[fv::kMaxBaud]{};
@@ -276,6 +277,7 @@ struct ConfList {
         t.levels = q.levels;
         t.code = q.code;
         t.demod = q.demod;
+        t.period_ms = q.period_ms;
         return true;
     }
 };
@@ -766,6 +768,8 @@ class Engine {
         float vsum, dsum; /* dph: sum of v (its centre: the mean) and of |v - centre| over the decision instants so far, */
         uint32_t dn;      /* and their count */
         float dd, dk;     /* dph: its delay (dph_delay) and the value's scale (dph_scale), set once */
+        float per;        /* a periodic template: the period in working samples (0: none), and each phase's last hit */
+        float last[kSymPh];
         float next[kSymPh];
         uint64_t hist[kSymPh];
         uint16_t cnt[kSymPh];
@@ -1275,7 +1279,9 @@ class Engine {
             ++li;
         }
         sl.ma = li;
+        sl.per = static_cast<float>(t.period_ms) * 1e-3f * fs_w_;
         for (int ph = 0; ph < kSymPh; ++ph) {
+            sl.last[ph] = -1e9f;
             sl.next[ph] = sl.sps * (static_cast<float>(ph) / static_cast<float>(kSymPh) + 1.0f);
             sl.hist[ph] = 0;
             sl.cnt[ph] = 0;
@@ -1537,7 +1543,14 @@ class Engine {
             const int e = e1 < e2 ? e1 : e2;
             const float sc = 1.0f - static_cast<float>(e) / static_cast<float>(nsym);
             if (sc > sl.best) sl.best = sc;
-            if (sc >= tp.min && static_cast<uint32_t>(t) >= sl.idx) { /* a hit once per sync position */
+            if (sc < tp.min) continue;
+            bool count = true;
+            if (sl.per > 0.0f) { /* periodic: a pair, this phase's hit one period earlier +-1 symbol (kSyncPairWin) */
+                const float d = t - sl.last[ph] - sl.per;
+                count = d < 1.5f * sl.sps && d > -1.5f * sl.sps;
+                sl.last[ph] = t;
+            }
+            if (count && static_cast<uint32_t>(t) >= sl.idx) { /* a hit (pair) once per sync position */
                 ++sl.hits;
                 sl.idx = static_cast<uint32_t>(t + sl.sps * static_cast<float>(nsym) * 0.5f);
             }

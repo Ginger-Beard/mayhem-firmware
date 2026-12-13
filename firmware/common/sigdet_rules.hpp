@@ -38,10 +38,13 @@
  *   SDR1,<nrule>,<nsync>,<nfind>,<nzone>,<find_ofs>,<sync_ofs>,<ztab_ofs>,<name>;HH
  *       counts, then byte offsets of the sections (fixed widths 5,3,3,5,8,8,8)
  *   F,<lo_khz>,<hi_khz>,<step_hz>,<bw_hz>;HH                  FIND windows
- *   S,<i>,<name>,<rates>,<nsym>,<levels>,<code>,<pat>,<min>,<demod>,<audio>;HH
+ *   S,<i>,<name>,<rates>,<nsym>,<levels>,<code>,<pat>,<min>,<demod>,<audio>[,<period>];HH
  *       SYNC templates 0..nsync-1 in order: rates in Bd ('/' list), pattern
  *       in hex (the PC parser's pat: 4-level symbols already mapped to level
- *       indices), min as a decimal, demod 0 (FM / IQ) or 1 (AM), audio Hz
+ *       indices), min as a decimal, demod 0 (FM / IQ) or 1 (AM), audio Hz,
+ *       period ms (1-255, a word sent once a frame: hits are pairs, see
+ *       fv::kSyncPairWin; a firmware without the field rejects the line, so
+ *       its template is not usable there: no name rather than a misread)
  *   Z,<lo_khz:8>,<hi_khz:8>,<ofs:8>,<len:6>;HH                zones, fixed
  *       width (kZoneRec bytes), sorted and disjoint: the rules whose windows
  *       meet [lo, hi] are the block of len bytes at ofs
@@ -479,7 +482,7 @@ SIGDET_RULES_FRAME inline void judge_slot(Ctx& c, int j, uint8_t tpl, const fv::
     c.sync_use = static_cast<uint16_t>(c.sync_use | (1u << j));
     const bool bits_ok = (s.levels == 2 && s.nsym >= 1 && s.nsym <= 64) || (s.levels == 4 && s.nsym >= 1 && s.nsym <= 32);
     if (!bits_ok || r.hits < 1 || static_cast<uint64_t>(r.score_milli) * 1000u < min_u) return;
-    const mth::SyncTpl t{s.pat, min_u, s.nsym, s.levels, s.code};
+    const mth::SyncTpl t{s.pat, min_u, s.nsym, s.levels, s.code, s.period_ms};
     if (mth::sync_significant(t, r.score_milli, r.hits, r.trials, r.sp_pct)) c.sync_ok = static_cast<uint16_t>(c.sync_ok | (1u << j));
 }
 }  // namespace detail
@@ -1507,6 +1510,7 @@ struct SLine {
     uint64_t pat, min_n, audio_n;
     uint32_t v[3]; /* nsym, levels, code */
     uint32_t demod;
+    uint32_t period; /* ms, 0: not periodic (the optional last field) */
     uint16_t rate[4];
     uint8_t n; /* rates */
 };
@@ -1515,7 +1519,10 @@ SIGDET_RULES_FRAME inline bool parse_sline(Cur rest, SLine& o) {
     bool ok = split(rest, ',', name, rest) && split(rest, ',', rates, rest);
     for (int k = 0; k < 3 && ok; ++k) ok = split(rest, ',', fs, rest) && to_u32(fs, o.v[k]); /* nsym, levels, code */
     ok = ok && split(rest, ',', fs, rest) && to_hex(fs, o.pat) && split(rest, ',', fs, rest) && to_nano(fs, o.min_n) &&
-         split(rest, ',', fs, rest) && to_u32(fs, o.demod) && to_nano(rest, o.audio_n);
+         split(rest, ',', fs, rest) && to_u32(fs, o.demod);
+    o.period = 0;
+    if (ok && split(rest, ',', fs, rest)) ok = to_u32(rest, o.period) && o.period >= 1 && o.period <= 255; /* fs: audio; period ms */
+    ok = ok && to_nano(fs, o.audio_n);
     ok = ok && (o.v[1] == 2 || o.v[1] == 4) && o.v[0] >= 1 && o.v[0] <= (o.v[1] == 2 ? 64u : 32u) && o.v[2] <= 2 && o.min_n <= 1000000000ull &&
          o.demod <= 1;
     o.n = 0;
@@ -1537,6 +1544,7 @@ SIGDET_RULES_FRAME inline void fill_spec(fv::SyncSpec& sp, const SLine& o, uint3
     sp.levels = static_cast<uint8_t>(o.v[1]);
     sp.code = static_cast<uint8_t>(o.v[2]);
     sp.demod = fv::AT_ANY;
+    sp.period_ms = static_cast<uint8_t>(o.period);
     min_u = static_cast<uint32_t>(o.min_n / 1000u);
     sp.min_pct = static_cast<uint8_t>((min_u + 5000u) / 10000u);
 }
