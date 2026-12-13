@@ -1558,7 +1558,7 @@ static void cmd_radioinfo(BaseSequentialStream* chp, int argc, char* argv[]) {
  *   rxreapply [HZ]   the current sample rate applied again through ReceiverModel::set_sampling_rate
  *                    (clocks, rx_decim, PLL reset, tuning), by way of HZ first if given
  *   rxguard [BITS]   show / set the guards: bit 0 the decimators bypassed across a clock change
- *                    (ClockManager, on by default), bit 1 no sweep tune below 5 MS/s (spec_an) */
+ *                    (ClockManager, off by default), bit 1 no sweep tune below 5 MS/s (spec_an) */
 static uint8_t rx_regs_read_[3];
 
 static bool rxregs_on_ui(const char*) {

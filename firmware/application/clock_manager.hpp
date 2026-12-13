@@ -107,9 +107,10 @@ class ClockManager {
 
     uint8_t get_resampling_n() const { return _resampling_n; }
 
-    /* RX: the FPGA's half-band decimators are bypassed while the sample clocks are
-     * reprogrammed (see set_sampling_frequency). On in every build; test builds can
-     * turn it off from the shell (rxguard) to compare. */
+    /* RX: the FPGA's half-band decimators bypassed while the sample clocks are reprogrammed
+     * (see set_sampling_frequency). Off: on the device it did not prevent a slipped stage
+     * ("stage A" came 3.5 min after a boot with it on). Test builds can turn it on from the
+     * shell (rxguard 1) for further tests. */
     void set_rx_decim_guard(bool on) { _rx_decim_guard = on; }
     bool rx_decim_guard() const { return _rx_decim_guard; }
 
@@ -161,7 +162,7 @@ class ClockManager {
 
 #ifdef PRALINE
     uint8_t _resampling_n{0};  // Current decimation factor (log2)
-    bool _rx_decim_guard{true};
+    bool _rx_decim_guard{false};
 #endif
 };
 

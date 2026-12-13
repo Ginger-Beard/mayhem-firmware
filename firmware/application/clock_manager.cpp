@@ -943,10 +943,12 @@ void ClockManager::set_sampling_frequency(const uint32_t frequency) {
      * reloaded. A disturbed clock edge while a stage is filtering (a new multisynth value,
      * then the PLL reset below) can leave the flop out of step with the filter; from then
      * on that stage delivers (Q[k], I[k+1]), the spectrum mirrored about the centre near DC,
-     * at every rate that uses it (the suspected cause of Sig Detect's AM-band map turning
-     * mirrored for many minutes at a time, "stage A"). A bypassed stage feeds its filter
-     * nothing once the few samples in flight are out, so the flop holds still whatever the
-     * clock does. */
+     * at every rate that uses it (Sig Detect's AM-band map mixed / mirrored for many minutes at
+     * a time, "stage A", is such a slip: measured in Capture at 2, 2.5 and 4 MS/s as well). A
+     * bypassed stage feeds its filter nothing once the few samples in flight are out, so the
+     * flop holds still whatever the clock does. Measured: with this guard on, stage A still
+     * came (3.5 min after a boot), so the clock change is not the only, or not the, cause; the
+     * guard is off by default (_rx_decim_guard) and stays for tests (shell rxguard 1). */
     const bool rx_guard = _rx_decim_guard && radio::debug::get_cached_direction() != rf::Direction::Transmit;
     if (rx_guard) fpga_debug_register_write(FPGA_REG_DECIM, 0x00);
 
