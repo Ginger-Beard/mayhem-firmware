@@ -26,6 +26,9 @@
 #include "audio.hpp"
 #include "file_path.hpp"
 #include "radio.hpp"
+#if SIGDET_GW
+#include "core_control.hpp"
+#endif
 #include "rtc_time.hpp"
 #include "usb_serial_asyncmsg.hpp"
 
@@ -545,6 +548,19 @@ SignatureDetectView::SignatureDetectView(NavigationView& nav)
     for (uint8_t* f : {&opt_.alert, &opt_.json, &opt_.esp, &opt_.region, &opt_.beep_low}) *f = *f != 0;
     opt_.csv &= 3;
     async_tx_was_ = portapack::async_tx_enabled;
+#if SIGDET_GW
+    /* The gateware again, as at boot: whatever pairing slip an earlier app or session left is
+     * gone, and the sweeps' pairs are learnt on a healthy receiver (sigdet_gw.hpp). Only with no
+     * image and the radio off (the app before stopped both); receiver_model.enable() below
+     * programs the FPGA again. */
+    if (!baseband::is_image_running() && !receiver_model.is_enabled()) {
+        const systime_t t0 = chTimeNow();
+        gw_rc_ = static_cast<int8_t>(radio::reload_gateware());
+        gw_ms_ = static_cast<uint16_t>(chTimeNow() - t0);
+        gw_armed_ = gw_rc_ == 0;
+        gw_t0_ = chTimeNow();
+    }
+#endif
     baseband::run_image(portapack::spi_flash::image_tag_signature_detect);
 
     wire_ui();
@@ -2160,6 +2176,9 @@ void SignatureDetectView::on_slice(const SpecAnSliceMessage& message) {
     }
     if (!rf_.add_look(src)) rf_full_ = true;
     if (nb_dwell_ && sig_mem_) nb_look(sig_mem_->cls, sig_mem_->nb, nb_chans_, src, rf_);
+#if SIGDET_GW
+    gw_look(src);
+#endif
 }
 
 #if SIGDET_DEBUG
@@ -2213,6 +2232,22 @@ void SignatureDetectView::on_frame_sync() {
         open_track(resume_target_);
     }
     if (sweeping() && sweep_) sweep_->on_frame();
+#if SIGDET_GW
+    if (log_ && !gw_entry_row_) {
+        gw_entry_row_ = true;
+        gw_row("GW_RELOAD", "entry");
+    }
+    /* A recovery reload: from UI event context (the image restarts), in the detection cycle
+     * only (PSDT; no fox hunt view, park or open map). */
+    if (gw_pending_ && !fox_image_ && !fox_back_ && !track_ && phase_band_ != kTrack && phase_band_ != kVfy &&
+#if SIGDET_DEBUG
+        phase_band_ != kMeas && !meas_image_ &&
+#endif
+        !SigdetMapView::alive()) {
+        gw_restart();
+        return;
+    }
+#endif
     /* Dwells by the clock: the frame rate differs between LCDs. While the
      * fox hunt view is open the cycle stays paused (kTrack). */
     const systime_t now = chTimeNow();
@@ -4542,6 +4577,92 @@ void SignatureDetectView::restart_counters() {
     for (Wide16* w : {&w_drops_, &w_drops_ble_, &w_drops_sweep_, &w_drops_switch_, &w_drops_pat_, &w_drops_wifi_, &w_qf_, &w_qf_rid_, &w_other_dup_, &w_other_qf_})
         w->prev = 0;
 }
+
+#if SIGDET_GW
+/* One look of a sweep band (on_slice, complete sweeps only): learnt within kGwLearnMs of a
+ * successful gateware load (a slot per band geometry: classes come and go), checked after.
+ * kRun IMAGE looks in a row of one band ask for a reload (at most kGwMaxReloads a session,
+ * kGwGapMs apart); a run that may not act is only logged. */
+void SignatureDetectView::gw_look(const int16_t* src) {
+    if (!sweep_ || phase_band_ >= BAND_COUNT || !rf_.floor_valid(phase_band_)) return;
+    const auto& pl = sweep_->plan();
+    const auto& pa = sweep_->params();
+    sigdet::gw::Geometry g{};
+    g.start = pa.start;
+    g.span = pa.span;
+    g.points = pa.points;
+    g.f_bin0 = pl.f_bin0;
+    g.slice_hz = static_cast<uint32_t>((static_cast<uint64_t>(pl.bins_per_slice) * pl.fs) >> pl.log2n);
+    g.centre_off = pl.bin_first < 0 ? static_cast<uint32_t>((static_cast<uint64_t>(-pl.bin_first) * pl.fs) >> pl.log2n) : 0;
+    g.fs = pl.fs;
+    if (g.centre_off == 0) return; /* one-sided slices (BinLayout::Upper): no mirror in the slice */
+    const uint32_t key = sigdet::gw::geometry_key(g);
+    sigdet::gw::Band* b = nullptr;
+    for (auto& x : gw_band_)
+        if (x.learnt && x.key == key) b = &x;
+    if (!b) {
+        if (!gw_armed_ || chTimeNow() - gw_t0_ >= kGwLearnMs) return;
+        b = &gw_band_[gw_slot_next_];
+        gw_slot_next_ = static_cast<uint8_t>((gw_slot_next_ + 1) % kGwSlots);
+        sigdet::gw::learn(*b, g, src, [this](uint32_t x) { return rf_.floor_at(x); });
+        gw_hit_ = sigdet::gw::Result{};
+        gw_hit_.eval = b->n;
+        gw_hit_band_ = phase_band_;
+        gw_row("GW_BASE", "learnt");
+        return;
+    }
+    const uint8_t run_before = b->run;
+    const auto r = sigdet::gw::check(*b, g, src);
+    if (r.v != sigdet::gw::Verdict::Image || b->run < sigdet::gw::kRun || run_before >= sigdet::gw::kRun) return;
+    gw_images_++;
+    gw_hit_ = r;
+    gw_hit_band_ = phase_band_;
+    const bool may = gw_reloads_ < kGwMaxReloads && (gw_reloads_ == 0 || chTimeNow() - gw_t0_ >= kGwGapMs);
+    gw_row("GW_IMAGE", may ? "reload" : "capped");
+    if (may) gw_pending_ = true;
+}
+
+/* The recovery: PSDT stopped, the gateware loaded again (radio::reload_gateware, the boot
+ * path), PSDT started, the radio programmed again through receiver_model.enable() (direction,
+ * tuning and quarter shift, gains, rate and rx_decim; the radio stays on: no bias or amplifier
+ * switching), the sweep's rates forgotten, the pairs learnt again on the healthy receiver,
+ * the cycle resumed. From UI event context only (as switch_image). */
+void SignatureDetectView::gw_restart() {
+    gw_pending_ = false;
+    if (sweep_) sweep_->stop();
+    const systime_t t0 = chTimeNow();
+    baseband::shutdown();
+    gw_rc_ = static_cast<int8_t>(radio::reload_gateware());
+    baseband::run_image(spi_flash::image_tag_signature_detect);
+    restart_counters();
+    receiver_model.enable();
+    if (sweep_) sweep_->invalidate_rates();
+    gw_ms_ = static_cast<uint16_t>(chTimeNow() - t0);
+    gw_reloads_++;
+    gw_t0_ = chTimeNow();
+    gw_armed_ = gw_rc_ == 0;
+    for (auto& x : gw_band_) x = sigdet::gw::Band{};
+    gw_row("GW_RELOAD", "image");
+    phase_t0_ = chTimeNow();
+    next_phase();
+}
+
+/* GW_RELOAD (why=entry / image: rc, ms, this session's recovery reloads n, all loads since
+ * boot total), GW_IMAGE (why=reload / capped) and GW_BASE: the band, the pairs evaluated
+ * (learnt: their number) and those with the slipped mirror. */
+__attribute__((noinline)) void SignatureDetectView::gw_row(const char* event, const char* why) {
+    if (!log_) return;
+    char(&row)[200] = row_buf<200>();
+    Fmt f{row, sizeof(row)};
+    row_begin(f, event, "");
+    f.s(",,").s(sig_name_.c_str(), Fmt::Esc::Csv).s(",,,,,,,,why=").s(why).s(";rc=").d(gw_rc_).s(";ms=").d(gw_ms_);
+    f.s(";n=").d(gw_reloads_).s(";total=").d(m4_load_stats().gw_reloads).s(";images=").d(gw_images_);
+    if (strcmp(event, "GW_RELOAD") != 0) {
+        f.s(";band=").s(gw_hit_band_ < BAND_COUNT ? kBands[gw_hit_band_].name : "?").s(";eval=").d(gw_hit_.eval).s(";image=").d(gw_hit_.image);
+    }
+    log_line(row);
+}
+#endif
 
 /* Radio and baseband for the target: MODE_METER at f (boxcar 2^log2d), or
  * BLE on one advertising channel, restricted to the address (FLAG_TARGET)

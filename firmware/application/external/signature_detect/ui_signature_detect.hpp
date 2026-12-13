@@ -60,6 +60,14 @@
 #include "sigdet_open.hpp"
 #include "sigdet_resume.hpp"
 #include "sigdet_vfy_sched.hpp"
+/* HackRF Pro: the stage-A recovery (a gateware load at entry, and again when the sweeps show the
+ * receiver's I/Q pairing slip: sigdet_gw.hpp). Build option SIGDET_GW_RELOAD (external.cmake). */
+#if defined(PRALINE) && defined(SIGDET_GW_RELOAD) && SIGDET_GW_RELOAD
+#define SIGDET_GW 1
+#include "sigdet_gw.hpp"
+#else
+#define SIGDET_GW 0
+#endif
 #if SIGDET_DEBUG
 #include "sigdet_rules.hpp"    /* the measure park's rule file and matcher (test builds only) */
 #include "sigdet_art_text.hpp" /* the receiver's own lines (/SIGDET/ARTEFACT.TXT) */
@@ -616,6 +624,29 @@ class SignatureDetectView : public View {
      * context only (switch_image). */
     bool fox_image_{false};
     bool fox_back_{false}; /* the view closed: PSDT again on the next frame, then the cycle resumes */
+#if SIGDET_GW
+    /* Stage-A recovery (sigdet_gw.hpp): the pairs learnt per band geometry within kGwLearnMs of
+     * a gateware load (healthy then by construction), the looks' verdicts, the reloads. */
+    static constexpr size_t kGwSlots = 6;
+    static constexpr uint8_t kGwMaxReloads = 3;   /* a session's recovery reloads, at most */
+    static constexpr uint32_t kGwLearnMs = 120000; /* learning window after a load */
+    static constexpr uint32_t kGwGapMs = 120000;   /* between two recovery reloads, at least */
+    sigdet::gw::Band gw_band_[kGwSlots]{};
+    uint8_t gw_slot_next_{0};
+    bool gw_armed_{false};   /* a load of this session succeeded: learning allowed in its window */
+    bool gw_pending_{false}; /* reload on the next frame (from UI event context) */
+    bool gw_entry_row_{false};
+    int8_t gw_rc_{-1};    /* the last load's result (-1 none this session) */
+    uint8_t gw_reloads_{0};
+    uint16_t gw_ms_{0};
+    uint16_t gw_images_{0}; /* IMAGE runs reaching kRun this session */
+    systime_t gw_t0_{0};
+    sigdet::gw::Result gw_hit_{};
+    uint8_t gw_hit_band_{0};
+    void gw_look(const int16_t* src);
+    void gw_restart();
+    void gw_row(const char* event, const char* why);
+#endif
     /* Verification parks (verify= rules, sigdet_vfy_sched.hpp): rows and their
      * outcomes, the park in progress (its entry, tag, result), the budget. */
     VfyTable vfy_{};
