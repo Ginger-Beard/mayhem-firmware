@@ -102,6 +102,11 @@ options_t freqman_bandwidths[6] = {
         {"4500k", 4500000},
         {"5000k", 5500000},
         {"5500k", 5500000},  // Max capture, needs /4 decimation, (22Mhz sampling ADC).
+#if defined(PRALINE) && defined(EXTAPP_DEBUG) && EXTAPP_DEBUG
+        // Test builds, last so no other entry moves: x8 = a 2.5 MS/s radio rate (rx_decim 4, quarter
+        // shift on, as Sig Detect's narrowest sweep), which no other Capture rate gives.
+        {"312k5", 312500},
+#endif
     },
     {
         // AMFM for Wefax-

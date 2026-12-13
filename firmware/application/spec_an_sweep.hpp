@@ -58,6 +58,11 @@ constexpr BinLayout kDefaultLayout = BinLayout::Upper;
 
 constexpr uint64_t kMaxSweepFreq = 7'250'000'000ULL;
 
+#if defined(EXTAPP_DEBUG) && EXTAPP_DEBUG
+/* Test builds: no sweep tune below this rate (0: the full kSampleRates list). Shell: rxguard. */
+extern uint32_t debug_min_rate;
+#endif
+
 /* Where power() puts 0. Chosen so the noise of a 256 point FFT lands where
  * the classic spectrum (Looking Glass, RES 32) put it: classic noise reads
  * 255 + 5 * 10 log10(256 * 66 * 0.397 * s2 / 2^30) = -5 + 50 log10(s2), this

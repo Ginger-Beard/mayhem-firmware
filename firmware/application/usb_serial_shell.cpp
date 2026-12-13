@@ -57,6 +57,9 @@ using namespace gpio_control;
 #if SHELL_RUN_FILE
 #include "shell_run_file.hpp"
 #include "i2cdevmanager.hpp"
+#if defined(PRALINE) && defined(EXTAPP_DEBUG) && EXTAPP_DEBUG
+#include "spec_an_sweep.hpp"
+#endif
 #endif
 
 #include <string>
@@ -1547,6 +1550,73 @@ static void cmd_radioinfo(BaseSequentialStream* chp, int argc, char* argv[]) {
     return;
 }
 
+#if defined(PRALINE) && defined(EXTAPP_DEBUG) && EXTAPP_DEBUG
+/* Test builds, for the stage-A (mirrored spectrum) tests. Each runs its work on the UI thread
+ * (EventDispatcher::call_on_ui), between the app's own calls: the FPGA shares SSP1 with the MAX2831.
+ *   rxregs           the FPGA's RX registers as it reads them back (fpga_register_read), with what the
+ *                    firmware believes it programmed
+ *   rxreapply [HZ]   the current sample rate applied again through ReceiverModel::set_sampling_rate
+ *                    (clocks, rx_decim, PLL reset, tuning), by way of HZ first if given
+ *   rxguard [BITS]   show / set the guards: bit 0 the decimators bypassed across a clock change
+ *                    (ClockManager, on by default), bit 1 no sweep tune below 5 MS/s (spec_an) */
+static uint8_t rx_regs_read_[3];
+
+static bool rxregs_on_ui(const char*) {
+    for (size_t i = 0; i < 3; i++) rx_regs_read_[i] = static_cast<uint8_t>(radio::debug::fpga::register_read(i + 1));
+    return true;
+}
+
+static void rx_guard_print(BaseSequentialStream* chp) {
+    chprintf(chp, "rxguard: %u (decim_bypass %u min_sweep_hz %u)\r\n",
+             (unsigned)((portapack::clock_manager.rx_decim_guard() ? 1 : 0) | (spec_an::debug_min_rate ? 2 : 0)),
+             (unsigned)portapack::clock_manager.rx_decim_guard(), (unsigned)spec_an::debug_min_rate);
+}
+
+static void cmd_rxregs(BaseSequentialStream* chp, int argc, char* argv[]) {
+    (void)argc;
+    (void)argv;
+    bool ok = false;
+    if (EventDispatcher::call_on_ui(rxregs_on_ui, "", 2000, &ok) != ShellUiRequest::DONE || !ok) {
+        chprintf(chp, "error\r\n");
+        return;
+    }
+    chprintf(chp, "fpga: ctrl 0x%02x rx_decim %u rx_pstep 0x%02x | firmware: fs %u n %u qs %u\r\n",
+             (unsigned)rx_regs_read_[0], (unsigned)rx_regs_read_[1], (unsigned)rx_regs_read_[2],
+             (unsigned)portapack::clock_manager.get_sampling_frequency(), (unsigned)portapack::clock_manager.get_resampling_n(),
+             (unsigned)radio::debug::get_cached_quarter_shift());
+    rx_guard_print(chp);
+}
+
+static bool rxreapply_on_ui(const char* arg) {
+    const uint32_t orig = portapack::receiver_model.sampling_rate();
+    const uint32_t via = static_cast<uint32_t>(strtoul(arg, nullptr, 10));
+    if (via) portapack::receiver_model.set_sampling_rate(via);
+    portapack::receiver_model.set_sampling_rate(orig);
+    return true;
+}
+
+static void cmd_rxreapply(BaseSequentialStream* chp, int argc, char* argv[]) {
+    bool ok = false;
+    const char* via = argc >= 1 ? argv[0] : "";
+    if (EventDispatcher::call_on_ui(rxreapply_on_ui, via, 3000, &ok) != ShellUiRequest::DONE || !ok) {
+        chprintf(chp, "error\r\n");
+        return;
+    }
+    chprintf(chp, "rxreapply: fs %u n %u qs %u ok %u\r\n", (unsigned)portapack::clock_manager.get_sampling_frequency(),
+             (unsigned)portapack::clock_manager.get_resampling_n(), (unsigned)radio::debug::get_cached_quarter_shift(),
+             (unsigned)portapack::clock_manager.sampling_frequency_ok());
+}
+
+static void cmd_rxguard(BaseSequentialStream* chp, int argc, char* argv[]) {
+    if (argc >= 1) {
+        const uint32_t g = static_cast<uint32_t>(strtoul(argv[0], nullptr, 10));
+        portapack::clock_manager.set_rx_decim_guard(g & 1);
+        spec_an::debug_min_rate = (g & 2) ? 5'000'000 : 0;
+    }
+    rx_guard_print(chp);
+}
+#endif
+
 static void cmd_pmemreset(BaseSequentialStream* chp, int argc, char* argv[]) {
     const char* usage = "usage: pmemreset yes\r\nThis will reset pmem to defaults!\r\n";
     (void)argv;
@@ -1897,6 +1967,11 @@ static const ShellCommand commands[] = {
     {"bbinfo", cmd_bbinfo},
 #endif
     {"radioinfo", cmd_radioinfo},
+#if defined(PRALINE) && defined(EXTAPP_DEBUG) && EXTAPP_DEBUG
+    {"rxregs", cmd_rxregs},
+    {"rxreapply", cmd_rxreapply},
+    {"rxguard", cmd_rxguard},
+#endif
     {"pmemreset", cmd_pmemreset},
     {"settingsreset", cmd_settingsreset},
     {"sendpocsag", cmd_sendpocsag},

@@ -62,6 +62,10 @@ inline void compiler_barrier() {
 
 }  // namespace
 
+#if defined(EXTAPP_DEBUG) && EXTAPP_DEBUG
+uint32_t debug_min_rate = 0;
+#endif
+
 void Sweep::compute_plan() {
     const auto layout = params_.layout;
     const uint64_t span = params_.span;
@@ -73,6 +77,9 @@ void Sweep::compute_plan() {
     /* One tune covers layout_count(N) / N of fs, whatever N is. */
     uint32_t fs = kSampleRates[3];
     for (const uint32_t rate : kSampleRates) {
+#if defined(EXTAPP_DEBUG) && EXTAPP_DEBUG
+        if (rate < debug_min_rate) continue;
+#endif
         const uint64_t capacity = static_cast<uint64_t>(rate) * layout_count(layout, 256) / 256;
         if (capacity >= coverage + coverage / 32) {
             fs = rate;
