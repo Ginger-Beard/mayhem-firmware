@@ -1454,10 +1454,10 @@ static void cmd_bbinfo(BaseSequentialStream* chp, int argc, char* argv[]) {
         return;
     }
     const auto& s = m4_load_stats();
-    chprintf(chp, "bb: loads=%u stale_locks=%u stops=%u late_stops=%u stop_timeouts=%u max_stop_ms=%u lock=%s queued=%u exited=%u fix=%u\r\n",
+    chprintf(chp, "bb: loads=%u stale_locks=%u stops=%u late_stops=%u stop_timeouts=%u max_stop_ms=%u lock=%s queued=%u exited=%u fix=%u gw_reloads=%u gw_fails=%u gw_last_ms=%u\r\n",
              (unsigned)s.loads, (unsigned)s.stale_locks, (unsigned)s.stops, (unsigned)s.late_stops, (unsigned)s.stop_timeouts,
              (unsigned)s.max_stop_ms, q.write_locked() ? "owned" : "free", (unsigned)q.len(), (unsigned)shared_memory.m4_exited,
-             (unsigned)m4_reinit_queue);
+             (unsigned)m4_reinit_queue, (unsigned)s.gw_reloads, (unsigned)s.gw_fails, (unsigned)s.gw_last_ms);
 }
 #endif
 
@@ -1605,6 +1605,32 @@ static void cmd_rxreapply(BaseSequentialStream* chp, int argc, char* argv[]) {
     chprintf(chp, "rxreapply: fs %u n %u qs %u ok %u\r\n", (unsigned)portapack::clock_manager.get_sampling_frequency(),
              (unsigned)portapack::clock_manager.get_resampling_n(), (unsigned)radio::debug::get_cached_quarter_shift(),
              (unsigned)portapack::clock_manager.sampling_frequency_ok());
+}
+
+/* fpgareload [info]: the gateware loaded again (radio::reload_gateware, the boot path), with
+ * no baseband image running; if the receiver is enabled (an app between images) its radio is
+ * re-applied through ReceiverModel::enable. "info" only prints the counters. */
+static int fpga_reload_result_ = 0;
+
+static bool fpgareload_on_ui(const char*) {
+    if (baseband::is_image_running()) return false;
+    fpga_reload_result_ = radio::reload_gateware();
+    if (fpga_reload_result_ == 0 && portapack::receiver_model.is_enabled()) portapack::receiver_model.enable();
+    return true;
+}
+
+static void cmd_fpgareload(BaseSequentialStream* chp, int argc, char* argv[]) {
+    bool ok = true;
+    if (!(argc >= 1 && strcmp(argv[0], "info") == 0)) {
+        ok = false;
+        if (EventDispatcher::call_on_ui(fpgareload_on_ui, "", 3000, &ok) != ShellUiRequest::DONE || !ok) {
+            chprintf(chp, "busy: a baseband image is running\r\n");
+            return;
+        }
+    }
+    const auto& s = m4_load_stats();
+    chprintf(chp, "fpgareload: result %d reloads %u fails %u last_ms %u rx_enabled %u\r\n", fpga_reload_result_,
+             (unsigned)s.gw_reloads, (unsigned)s.gw_fails, (unsigned)s.gw_last_ms, (unsigned)portapack::receiver_model.is_enabled());
 }
 
 static void cmd_rxguard(BaseSequentialStream* chp, int argc, char* argv[]) {
@@ -1971,6 +1997,7 @@ static const ShellCommand commands[] = {
     {"rxregs", cmd_rxregs},
     {"rxreapply", cmd_rxreapply},
     {"rxguard", cmd_rxguard},
+    {"fpgareload", cmd_fpgareload},
 #endif
     {"pmemreset", cmd_pmemreset},
     {"settingsreset", cmd_settingsreset},

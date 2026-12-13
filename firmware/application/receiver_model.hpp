@@ -131,6 +131,7 @@ class ReceiverModel {
 
     void enable();
     void disable();
+    bool is_enabled() const { return enabled_; }
 
     /* Resets some members back to default. */
     void initialize();

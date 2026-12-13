@@ -27,6 +27,7 @@
 
 #ifdef PRALINE
 #include "max2831.hpp"
+#include "core_control.hpp"
 extern "C" {
 #include "fpga_bridge.h"
 }
@@ -510,6 +511,32 @@ void disable() {
 #ifdef PRALINE
 void invalidate_spi_config() {
     ssp1_arbiter.invalidate();
+}
+
+/* The boot path's gateware load again (portapack::init: fpga_bridge_init, the standard
+ * bitstream from the firmware's own flash, m4_code as the decompressor's scratch), then the
+ * boot register state (fpga_bridge.c fpga_register_init: DC block on, rx_decim 0, rx_pstep 0,
+ * TX NCO off, tx_intrp 0) mirrored in this file's cache. Clears every flop of the gateware,
+ * including the decimators' reset-less I/Q pairing state that no register write reaches.
+ * Only between baseband images (m4_code is overwritten; the halted M4 is not woken: the
+ * same assumption as m4_init) and only on the receive side. Touches no supply, RF switch,
+ * amplifier, bias or Si5351 output: the FPGA drives none of them (fpga/board.py); while it
+ * configures, its outputs (DAC data, SGPIO bus and clock) float, so the codec must not be
+ * transmitting and no image may be reading SGPIO, both true here. The caller re-applies the
+ * radio (ReceiverModel::enable: direction, tuning and quarter shift, rx_decim) before
+ * receiving. Returns 0 if the FPGA reported CDONE (2 if not, -1 refused). */
+int reload_gateware() {
+    if (baseband::is_image_running() || cached_direction == rf::Direction::Transmit) return -1;
+    const systime_t t0 = chTimeNow();
+    const int r = fpga_bridge_init(m4_code_lend());
+    ssp1_arbiter.invalidate();
+    cached_quarter_shift = 0;
+    chThdSleepMilliseconds(10); /* as radio::init after the boot register writes */
+    auto& st = m4_load_stats();
+    st.gw_reloads++;
+    if (r != 0) st.gw_fails++;
+    st.gw_last_ms = chTimeNow() - t0;
+    return r;
 }
 #endif
 

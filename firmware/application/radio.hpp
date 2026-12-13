@@ -74,6 +74,8 @@ bool set_tuning_frequency(rf::Frequency frequency, bool disable_afe_quarter_shif
 void set_baseband_filter_bandwidth_rx(uint32_t bandwidth_minimum, rx_afe::NarrowbandPolicy policy);
 void invalidate_spi_config();
 void set_rx_buff_vcm(const size_t v);
+/* Load the FPGA gateware again as at boot (radio.cpp); no baseband image may run. */
+int reload_gateware();
 #endif
 
 namespace debug {

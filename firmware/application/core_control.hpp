@@ -35,6 +35,11 @@ void m4_set_bundled_reloader(bool (*reload)());
 // Re-copies the bundled baseband only if another image has overwritten it since.
 void m4_restore_bundled();
 void m4_request_shutdown();
+#ifdef PRALINE
+/* m4_code lent as scratch with no image running (the FPGA gateware loader): the
+ * image that was there, an external app's bundled baseband included, is gone. */
+uint8_t* m4_code_lend();
+#endif
 
 /* Baseband image loads and stops since boot (the shell's bbinfo in test builds). */
 struct M4LoadStats {
@@ -44,6 +49,9 @@ struct M4LoadStats {
     uint32_t late_stops;    /* ... whose image took longer than the 20 ms the M0 used to allow */
     uint32_t stop_timeouts; /* ... that never reported its exit (loaded over regardless) */
     uint32_t max_stop_ms;   /* the longest stop that did report */
+    uint32_t gw_reloads;    /* HackRF Pro: gateware loads after boot (radio::reload_gateware) */
+    uint32_t gw_fails;      /* ... whose FPGA did not report CDONE */
+    uint32_t gw_last_ms;    /* ... the last one's duration */
 };
 M4LoadStats& m4_load_stats();
 #if defined(EXTAPP_DEBUG) && EXTAPP_DEBUG

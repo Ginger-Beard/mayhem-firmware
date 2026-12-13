@@ -41,6 +41,13 @@ void m4_set_bundled_reloader(bool (*reload)()) {
     bundled_intact = reload != nullptr;
 }
 
+#ifdef PRALINE
+uint8_t* m4_code_lend() {
+    bundled_intact = false;
+    return reinterpret_cast<uint8_t*>(memory::map::m4_code.base());
+}
+#endif
+
 static M4LoadStats load_stats{};
 
 M4LoadStats& m4_load_stats() {
