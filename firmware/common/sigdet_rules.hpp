@@ -54,8 +54,10 @@
  *         prf=<Hz>  pw=<us>  tone=<Hz>[@am|@fm]  chirp=lora:<kHz>:<sf>-<sf>
  *         | chirp=slope:<kHz/ms>  sync=<i>['/'...] (template numbers; x = none
  *         known)  frame=1
- *       then need=<n> | need=k<hex key mask>, grade=1 (id) | 2 (family),
- *       park=<ms>, min=<parks>, kind= valid= open= listen= (the app's).
+ *       then need=<n> | need=k<hex key mask>, vk=k<hex key mask> (the PC's
+ *       variant=: keys the name needs matched, else an unconfirmed match),
+ *       grade=1 (id) | 2 (family), park=<ms>, min=<parks>, kind= valid=
+ *       open= listen= (the app's).
  *       Numbers are plain decimals (no sign, no exponent, <= 9 decimals);
  *       lists '/'-separated, ranges lo-hi; tone= may join with '+' (all).
  * A zone's block holds its rules in id order (the generator sorts by
@@ -65,7 +67,7 @@
  * The PC matcher's, for IQ vectors (the device's), key for key: tolerances,
  * confirm-list dominance, ACF main-lobe and symbol-multiple tests, the sync
  * significance test with kSyncModelMargin, need=, the two-independent policy,
- * the derived grade. Additions the vector demands:
+ * vk=, the derived grade. Additions the vector demands:
  * - a key whose measurement groups did not run (FeatureVector::groups) is
  *   UNMEASURED, never MISS (the PC, whose vectors have every group, says MISS
  *   for an empty ACF / timing / tone / chirp result); acf= without the blind
@@ -1120,7 +1122,7 @@ inline bool judge_line(const Ctx& c, Cur body, uint32_t f_khz, RuleEval& r, bool
     const uint8_t xf = static_cast<uint8_t>(x);
     const bool more_keys = split(rest, ',', r.label, rest);
     if (r.label.empty() || has(r.label, '=')) return bad = true, false;
-    uint32_t need_mask = 0;
+    uint32_t need_mask = 0, variant_mask = 0;
     uint8_t need_n = 0, grade = 0;
     bool lora = false;
     while (more_keys && !rest.empty()) {
@@ -1157,6 +1159,10 @@ inline bool judge_line(const Ctx& c, Cur body, uint32_t f_khz, RuleEval& r, bool
             } else {
                 need_n = static_cast<uint8_t>(n);
             }
+        } else if (eq(k, "vk")) { /* the variant's own keys (the PC's variant=): the name needs them matched */
+            uint64_t m;
+            if (v.p[0] != 'k' || !to_hex({v.p + 1, v.e}, m) || !m || m >= (1u << K_COUNT)) return bad = true, false;
+            variant_mask = static_cast<uint32_t>(m);
         } else if (eq(k, "grade")) {
             if (!to_u32(v, n) || n < 1 || n > 2) return bad = true, false;
             grade = static_cast<uint8_t>(n);
@@ -1169,6 +1175,8 @@ inline bool judge_line(const Ctx& c, Cur body, uint32_t f_khz, RuleEval& r, bool
     /* the PC's decision */
     bool plain = false;
     r.fired = decide(r.agree, r.miss, r.unmeas, r.matched, need_n, need_mask, c.two_indep, plain) ? 1 : 0;
+    /* a variant's own key not matched (unmeasured, n/a): the keys it fired on name its sibling too: weak (below) */
+    if (variant_mask & ~r.matched) r.fired = 0;
     const uint32_t m = r.matched;
     if (grade) {
         r.grade = grade;
@@ -1185,7 +1193,7 @@ inline bool judge_line(const Ctx& c, Cur body, uint32_t f_khz, RuleEval& r, bool
         bool p2 = false;
         const uint8_t a2 = static_cast<uint8_t>(r.agree + 1), m2 = static_cast<uint8_t>(r.miss - (ss == KS_MISS ? 1 : 0));
         const uint8_t u2 = static_cast<uint8_t>(r.unmeas - (ss == KS_UNMEAS ? 1 : 0));
-        r.would = decide(a2, m2, u2, r.matched | (1u << K_SYNC), need_n, need_mask, c.two_indep, p2) ? 1 : 0;
+        r.would = decide(a2, m2, u2, r.matched | (1u << K_SYNC), need_n, need_mask, c.two_indep, p2) && !(variant_mask & ~(r.matched | (1u << K_SYNC))) ? 1 : 0;
     }
     return true;
 }
