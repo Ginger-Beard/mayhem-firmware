@@ -98,8 +98,8 @@ class MessageQueue {
      * (core reset, or its code overwritten by the next image) between its
      * push's lock and unlock leaves the lock owned by a thread that no longer
      * exists, and every later push of every image fails (try-lock) until a
-     * reboot. Only while no baseband image runs (core_control.cpp, just
-     * before the M4 reset). True when the lock was found owned. */
+     * reboot. Only while no baseband image runs or pushes (core_control.cpp,
+     * right after the M4 reset). True when the lock was found owned. */
     bool reinit() {
         const bool was_owned = write_locked();
         fifo.reset();

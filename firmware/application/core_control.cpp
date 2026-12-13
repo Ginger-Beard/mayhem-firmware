@@ -51,13 +51,14 @@ M4LoadStats& m4_load_stats() {
 bool m4_reinit_queue = true;
 #endif
 
-/* Just before the M4 reset that starts an image: the previous image is gone
- * (halted, or about to be reset mid-run), the next has not run yet. Its
+/* Right after the M4 reset that starts an image: no thread of the previous
+ * image exists any more (halted, or reset mid-run), and the new image is
+ * still in its start-up code, microseconds from any push of its own. Its
  * messages to the M0 must find the application queue empty and its write
  * lock free: a lock taken by a thread of an image that was stopped inside a
  * push would otherwise stay owned, and every later image's push fail, until
  * a reboot (MessageQueue::reinit). */
-static void before_m4_reset() {
+static void after_m4_reset() {
     load_stats.loads++;
 #if defined(EXTAPP_DEBUG) && EXTAPP_DEBUG
     if (!m4_reinit_queue) return;
@@ -86,11 +87,11 @@ bool m4_init(const spi_flash::image_tag_t image_tag, const memory::region_t to, 
              * with its address space and RAM without concern.
              */
             LPC_CREG->M4MEMMAP = to.base();
-            before_m4_reset();
 
             /* Reset M4 core and optionally all peripherals */
             LPC_RGU->RESET_CTRL[0] = (full_reset) ? (1 << 1)    // PERIPH_RST
                                                   : (1 << 13);  // M4_RST
+            after_m4_reset();
 
             return true;
         }
@@ -104,11 +105,11 @@ void m4_init_prepared(const uint32_t m4_code, const bool full_reset) {
      * with its address space and RAM without concern.
      */
     LPC_CREG->M4MEMMAP = m4_code;
-    before_m4_reset();
 
     /* Reset M4 core and optionally all peripherals */
     LPC_RGU->RESET_CTRL[0] = (full_reset) ? (1 << 1)    // PERIPH_RST
                                           : (1 << 13);  // M4_RST
+    after_m4_reset();
 
     return;
 }
