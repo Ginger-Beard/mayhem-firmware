@@ -933,6 +933,23 @@ void ClockManager::set_sampling_frequency(const uint32_t frequency) {
 
     radio::invalidate_spi_config();
 
+    /* RX: every half-band decimator out of the path while the sample clocks move, rx_decim
+     * back to n once they are settled (end of this block).
+     * Each stage (hackrf/firmware/fpga/dsp/fir.py, HalfBandDecimator) runs I and Q through
+     * one filter in turn and pairs the results again by a phase flop (fir_out_odd). It lives
+     * in the AFE clock domain, which has no reset (fpga/board.py: reset_less), and no register
+     * write reaches it: the pairing a stage has is kept through every bypass and re-enable
+     * (the pending Q of an interrupted pair is fed on re-entry) until the gateware is
+     * reloaded. A disturbed clock edge while a stage is filtering (a new multisynth value,
+     * then the PLL reset below) can leave the flop out of step with the filter; from then
+     * on that stage delivers (Q[k], I[k+1]), the spectrum mirrored about the centre near DC,
+     * at every rate that uses it (the suspected cause of Sig Detect's AM-band map turning
+     * mirrored for many minutes at a time, "stage A"). A bypassed stage feeds its filter
+     * nothing once the few samples in flight are out, so the flop holds still whatever the
+     * clock does. */
+    const bool rx_guard = _rx_decim_guard && radio::debug::get_cached_direction() != rf::Direction::Transmit;
+    if (rx_guard) fpga_debug_register_write(FPGA_REG_DECIM, 0x00);
+
     // Configure Si5351 clocks using the correct AFE VCO
     // CLK0 always drives the AFE/MAX5864 clock.
     bool ok = clock_generator.set_ms_frequency(0, afe_rate * 2, si5351_vco_afe_f, 1);
@@ -991,8 +1008,8 @@ void ClockManager::set_sampling_frequency(const uint32_t frequency) {
             fpga_set_mode(FPGA_MODE_RX);
         }
 
-        // Set FPGA RX decimation register
-        fpga_debug_register_write(FPGA_REG_DECIM, n);
+        // Set FPGA RX decimation register (with the guard: after the clocks have settled, below)
+        if (!rx_guard) fpga_debug_register_write(FPGA_REG_DECIM, n);
 
         /* No RX digital-gain register is written here.
          *
@@ -1042,6 +1059,8 @@ void ClockManager::set_sampling_frequency(const uint32_t frequency) {
             fpga_debug_register_write(1, 0x01);
         }
     }
+    // The clocks are settled: the decimators back in (see rx_guard above).
+    if (rx_guard) fpga_debug_register_write(FPGA_REG_DECIM, n);
 
 #else
     /* Codec clock is at sampling frequency, CPLD and SGPIO clocks are at

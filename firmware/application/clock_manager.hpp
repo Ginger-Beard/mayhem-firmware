@@ -107,6 +107,12 @@ class ClockManager {
 
     uint8_t get_resampling_n() const { return _resampling_n; }
 
+    /* RX: the FPGA's half-band decimators are bypassed while the sample clocks are
+     * reprogrammed (see set_sampling_frequency). On in every build; test builds can
+     * turn it off from the shell (rxguard) to compare. */
+    void set_rx_decim_guard(bool on) { _rx_decim_guard = on; }
+    bool rx_decim_guard() const { return _rx_decim_guard; }
+
     // Si5351 diagnostic methods
     uint8_t si5351_read_status() { return clock_generator.device_status(); }
     uint8_t si5351_read_register(uint8_t reg) { return clock_generator.read_register(reg); }
@@ -155,6 +161,7 @@ class ClockManager {
 
 #ifdef PRALINE
     uint8_t _resampling_n{0};  // Current decimation factor (log2)
+    bool _rx_decim_guard{true};
 #endif
 };
 
