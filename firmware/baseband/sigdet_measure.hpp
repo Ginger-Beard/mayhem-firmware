@@ -640,6 +640,7 @@ class Engine {
         afsk_setup();
         if (af_on_) af_reset(s_.af);
         uint8_t nr[fv::kMaxSyncX], first[fv::kMaxSyncX];
+        dph_on_ = false;
         for (int i = 0, used = 0; i < nt; ++i) {
             first[i] = static_cast<uint8_t>(used);
             nr[i] = static_cast<uint8_t>(slicers_init(s_.sl, used, kSlPoolX, t[i]));
@@ -647,7 +648,9 @@ class Engine {
         }
         for (int i = 0; i < kMaLens; ++i) s_.ma_sum[i] = 0.0f;
         std::memset(s_.raw_ring, 0, sizeof(s_.raw_ring));
+        if (dph_on_) std::memset(s_.lag, 0, sizeof(s_.lag));
         raw_pos_ = 0;
+        lag_pos_ = 0;
         cidx_ = 0;
         for (uint32_t k = 0; k < n; ++k) pass_sync(src(k), t, nt, nr, first);
         for (int i = 0; i < nt; ++i) {
@@ -755,7 +758,10 @@ class Engine {
         float sps;
         bool usable;
         bool audio; /* a 2-level template on the AFSK keying (audio mode), threshold 0 */
-        int ma;
+        bool dph;   /* a 4-level template: the phase change over (up to) a symbol (slicer_dph), its own outer threshold */
+        int ma;     /* the moving average (dph: the longest within its delay, for the positions tried) */
+        float vsum, dsum; /* dph: sum of v (its centre: the mean) and of |v - centre| over the decision instants so far, */
+        uint32_t dn;      /* and their count */
         float next[kSymPh];
         uint64_t hist[kSymPh];
         uint16_t cnt[kSymPh];
@@ -793,6 +799,7 @@ class Engine {
         float sym_h[kSymPh][kSymBins], sym_acc[kSymBins], sym_next[kSymPh];
         float raw_ring[128], ma_sum[kMaLens];
         SegGoertzel cbg_a[fv::kMaxBaud][7]; /* the request's rates in the AFSK keying (audio mode) */
+        SegGoertzel cbg_p[fv::kMaxBaud][7]; /* the request's rates in |the phase change over a symbol| (dph_at) */
         AfBufs af;
     };
 
@@ -801,6 +808,7 @@ class Engine {
         Slicer sl[kSlPoolX];
         float raw_ring[128], ma_sum[kMaLens];
         AfBufs af;
+        cpx lag[kAcf]; /* the gated channel output's delay line (dph slicers), as ConfBufs::lag */
     };
 
     /* M6 (pass E, once for each power after the rest of measure() has been
@@ -846,6 +854,8 @@ class Engine {
     float conf_lvl0_{0.0f};
     uint32_t conf_n0_{0};
     uint8_t sl_nr_[fv::kMaxSync]{}, sl_first_[fv::kMaxSync]{}; /* each slot's slicers (rates x streams) in the pool */
+    bool dph_on_{false}; /* a dph slicer or a request rate runs: the delay line (lag) is written every sample */
+    float cbp_d_[fv::kMaxBaud]{}; /* each request rate's dph delay (dph_delay of its symbol) */
     /* AFSK on FM audio (afsk_setup): the two tones, their mixers, the boxcar, the keying value and its counts */
     bool af_on_{false};
     float af_hz_[2]{};
@@ -1032,7 +1042,9 @@ class Engine {
                 c_.cbg_f[i][k].set(fq, fs_w_);
                 c_.cbg_e[i][k].set(fq, fs_w_);
                 c_.cbg_l[i][k].set(fq, fs_w_);
+                c_.cbg_p[i][k].set(fq, fs_w_);
             }
+            cbp_d_[i] = dph_delay(b > 0.0f ? fs_w_ / b : 1.0f);
         }
         /* lags */
         ncl_ = c.nl;
@@ -1067,6 +1079,7 @@ class Engine {
             for (int k = 0; k < 7; ++k) c_.cbg_a[i][k] = c_.cbg_f[i][k];
         /* SYNC slicers (the device measures IQ: a template on demodulated AM audio is not usable) */
         ncs_ = c.ns;
+        dph_on_ = ncb_ > 0;
         for (int i = 0, used = 0; i < ncs_; ++i) {
             sl_first_[i] = static_cast<uint8_t>(used);
             sl_nr_[i] = static_cast<uint8_t>(slicers_init(c_.sl, used, kSlPoolC, c.sync[i]));
@@ -1215,9 +1228,17 @@ class Engine {
         sl.sps = rate > 0.0f ? fs_w_ / rate : 0.0f;
         sl.usable = sl.sps >= 2.0f && t.nsym > 0 && t.demod == fv::AT_ANY;
         sl.audio = audio;
+        /* 4 levels (C4FM, CQPSK/LSM, DMR, NXDN, YSF, M17): the phase change over (up to) a symbol, not a short
+         * average of the discriminator (which reads a pi/4-DQPSK step from a fraction of its transition and adds
+         * every click of the per-sample angle) */
+        sl.dph = !audio && t.levels == 4 && sl.sps < static_cast<float>(kAcf - 2);
+        sl.vsum = sl.dsum = 0.0f;
+        sl.dn = 0;
+        if (sl.dph) dph_on_ = true;
         int L = 1, li = 0;
-        /* the decisions' smoothing: the moving average, or (audio) the boxcar */
-        const float span = sl.audio ? static_cast<float>(af_len_) : 0.4f * sl.sps;
+        /* the decisions' smoothing: the moving average, (dph: the delay, for the positions tried) or (audio) the
+         * boxcar */
+        const float span = sl.audio ? static_cast<float>(af_len_) : (sl.dph ? dph_delay(sl.sps) : 0.4f * sl.sps);
         while (li + 1 < kMaLens && static_cast<float>(L * 2) <= span) {
             L *= 2;
             ++li;
@@ -1322,15 +1343,22 @@ class Engine {
                     c_.cbg_f[i][k].end_segment();
                     c_.cbg_e[i][k].end_segment();
                     c_.cbg_l[i][k].end_segment();
+                    c_.cbg_p[i][k].end_segment();
                     if (af_on_) c_.cbg_a[i][k].end_segment();
                 }
         }
         /* targeted lags (M8): sum y(n) y*(n - L) over the on-samples; the
          * products projected on their running mean phase pulse once an OFDM
          * symbol (the lag product line at 1 / (Tu + Tcp): cbl) */
+        const cpx yo = on ? y : cpx{0, 0};
+        if (ncl_ > 0 || dph_on_) c_.lag[lag_pos_] = yo; /* the delay line: the lags, the dph slicers and rates */
+        /* the request's rates in |the phase change over a symbol|: a 4FSK's or a PSK's symbol-rate line where the
+         * transitions' (tf) is weak (alpha 0.2 shaping, TDMA bursts) */
+        for (int i = 0; i < ncb_; ++i) {
+            const float vp = on ? std::fabs(dph_at(cbp_d_[i], c_.lag)) : 0.0f;
+            for (int k = 0; k < 7; ++k) c_.cbg_p[i][k].push(vp);
+        }
         if (ncl_ > 0) {
-            const cpx yo = on ? y : cpx{0, 0};
-            c_.lag[lag_pos_] = yo;
             lagsym_ = 0.0f;
             for (int i = 0; i < ncl_; ++i) {
                 const int L = lag_n_[i];
@@ -1344,7 +1372,6 @@ class Engine {
                 lag_p0_[i].add(cmag2(yo));
                 lag_p1_[i].add(cmag2(yl));
             }
-            lag_pos_ = (lag_pos_ + 1) & (kAcf - 1);
         }
         /* tones (M10 confirm): AM envelope in bank 1, FM discriminator in bank 2 */
         if (nct_ > 0) {
@@ -1360,7 +1387,8 @@ class Engine {
         ma_push(c_.raw_ring, c_.ma_sum, d);
         const float t = static_cast<float>(cidx_);
         for (int i = 0; i < ncs_; ++i)
-            for (int r = 0; r < sl_nr_[i]; ++r) slicer_step(c_.sl[sl_first_[i] + r], cfg_.conf.sync[i], c_.ma_sum, t, on);
+            for (int r = 0; r < sl_nr_[i]; ++r) slicer_step(c_.sl[sl_first_[i] + r], cfg_.conf.sync[i], c_.ma_sum, c_.lag, t, on);
+        if (ncl_ > 0 || dph_on_) lag_pos_ = (lag_pos_ + 1) & (kAcf - 1);
         if (sym_on_) sym_step(t, ds1, on);
         ++cidx_;
     }
@@ -1388,9 +1416,11 @@ class Engine {
         const float d = disc_raw(y);
         if (af_on_) af_step(s_.af, d, on);
         ma_push(s_.raw_ring, s_.ma_sum, d);
+        if (dph_on_) s_.lag[lag_pos_] = on ? y : cpx{0, 0};
         const float tt = static_cast<float>(cidx_);
         for (int i = 0; i < nt; ++i)
-            for (int r = 0; r < nr[i]; ++r) slicer_step(s_.sl[first[i] + r], t[i], s_.ma_sum, tt, on);
+            for (int r = 0; r < nr[i]; ++r) slicer_step(s_.sl[first[i] + r], t[i], s_.ma_sum, s_.lag, tt, on);
+        if (dph_on_) lag_pos_ = (lag_pos_ + 1) & (kAcf - 1);
         ++cidx_;
     }
 
@@ -1401,22 +1431,55 @@ class Engine {
         return popcount64(x);
     }
 
-    SIGDET_MS_COLD void slicer_step(Slicer& sl, const ConfList::Sync& tp, const float* ma_sum, float t, bool on) {
+    /* a dph slicer's delay: one symbol, at most 1.25 / obw (the outer level of a 4FSK, f_out <= ~obw / 4, then
+     * turns at most ~0.65 pi over it: no wrap, NXDN96's and M17's outer levels at pi a symbol included) */
+    float dph_delay(float sps) const {
+        const float dmax = 1.25f * fs_w_ / (loc_obw_ > 1.0f ? loc_obw_ : 1.0f);
+        const float d = sps < dmax ? sps : dmax;
+        return d > 1.0f ? d : 1.0f;
+    }
+    /* a dph slicer's value now: the phase change over dph_delay(), arg(y(n) y*(n - D)) (the delayed sample
+     * interpolated), as a mean discriminator value (the units of the moving averages) */
+    float slicer_dph(const Slicer& sl, const cpx* ring) const { return dph_at(dph_delay(sl.sps), ring); }
+    SIGDET_MS_NOINLINE float dph_at(float D, const cpx* ring) const {
+        const int i0 = static_cast<int>(D);
+        const float fr = D - static_cast<float>(i0);
+        const cpx a = ring[(lag_pos_ - i0) & (kAcf - 1)], b = ring[(lag_pos_ - i0 - 1) & (kAcf - 1)];
+        const cpx z = cmulc(ring[lag_pos_], cpx{a.re + fr * (b.re - a.re), a.im + fr * (b.im - a.im)});
+        return fast_atan2(z.im, z.re) * (fs_w_ / (kTwoPi * H_ * D));
+    }
+
+    /* dph: decisions start after this many decision instants (all phases, 32 symbols): its centre and outer
+     * threshold are the mean and the mean |v - centre| of its own values so far (not the discriminator histogram's,
+     * nor the two-tone midpoint, which a 4FSK's tone pair can put a level away) */
+    static constexpr uint32_t kDphWarm = 32u * kSymPh;
+
+    SIGDET_MS_COLD SIGDET_MS_NOINLINE void slicer_step(Slicer& sl, const ConfList::Sync& tp, const float* ma_sum, const cpx* ring, float t, bool on) {
         if (!sl.usable) return;
-        const float v = sl.audio ? af_e_ : ma_sum[sl.ma] / static_cast<float>(1 << sl.ma);
-        const float mid = sl.audio ? 0.0f : thr_mid_;
+        float v = sl.audio ? af_e_ : ma_sum[sl.ma] / static_cast<float>(1 << sl.ma);
+        float mid = sl.audio ? 0.0f : thr_mid_, out = thr_out_;
+        bool have = !sl.dph;
         const int nsym = tp.nsym;
         for (int ph = 0; ph < kSymPh; ++ph) {
             if (t < sl.next[ph]) continue;
             sl.next[ph] += sl.sps;
-            if (!on) {
+            if (on && !have) {
+                v = slicer_dph(sl, ring);
+                ++sl.dn;
+                sl.vsum += v;
+                mid = sl.vsum / static_cast<float>(sl.dn);
+                sl.dsum += std::fabs(v - mid);
+                out = sl.dsum / static_cast<float>(sl.dn);
+                have = true;
+            }
+            if (!on || (sl.dph && sl.dn < kDphWarm)) {
                 sl.cnt[ph] = 0;
                 sl.hist[ph] = 0;
                 continue;
             }
             uint8_t sym;
             if (tp.levels == 4) {
-                sym = v < thr_mid_ ? (v < thr_mid_ - thr_out_ ? 0 : 1) : (v > thr_mid_ + thr_out_ ? 3 : 2);
+                sym = v < mid ? (v < mid - out ? 0 : 1) : (v > mid + out ? 3 : 2);
                 sl.hist[ph] = (sl.hist[ph] << 2) | sym;
             } else {
                 sym = v > mid ? 1 : 0;
@@ -1547,24 +1610,29 @@ class Engine {
         /* the request's rates: the line over its references, transitions or envelope; the lag product's line */
         F.ncb = 0;
         for (int i = 0; i < ncb_; ++i) {
-            float sf = 0.0f, se = 0.0f, sl = 0.0f, rf = 0.0f, re = 0.0f, rl = 0.0f;
+            float sf = 0.0f, se = 0.0f, sl = 0.0f, sp = 0.0f, rf = 0.0f, re = 0.0f, rl = 0.0f, rp = 0.0f;
             for (int k = 0; k < 3; ++k) {
                 if (c_.cbg_f[i][k].power() > sf) sf = c_.cbg_f[i][k].power();
                 if (c_.cbg_e[i][k].power() > se) se = c_.cbg_e[i][k].power();
                 if (c_.cbg_l[i][k].power() > sl) sl = c_.cbg_l[i][k].power();
+                if (c_.cbg_p[i][k].power() > sp) sp = c_.cbg_p[i][k].power();
             }
             for (int k = 3; k < 7; ++k) {
                 rf += c_.cbg_f[i][k].power();
                 re += c_.cbg_e[i][k].power();
                 rl += c_.cbg_l[i][k].power();
+                rp += c_.cbg_p[i][k].power();
             }
             rf *= 0.25f;
             re *= 0.25f;
             rl *= 0.25f;
+            rp *= 0.25f;
             /* the discriminator's transitions only when its kurtosis was measurable (else it is pinned, constant or
              * nearly unused: no evidence) */
             const float df = F.dkurt > 0.0f ? db10(sf / (rf > 1e-30f ? rf : 1e-30f)) : -99.0f;
             float de = db10(se / (re > 1e-30f ? re : 1e-30f));
+            const float dp = db10(sp / (rp > 1e-30f ? rp : 1e-30f));
+            if (dp > de) de = dp;
             if (af_on_) { /* the keying between the AFSK tones */
                 float sa = 0.0f, ra = 0.0f;
                 for (int k = 0; k < 3; ++k)
