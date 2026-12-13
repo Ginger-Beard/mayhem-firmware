@@ -101,6 +101,7 @@ constexpr uint8_t kFileVersion = 1;
 constexpr uint16_t kLineMax = 255;  /* longest line, without the '\n' */
 constexpr uint16_t kBufMin = kLineMax + 1;
 constexpr uint16_t kZoneRec = 39;   /* "Z,%08u,%08u,%08u,%06u;HH\n" */
+constexpr uint32_t kSdSector = 512; /* the SD card's sector: LineReader reads less than this into an unaligned buffer */
 constexpr int kLabelLen = 24;       /* label bytes kept in a verdict, with the terminator */
 constexpr int kMaxAlt = 16;         /* alternatives of one key (the PC's kMaxAlt) */
 constexpr int kMaxTones = 24;       /* tone= values (the PC's kMaxTones) */
@@ -293,6 +294,15 @@ class LineReader {
             }
             uint32_t want = static_cast<uint32_t>(cap_ - have_);
             if (want > end_ - pos_) want = end_ - pos_;
+            /* The device's SD driver (LPC43xx sdc_lld, IDMAC) ignores a buffer address's low two bits, and FatFs
+             * reads whole sectors (from the first sector boundary on) straight into the caller's buffer: where that
+             * lands on an address that is not word-aligned they arrived 1-3 bytes low, so the lines across those
+             * sector boundaries failed their CRC (v12's LAND_MOBILE.SDR, zone at byte 459: NXDN and DMR, cbad=2 /
+             * mbad=2 on every park). Then no whole sector in this call: FatFs copies from its own sector buffer. */
+            {
+                const uint32_t head = (kSdSector - pos_ % kSdSector) % kSdSector; /* bytes before the next boundary */
+                if (((reinterpret_cast<uintptr_t>(buf_) + have_ + head) & 3u) && want > head + kSdSector - 1u) want = head + kSdSector - 1u;
+            }
             const int32_t r = src_->get(pos_, buf_ + have_, want);
             if (r <= 0) {
                 err_ = r < 0 ? E_READ : E_TRUNC;
