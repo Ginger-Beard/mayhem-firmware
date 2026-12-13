@@ -853,6 +853,7 @@ class Engine {
     Acc lag_p0_[fv::kMaxLag]{}, lag_p1_[fv::kMaxLag]{};
     uint32_t cn_on_{0}, cn_tot_{0}, cidx_{0};
     float thr_mid_{0}, thr_out_{0.5f};
+    float dph_c_{0}; /* the discriminator histogram's median (the carrier's offset from the located centre): dph wrap */
     /* the descriptor's mod lines this park shows (analyse_baud), and their line strength */
     static constexpr int kCombHarm = 4;
     static constexpr float kCombLineDb = 6.0f;
@@ -1325,11 +1326,11 @@ class Engine {
         float tot = 0, c = 0;
         for (int i = 0; i < kHist; ++i) tot += hist1_[i];
         if (tot <= 0) {
-            thr_mid_ = 0;
+            thr_mid_ = dph_c_ = 0;
             thr_out_ = 0.5f;
             return;
         }
-        thr_mid_ = hist_median(hist1_);
+        thr_mid_ = dph_c_ = hist_median(hist1_);
         for (int i = 0; i < kHist; ++i) {
             const float v = (static_cast<float>(i) + 0.5f) / static_cast<float>(kHist) * 2.0f - 1.0f;
             c += hist1_[i] * std::fabs(v - thr_mid_);
@@ -1500,6 +1501,12 @@ class Engine {
             sl.next[ph] += sl.sps;
             if (on && !have) {
                 v = dph_at(sl.dd, sl.dk, ring);
+                /* a centre error adds a constant phase over D: unwrap about the discriminator's median, so an outer
+                 * level pushed past half a turn (pi/4-DQPSK's 3 pi / 4 beyond ~600 Hz at 4,800 Bd) is not read as
+                 * the opposite one */
+                const float turn = kTwoPi * sl.dk, dv = v - dph_c_;
+                if (dv > 0.5f * turn) v -= turn;
+                else if (dv < -0.5f * turn) v += turn;
                 ++sl.dn;
                 sl.vsum += v;
                 mid = sl.vsum / static_cast<float>(sl.dn);
