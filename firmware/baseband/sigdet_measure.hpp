@@ -133,6 +133,7 @@ struct Result {
     float baud_ref_hz{0}, baud_ref_db{0};
     /* M6 (y^1 from the spectrum, y^2 y^4 y^8 from pass E) */
     float pl_db[4]{}, pl_hz[4]{};
+    float pl_sh[4]{}; /* each line's share of its spectrum's power (bin + larger neighbour over the sum of every bin) */
     uint8_t psk_order{0}, pi4{0};
     /* M9 */
     float chirp_coh{0}, chirp_slope{0}, chirp_span_hz{0};
@@ -2759,6 +2760,14 @@ class Engine {
         int k;
         F.pl_db[0] = local_line_db(m_.pc, lo, hi, w, k);
         F.pl_hz[0] = static_cast<float>(k - n_psd_ / 2) * F.bin_hz;
+        F.pl_sh[0] = pl_share(m_.pc, n_psd_, lo, hi, k);
+    }
+    /* a line's share of a spectrum's power: its bin and the larger neighbour (inside [lo, hi)) over all n bins */
+    SIGDET_MS_COLD static float pl_share(const float* v, int n, int lo, int hi, int k) {
+        float tot = 0.0f;
+        for (int i = 0; i < n; ++i) tot += v[i];
+        const float a = k > lo ? v[k - 1] : 0.0f, c = k < hi - 1 ? v[k + 1] : 0.0f;
+        return tot > 0.0f ? (v[k] + (a > c ? a : c)) / tot : 0.0f;
     }
 
     /* M6, power 2^(k+1): the strongest line of the power-law spectrum within
@@ -2781,6 +2790,11 @@ class Engine {
             for (int i = -lim; i <= lim; ++i) s[m++] = p_.acc[i & (n - 1)];
             int km;
             F.pl_db[k + 1] = local_line_db(s, 0, m, w, km, p_.u.a.tmp);
+            {
+                float tot = 0.0f;
+                for (int i = 0; i < n; ++i) tot += p_.acc[i];
+                F.pl_sh[k + 1] = tot > 0.0f ? pl_pair(s, m, km) / tot : 0.0f;
+            }
             const float off = (km > 0 && km < m - 1) ? parabolic(s[km - 1], s[km], s[km + 1]) : 0.0f;
             F.pl_hz[k + 1] = (static_cast<float>(km - lim) + off) * bin;
             if (k == 1) {
@@ -3296,15 +3310,31 @@ class Engine {
         return std::fabs(a + c) <= tol && std::fabs(b - 0.5f * (a + c)) <= tol;
     }
 
-    /* The PSK order's line is the y^1 line raised to that power: at n x the
+    /* The PSK order's line is not a constellation's: (1) the y^n line holds no
+     * more of its spectrum's power than the y^1 line holds of its own. Raising
+     * a PSK to its order collapses the constellation into one line, so its
+     * share grows from a suppressed carrier's ~0; an angle modulation (FM,
+     * FSK, a chirp) only spreads further (Gaussian phase: share^n^2), and its
+     * y^n line is a stronger-looking but smaller image of the carrier against
+     * the flatter, wider y^n spectrum (a wideband FM station: y^1 7 dB, y^2
+     * 14 dB, family psk). (2) The y^1 line raised to that power: at n x the
      * y^1 line's frequency (aliased into the power-law spectrum), with a y^1
-     * line of >= 10 dB. A carrier, keyed or not, squared, not a PSK
-     * constellation (a pulsed radar's carrier read psk2 and matched HFDL).
-     * The same test in both cores. */
-    SIGDET_MS_COLD bool pl_carrier_image(const Result& F) const {
-        if (F.psk_order == 0 || F.pl_db[0] < 10.0f) return false;
-        const int k = F.psk_order == 2 ? 1 : (F.psk_order == 4 ? 2 : 3);
-        const float n = static_cast<float>(F.psk_order);
+     * line of >= 10 dB: a carrier, keyed or not (equal shares), squared (a
+     * pulsed radar's carrier read psk2 and matched HFDL). The same test in
+     * both cores. */
+    SIGDET_MS_COLD bool pl_carrier_image(const Result& F, int order) const {
+        const int k = order == 2 ? 1 : (order == 4 ? 2 : 3);
+        /* (at the y^n spectrum's resolution: a band, unlike a line, puts more of its power in two bins of a coarser
+         * spectrum) */
+        float lower = F.pl_sh[0] * (pl_n_ > n_psd_ ? static_cast<float>(n_psd_) / static_cast<float>(pl_n_) : 1.0f);
+        /* and every lower power's line: the collapse happens at the order itself (QPSK31's y^2 line is the image of
+         * its idle tones, its y^4 line the constellation; an FSK's or an AM tone's y^4 / y^8 lines hold less than its
+         * y^2 line) */
+        for (int j = 1; j < k; ++j)
+            if (F.pl_sh[j] > lower) lower = F.pl_sh[j];
+        if (lower > 0.0f && F.pl_sh[k] <= lower) return true;
+        if (F.pl_db[0] < 10.0f) return false;
+        const float n = static_cast<float>(order);
         float d = F.pl_hz[k] - n * F.pl_hz[0];
         d -= fs_w_ * fround(d / fs_w_);
         return std::fabs(d) <= 2.0f * fs_w_ / static_cast<float>(pl_n_) + n * F.bin_hz;
@@ -3318,13 +3348,14 @@ class Engine {
          * is QPSK */
         const float kLineT = 10.0f;
         F.psk_order = 0;
-        if (F.pl_db[1] >= kLineT && F.pl_db[1] >= F.pl_db[2] - 6.0f)
+        /* the lowest order whose line is a constellation's, not the carrier's image (QPSK31: its y^2 line is the
+         * image, its y^4 line the constellation) */
+        if (F.pl_db[1] >= kLineT && F.pl_db[1] >= F.pl_db[2] - 6.0f && !pl_carrier_image(F, 2))
             F.psk_order = 2;
-        else if (F.pl_db[2] >= kLineT && F.pl_db[2] >= F.pl_db[3] - 6.0f)
+        else if (F.pl_db[2] >= kLineT && F.pl_db[2] >= F.pl_db[3] - 6.0f && !pl_carrier_image(F, 4))
             F.psk_order = 4;
-        else if (F.pl_db[3] >= kLineT)
+        else if (F.pl_db[3] >= kLineT && !pl_carrier_image(F, 8))
             F.psk_order = 8;
-        if (pl_carrier_image(F)) F.psk_order = 0;
         F.pi4 = 0;
         if (F.psk_order == 4 && F.nbaud > 0 && pl4_second_db_ >= -3.0f && std::fabs(pl4_sep_hz_ - F.baud[0].hz) <= 0.1f * F.baud[0].hz)
             F.pi4 = 1;
