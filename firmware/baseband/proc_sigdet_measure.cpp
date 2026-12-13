@@ -163,12 +163,27 @@ bool SigdetMeasureProcessor::push(const T& message) {
     return false;
 }
 
+/* n / d for n < 2^39 (a 32-bit count times 100) and d > 0: the quotient the 64-bit division gives, by binary long
+ * division, so the image does not link libgcc's 64-bit divide (__aeabi_uldivmod / __udivmoddi4, ~750 bytes) for its
+ * one use, the load figure below. */
+static uint64_t div_u39(uint64_t n, uint32_t d) {
+    uint64_t q = 0, r = 0;
+    for (int i = 38; i >= 0; --i) {
+        r = (r << 1) | ((n >> i) & 1u);
+        if (r >= d) {
+            r -= d;
+            q |= 1ull << i;
+        }
+    }
+    return q;
+}
+
 void SigdetMeasureProcessor::send_stats(uint32_t elapsed) {
     auto& m = stats_message;
     const uint16_t drops = shared_memory.m4_buffer_missed - drops_base_;
     m.drops = drops;
     m.drops_switch = drops;
-    m.cpu_pct = static_cast<uint16_t>((static_cast<uint64_t>(busy_) * 100) / elapsed);
+    m.cpu_pct = static_cast<uint16_t>(div_u39(static_cast<uint64_t>(busy_) * 100u, elapsed));
     busy_ = 0;
     m.chan = 0;
     m.mode = mode_;

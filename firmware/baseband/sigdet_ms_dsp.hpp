@@ -210,7 +210,8 @@ class Fft {
         cs(i * (NMAX / n), c, s);
         return c;
     }
-    SIGDET_MS_NOINLINE void run(cpx* x, int n, bool inverse) const {
+    /* (noclone: one copy; GCC otherwise adds a constant-propagated clone, ~330 bytes, for the same work) */
+    __attribute__((noinline, noclone)) void run(cpx* x, int n, bool inverse) const {
         if (n < 2 || n > NMAX || (n & (n - 1))) return;
         bitrev(x, n);
         for (int len = 2; len <= n; len <<= 1) stage(x, n, len, inverse);

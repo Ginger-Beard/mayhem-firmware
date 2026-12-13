@@ -386,10 +386,12 @@ class Engine {
     static constexpr int kJobSteps = 14;
     void set_locate_frame2(cpx* f2) { loc_f2_ = f2; }
     SIGDET_MS_NOINLINE void locate_block(const cpx* x, int n) {
+#ifndef BASEBAND_sigdet_measure /* PSDX: the Park always sets the second frame, so this path is the host tools' only */
         if (!loc_fr_[1]) {
             for (int i = 0; i < n; ++i) push_locate(x[i]);
             return;
         }
+#endif
         /* the sums: Acc::add() per sample, the fold every 256 adds kept */
         for (int i = 0; i < n;) {
             const int room = 256 - static_cast<int>(loc_pow_.n & 255u);
@@ -1048,10 +1050,8 @@ class Engine {
             const float df = 0.4f * fs_w_ / static_cast<float>(seg_len_);
             for (int k = 0; k < 7; ++k) {
                 const float fq = k == 0 ? b - df : (k == 2 ? b + df : b * (1.0f + kRel[k]));
-                c_.cbg_f[i][k].set(fq, fs_w_);
-                c_.cbg_e[i][k].set(fq, fs_w_);
-                c_.cbg_l[i][k].set(fq, fs_w_);
-                c_.cbg_p[i][k].set(fq, fs_w_);
+                c_.cbg_f[i][k].set(fq, fs_w_); /* the other banks at the same frequencies: the same state */
+                c_.cbg_e[i][k] = c_.cbg_l[i][k] = c_.cbg_p[i][k] = c_.cbg_f[i][k];
             }
             /* one whole symbol, uncapped (a wrap does not change |v|): |v| then pulses one symbol of the rate wide at
              * each transition, which nulls the rate's own line for a signal at a third or half of it (with the
@@ -1085,7 +1085,7 @@ class Engine {
                     float fq = c.tone_hz[i] + kOff[k] * delta;
                     if (fq <= 0.0f) fq = 0.5f * delta;
                     c_.tone1[i][k].set(fq, fs_w_);
-                    c_.tone2[i][k].set(fq, fs_w_);
+                    c_.tone2[i][k] = c_.tone1[i][k];
                 }
                 /* finish_confirm: -99 at or above 0.45 fs_w; AT_AM reads bank 1, AT_FM bank 2, AT_ANY the stronger */
                 const uint8_t u = c.tone_hz[i] >= 0.45f * fs_w_ ? 0 : (c.tone_at[i] == fv::AT_AM ? 1 : (c.tone_at[i] == fv::AT_FM ? 2 : 3));
@@ -1199,26 +1199,13 @@ class Engine {
         const float x = on ? d : 0.0f, o = b.ring[af_pos_];
         b.ring[af_pos_] = x;
         if (++af_pos_ >= af_len_) af_pos_ = 0;
+#pragma GCC unroll 1 /* (one copy of the mixer: ~800 bytes less than the four the -O3 unroll makes) */
         for (int k = 0; k < 4; ++k) {
             const cpx z = af_nco_[k].mix({x - o * af_back_[k].re, -o * af_back_[k].im});
             af_sum_[k].re += z.re;
             af_sum_[k].im += z.im;
         }
-        if ((++af_n_ & 4095u) == 0u) { /* re-sum against float drift: the oscillators' last L values, from now back */
-            for (int k = 0; k < 4; ++k) {
-                const float a = kTwoPi * af_f_[k] / fs_w_;
-                const cpx st{fcos(a), fsin(a)};      /* one sample back */
-                cpx w = af_nco_[k].phase_prev();     /* the oscillator at the newest sample */
-                cpx sm{0, 0};
-                for (int j = 0; j < af_len_; ++j) {
-                    const float v = b.ring[(af_pos_ - 1 - j + 2 * af_len_) % af_len_];
-                    sm.re += v * w.re;
-                    sm.im += v * w.im;
-                    w = cmul(w, st);
-                }
-                af_sum_[k] = sm;
-            }
-        }
+        if ((++af_n_ & 4095u) == 0u) af_resum(b);
         const float pl = cmag2(af_sum_[0]), ph = cmag2(af_sum_[1]), tot = pl + ph;
         af_e_ = tot > 1e-30f ? (ph - pl) / tot : 0.0f;
         const float old = b.dl[(af_dpos_ - af_dl_ + kAfDl) % kAfDl];
@@ -1232,6 +1219,24 @@ class Engine {
             af_pw_[0] += pl;
             af_pw_[1] += ph;
             af_pw_[2] += 0.5f * (cmag2(af_sum_[2]) + cmag2(af_sum_[3]));
+        }
+    }
+
+    /* af_step's re-sum against float drift (every 4096 samples): the oscillators' last L values, from now back. Out
+     * of line, so af_step itself stays small. */
+    SIGDET_MS_NOINLINE void af_resum(const AfBufs& b) {
+        for (int k = 0; k < 4; ++k) {
+            const float a = kTwoPi * af_f_[k] / fs_w_;
+            const cpx st{fcos(a), fsin(a)};  /* one sample back */
+            cpx w = af_nco_[k].phase_prev(); /* the oscillator at the newest sample */
+            cpx sm{0, 0};
+            for (int j = 0; j < af_len_; ++j) {
+                const float v = b.ring[(af_pos_ - 1 - j + 2 * af_len_) % af_len_];
+                sm.re += v * w.re;
+                sm.im += v * w.im;
+                w = cmul(w, st);
+            }
+            af_sum_[k] = sm;
         }
     }
 
@@ -1570,6 +1575,16 @@ class Engine {
         }
     }
 
+    /* a request rate's bank (3 centre points, 4 references): the strongest centre point over the references' mean */
+    SIGDET_MS_COLD static float bank_db(const SegGoertzel* g) {
+        float s = 0.0f, r = 0.0f;
+        for (int k = 0; k < 3; ++k)
+            if (g[k].power() > s) s = g[k].power();
+        for (int k = 3; k < 7; ++k) r += g[k].power();
+        r *= 0.25f;
+        return db10(s / (r > 1e-30f ? r : 1e-30f));
+    }
+
     SIGDET_MS_COLD float tone_db(const Goertzel* g) const {
         float c = 0.0f;
         for (int k = 0; k < 3; ++k)
@@ -1634,38 +1649,17 @@ class Engine {
         /* the request's rates: the line over its references, transitions or envelope; the lag product's line */
         F.ncb = 0;
         for (int i = 0; i < ncb_; ++i) {
-            float sf = 0.0f, se = 0.0f, sl = 0.0f, sp = 0.0f, rf = 0.0f, re = 0.0f, rl = 0.0f, rp = 0.0f;
-            for (int k = 0; k < 3; ++k) {
-                if (c_.cbg_f[i][k].power() > sf) sf = c_.cbg_f[i][k].power();
-                if (c_.cbg_e[i][k].power() > se) se = c_.cbg_e[i][k].power();
-                if (c_.cbg_l[i][k].power() > sl) sl = c_.cbg_l[i][k].power();
-                if (c_.cbg_p[i][k].power() > sp) sp = c_.cbg_p[i][k].power();
-            }
-            for (int k = 3; k < 7; ++k) {
-                rf += c_.cbg_f[i][k].power();
-                re += c_.cbg_e[i][k].power();
-                rl += c_.cbg_l[i][k].power();
-                rp += c_.cbg_p[i][k].power();
-            }
-            rf *= 0.25f;
-            re *= 0.25f;
-            rl *= 0.25f;
-            rp *= 0.25f;
             /* the discriminator's transitions only when its kurtosis was measurable (else it is pinned, constant or
              * nearly unused: no evidence) */
-            const float df = F.dkurt > 0.0f ? db10(sf / (rf > 1e-30f ? rf : 1e-30f)) : -99.0f;
-            float de = db10(se / (re > 1e-30f ? re : 1e-30f));
-            const float dp = db10(sp / (rp > 1e-30f ? rp : 1e-30f));
+            const float df = F.dkurt > 0.0f ? bank_db(c_.cbg_f[i]) : -99.0f;
+            float de = bank_db(c_.cbg_e[i]);
+            const float dp = bank_db(c_.cbg_p[i]);
             if (dp > de) de = dp;
             if (af_on_) { /* the keying between the AFSK tones */
-                float sa = 0.0f, ra = 0.0f;
-                for (int k = 0; k < 3; ++k)
-                    if (c_.cbg_a[i][k].power() > sa) sa = c_.cbg_a[i][k].power();
-                for (int k = 3; k < 7; ++k) ra += c_.cbg_a[i][k].power();
-                const float da = db10(sa / (0.25f * ra > 1e-30f ? 0.25f * ra : 1e-30f));
+                const float da = bank_db(c_.cbg_a[i]);
                 if (da > de) de = da;
             }
-            F.cbl[F.ncb] = (ncl_ > 0 && cn_on_ >= kConfMinOn) ? db10(sl / (rl > 1e-30f ? rl : 1e-30f)) : -99.0f;
+            F.cbl[F.ncb] = (ncl_ > 0 && cn_on_ >= kConfMinOn) ? bank_db(c_.cbg_l[i]) : -99.0f;
             F.cb[F.ncb].val = c.baud[i];
             F.cb[F.ncb].score = cn_on_ >= kConfMinOn ? (df > de ? df : de) : -99.0f;
             /* a rate on a device artefact line (the USB-frame comb): not measurable, neither way */
@@ -1992,7 +1986,8 @@ class Engine {
         std::memset(chbuf_, 0, sizeof(chbuf_));
         chpos_ = 0;
     }
-    cpx ch_filter(cpx x) {
+    /* (ch_filter, disc_raw, disc_smooth, gate: one copy each, called by every pass; pass B inlined a second) */
+    SIGDET_MS_NOINLINE cpx ch_filter(cpx x) {
         if (!ch_on_) return x;
         const int L = kChTaps;
         chbuf_[chpos_] = x;
@@ -2067,14 +2062,14 @@ class Engine {
         disc_n_ = 0;
     }
 
-    float disc_raw(cpx y) {
+    SIGDET_MS_NOINLINE float disc_raw(cpx y) {
         const cpx z = cmulc(y, yprev_);
         yprev_ = y;
         const float d = fast_atan2(z.im, z.re) * (fs_w_ / kTwoPi) / H_;
         return clampf(d, -1.25f, 1.25f);
     }
 
-    float disc_smooth(float d, float& ds2) {
+    SIGDET_MS_NOINLINE float disc_smooth(float d, float& ds2) {
         sum1_ += d - ring1_[rpos1_];
         ring1_[rpos1_] = d;
         if (++rpos1_ >= ls1_) rpos1_ = 0;
@@ -2099,7 +2094,7 @@ class Engine {
         return sum1_ / static_cast<float>(ls1_);
     }
 
-    bool gate(float p) {
+    SIGDET_MS_NOINLINE bool gate(float p) {
         ps_ += (p - ps_) * gate_a_;
         if (ps_ <= gate_thr_) return false;
         on_lvl_ += (ps_ - on_lvl_) * (1.0f / 2048.0f);
@@ -2307,8 +2302,8 @@ class Engine {
         }
     }
 
-    /* frame peak (slow sweep track) and sideband-pair coherence (AM) */
-    SIGDET_MS_NOINLINE void on_psd_frame() {
+    /* frame peak (slow sweep track) and sideband-pair coherence (AM); once a frame, so built for size */
+    SIGDET_MS_COLD SIGDET_MS_NOINLINE void on_psd_frame() {
         const int n = n_psd_;
         int kp = 0;
         float mp = -1.0f;
