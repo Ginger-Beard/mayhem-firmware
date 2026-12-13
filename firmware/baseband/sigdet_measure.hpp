@@ -804,7 +804,11 @@ class Engine {
         SegGoertzel cbg_f[fv::kMaxBaud][7], cbg_e[fv::kMaxBaud][7], cbg_l[fv::kMaxBaud][7];
         Goertzel tone1[fv::kMaxTone][kTonePts], tone2[fv::kMaxTone][kTonePts];
         Slicer sl[kSlPoolC]; /* slot i: sl[sl_first_[i] ..] (sl_cnt_[i] of them) */
-        float sym_h[kSymPh][kSymBins], sym_acc[kSymBins], sym_next[kSymPh];
+        /* symbol-synchronous histograms, per 64-symbol segment and clock phase: the smoothed discriminator (sym_h) and
+         * the phase change over (up to) a symbol (sym_hp, dph); counts <= ~65 a segment (saturating bytes) */
+        uint8_t sym_h[kSymPh][kSymBins], sym_hp[kSymPh][kSymBins];
+        float sym_acc[kSymBins], sym_accp[kSymBins], sym_next[kSymPh], symp_next[kSymPh];
+        float sym_ep[kSymPh], sym_en[kSymPh], sym_ep2; /* the gated power at the dph instants: sum, count; sum p^2 */
         float raw_ring[128], ma_sum[kMaLens];
         SegGoertzel cbg_a[fv::kMaxBaud][7]; /* the request's rates in the AFSK keying (audio mode) */
         SegGoertzel cbg_p[fv::kMaxBaud][7]; /* the request's rates in |the phase change over a symbol| (dph_at) */
@@ -847,6 +851,11 @@ class Engine {
     uint8_t grid_src_{0};
     int ncb_{0}, ncl_{0}, nct_{0}, ncs_{0};
     float grid_b0_{0}, grid_step_{0}, lagsym_{0}, sym_sps_{0};
+    /* the dph histogram: on, its symbol (working samples), delay (dph_delay), scale (dph_scale), segments */
+    bool symp_on_{false};
+    float symp_sps_{0}, sym_pd_{1}, sym_pk_{0};
+    int symp_cnt_{0}, symp_segs_{0};
+    bool sym_from_dph_{false}; /* finish_sym: the levels are the dph histogram's (decide_tones may prefer them) */
     int seg_len_{1}, seg_cnt_{0}, lag_pos_{0}, raw_pos_{0}, sym_cnt_{0}, sym_segs_{0};
     int lag_n_[fv::kMaxLag]{};
     cpx lag_acc_[fv::kMaxLag]{};
@@ -1121,9 +1130,39 @@ class Engine {
                 if (std::fabs(c.baud[i] - grid_b0_) <= 0.015f * grid_b0_) b = c.baud[i];
             sym_sps_ = sym_on_ ? fs_w_ / b : 0.0f;
         }
+        /* the phase change over (up to) a symbol (dph_delay, as the dph slicers) where the request carries a 4-level
+         * template (a dph slicer), at its rate: the one within 1.5 % of the blind rate, else the first; none when a
+         * blind rate is neither (this signal's symbols are not the template's: GMSK at 9,600 Bd read four levels at
+         * 4,800) unless it is below an eighth of the template's (a burst or frame line: a TDMA handset) */
+        float tpl = 0.0f, match = 0.0f;
+        for (int i = 0; i < ncs_; ++i)
+            for (int r = 0; r < sl_nr_[i]; ++r) {
+                const Slicer& sl = c_.sl[sl_first_[i] + r];
+                if (!sl.usable || !sl.dph) continue;
+                if (tpl <= 0.0f) tpl = sl.sps;
+                if (sym_on_ && std::fabs(sl.sps - sym_sps_) <= 0.015f * sl.sps) match = sl.sps;
+            }
+        symp_sps_ = match > 0.0f ? match : ((!sym_on_ || sym_sps_ > 8.0f * tpl) ? tpl : 0.0f);
+        symp_on_ = symp_sps_ >= 2.5f;
+        if (symp_on_) {
+            dph_on_ = true;
+            sym_pd_ = dph_delay(symp_sps_);
+            if (sym_pd_ > static_cast<float>(kAcf - 2)) sym_pd_ = static_cast<float>(kAcf - 2);
+            sym_pk_ = dph_scale(sym_pd_);
+        }
+        symp_cnt_ = symp_segs_ = 0;
+        sym_from_dph_ = false;
         std::memset(c_.sym_h, 0, sizeof(c_.sym_h));
+        std::memset(c_.sym_hp, 0, sizeof(c_.sym_hp));
         std::memset(c_.sym_acc, 0, sizeof(c_.sym_acc));
-        for (int ph = 0; ph < kSymPh; ++ph) c_.sym_next[ph] = sym_sps_ * (static_cast<float>(ph) / static_cast<float>(kSymPh) + 1.0f);
+        std::memset(c_.sym_accp, 0, sizeof(c_.sym_accp));
+        std::memset(c_.sym_ep, 0, sizeof(c_.sym_ep));
+        std::memset(c_.sym_en, 0, sizeof(c_.sym_en));
+        c_.sym_ep2 = 0.0f;
+        for (int ph = 0; ph < kSymPh; ++ph) {
+            c_.sym_next[ph] = sym_sps_ * (static_cast<float>(ph) / static_cast<float>(kSymPh) + 1.0f);
+            c_.symp_next[ph] = symp_sps_ * (static_cast<float>(ph) / static_cast<float>(kSymPh) + 1.0f);
+        }
         sym_cnt_ = sym_segs_ = 0;
         cidx_ = 0;
         for (int i = 0; i < kMaLens; ++i) c_.ma_sum[i] = 0.0f;
@@ -1422,8 +1461,8 @@ class Engine {
         const float t = static_cast<float>(cidx_);
         for (int i = 0; i < ncs_; ++i)
             for (int r = 0; r < sl_nr_[i]; ++r) slicer_step(c_.sl[sl_first_[i] + r], cfg_.conf.sync[i], c_.ma_sum, c_.lag, t, on);
+        if (sym_on_ || symp_on_) sym_step(t, ds1, p, on);
         if (ncl_ > 0 || dph_on_) lag_pos_ = (lag_pos_ + 1) & (kAcf - 1);
-        if (sym_on_) sym_step(t, ds1, on);
         ++cidx_;
     }
 
@@ -1564,34 +1603,65 @@ class Engine {
         }
     }
 
-    SIGDET_MS_COLD void sym_step(float t, float ds1, bool on) {
+    SIGDET_MS_COLD static void sym_bin(uint8_t* h, float v) {
+        const float b = (v + 1.0f) * 0.5f * static_cast<float>(kSymBins);
+        if (b >= 0.0f && b < static_cast<float>(kSymBins) && h[static_cast<int>(b)] < 255) ++h[static_cast<int>(b)];
+    }
+    /* the phase of h (kSymPh x kSymBins) whose histogram is most concentrated, added to acc */
+    SIGDET_MS_COLD static void sym_keep(const uint8_t (*h)[kSymBins], float* acc) {
+        int bp = 0;
+        float bc = -1.0f;
         for (int ph = 0; ph < kSymPh; ++ph) {
+            float s1 = 0, s2 = 0;
+            for (int i = 0; i < kSymBins; ++i) {
+                const float x = h[ph][i];
+                s1 += x;
+                s2 += x * x;
+            }
+            const float cc = s1 > 0 ? s2 / (s1 * s1) : 0.0f;
+            if (cc > bc) {
+                bc = cc;
+                bp = ph;
+            }
+        }
+        for (int i = 0; i < kSymBins; ++i) acc[i] += h[bp][i];
+    }
+
+    /* at each clock phase's instants: the smoothed discriminator; at the dph histogram's, the phase change over (up to)
+     * a symbol (unwrapped about the discriminator's median, as the dph slicers) and the gated power */
+    SIGDET_MS_COLD void sym_step(float t, float ds1, float p, bool on) {
+        for (int ph = 0; sym_on_ && ph < kSymPh; ++ph) {
             if (t < c_.sym_next[ph]) continue;
             c_.sym_next[ph] += sym_sps_;
             if (!on) continue;
-            const float b = (ds1 + 1.0f) * 0.5f * static_cast<float>(kSymBins);
-            if (b >= 0.0f && b < static_cast<float>(kSymBins)) c_.sym_h[ph][static_cast<int>(b)] += 1.0f;
+            sym_bin(c_.sym_h[ph], ds1);
             if (ph == 0) ++sym_cnt_;
         }
-        if (sym_cnt_ >= 64) { /* keep the phase whose histogram is most concentrated */
-            int bp = 0;
-            float bc = -1.0f;
-            for (int ph = 0; ph < kSymPh; ++ph) {
-                float s1 = 0, s2 = 0;
-                for (int i = 0; i < kSymBins; ++i) {
-                    s1 += c_.sym_h[ph][i];
-                    s2 += c_.sym_h[ph][i] * c_.sym_h[ph][i];
-                }
-                const float cc = s1 > 0 ? s2 / (s1 * s1) : 0.0f;
-                if (cc > bc) {
-                    bc = cc;
-                    bp = ph;
-                }
-            }
-            for (int i = 0; i < kSymBins; ++i) c_.sym_acc[i] += c_.sym_h[bp][i];
+        for (int ph = 0; symp_on_ && ph < kSymPh; ++ph) {
+            if (t < c_.symp_next[ph]) continue;
+            c_.symp_next[ph] += symp_sps_;
+            if (!on) continue;
+            float v = dph_at(sym_pd_, sym_pk_, c_.lag);
+            const float turn = kTwoPi * sym_pk_, dv = v - dph_c_;
+            if (dv > 0.5f * turn) v -= turn;
+            else if (dv < -0.5f * turn) v += turn;
+            sym_bin(c_.sym_hp[ph], v);
+            c_.sym_ep[ph] += p;
+            c_.sym_en[ph] += 1.0f;
+            c_.sym_ep2 += p * p;
+            if (ph == 0) ++symp_cnt_;
+        }
+        if (sym_cnt_ >= 64) {
+            sym_keep(c_.sym_h, c_.sym_acc);
             std::memset(c_.sym_h, 0, sizeof(c_.sym_h));
             sym_cnt_ = 0;
             ++sym_segs_;
+        }
+        if (symp_cnt_ >= 64) {
+            sym_keep(c_.sym_hp, c_.sym_accp);
+            std::memset(c_.sym_hp, 0, sizeof(c_.sym_hp));
+            symp_cnt_ = 0;
+            ++symp_segs_;
         }
     }
 
@@ -1615,31 +1685,78 @@ class Engine {
         return db10(c / (r > 1e-30f ? r : 1e-30f));
     }
 
-    SIGDET_MS_COLD void finish_sym(Result& F) {
-        if (sym_segs_ < 2) return;
+    /* the levels of a symbol-synchronous histogram (acc), sorted, in Hz; 0 when it has no structure: a histogram of
+     * s1 counts with no levels in it reads a concentration of ~1 + kSymBins / s1 (Poisson); the levels count only when
+     * the excess is at least three times that */
+    SIGDET_MS_COLD int sym_levels(const float* acc, float* pos, float& conc) const {
         float mx = 0, s1 = 0, s2 = 0;
         for (int i = 0; i < kSymBins; ++i) {
-            if (c_.sym_acc[i] > mx) mx = c_.sym_acc[i];
-            s1 += c_.sym_acc[i];
-            s2 += c_.sym_acc[i] * c_.sym_acc[i];
+            if (acc[i] > mx) mx = acc[i];
+            s1 += acc[i];
+            s2 += acc[i] * acc[i];
         }
-        if (mx <= 0) return;
+        if (mx <= 0) return 0;
         float sm[kSymBins];
         for (int i = 0; i < kSymBins; ++i) {
-            const float a = i > 0 ? c_.sym_acc[i - 1] : 0, c = i < kSymBins - 1 ? c_.sym_acc[i + 1] : 0;
-            sm[i] = 0.25f * a + 0.5f * c_.sym_acc[i] + 0.25f * c;
+            const float a = i > 0 ? acc[i - 1] : 0, c = i < kSymBins - 1 ? acc[i + 1] : 0;
+            sm[i] = 0.25f * a + 0.5f * acc[i] + 0.25f * c;
         }
-        /* structure: a histogram of s1 counts with no levels in it reads a
-         * concentration of ~1 + kSymBins / s1 (Poisson); the levels count
-         * only when the excess is at least three times that */
-        const float conc = s2 / (s1 * s1) * static_cast<float>(kSymBins);
-        if ((conc - 1.0f) * s1 < 3.0f * static_cast<float>(kSymBins)) return;
+        conc = s2 / (s1 * s1) * static_cast<float>(kSymBins);
+        if ((conc - 1.0f) * s1 < 3.0f * static_cast<float>(kSymBins)) return 0;
         PeakIdx pk[8];
         const int np = find_peaks(sm, 0, kSymBins, 0.15f * mx, 1.6f, 2, kSymBins / 3, pk, 8);
-        if (np < 2 || np > 8) return;
-        float pos[8];
+        if (np < 2 || np > 8) return 0;
         for (int i = 0; i < np; ++i) pos[i] = ((pk[i].pos + 0.5f) / static_cast<float>(kSymBins) * 2.0f - 1.0f) * H_;
         sort_small(pos, np);
+        return np;
+    }
+
+    /* The envelope's modulation at the symbol rate: the gated power's mean at each clock phase, its first harmonic
+     * over the clock (X), against the phase means' own noise (s2: var(p) / the instants a phase). A linear modulation
+     * (PSK, QAM: pi/4-DQPSK's filtered envelope dips between its symbols) keys the envelope at the symbol rate; an
+     * angle modulation (FSK, FM) does not. kSymEnvT: |X|^2 / (8 s2) is exponential (mean 1) without it, so 16 is
+     * ~1e-7 a park; kSymEnvDepth: the first harmonic's amplitude over the mean power. */
+    static constexpr float kSymEnvT = 16.0f;
+    static constexpr float kSymEnvDepth = 0.03f;
+    SIGDET_MS_COLD bool sym_env_keyed(float& depth, float& tst) const {
+        float n = 0, sp = 0, xr = 0, xi = 0;
+        for (int ph = 0; ph < kSymPh; ++ph) {
+            n += c_.sym_en[ph];
+            sp += c_.sym_ep[ph];
+        }
+        depth = tst = 0.0f;
+        if (n < 64.0f * kSymPh) return false;
+        static const float kC[kSymPh] = {1.0f, 0.70710678f, 0.0f, -0.70710678f, -1.0f, -0.70710678f, 0.0f, 0.70710678f};
+        for (int ph = 0; ph < kSymPh; ++ph) {
+            if (c_.sym_en[ph] <= 0.0f) return false;
+            const float m = c_.sym_ep[ph] / c_.sym_en[ph];
+            xr += m * kC[ph];
+            xi -= m * kC[(ph + 6) & 7]; /* sin(w) = cos(w - pi / 2) */
+        }
+        const float mean = sp / n, var = c_.sym_ep2 / n - mean * mean;
+        const float s2 = var / (n / static_cast<float>(kSymPh));
+        if (!(mean > 0.0f) || !(s2 > 0.0f)) return false;
+        const float x2 = xr * xr + xi * xi;
+        tst = x2 / (static_cast<float>(kSymPh) * s2);
+        depth = 2.0f * std::sqrt(x2) / static_cast<float>(kSymPh) / mean;
+        return tst >= kSymEnvT && depth >= kSymEnvDepth;
+    }
+
+    /* the smoothed discriminator's levels; where they are not four, the phase change's when it lists four evenly
+     * spaced levels (a 4FSK at 8-12 dB, whose smoothed discriminator smears into two) and the envelope is not keyed
+     * at the symbol rate (pi/4-DQPSK's phase changes are the same four levels as C4FM's) */
+    SIGDET_MS_COLD void finish_sym(Result& F) {
+        float pos[8], posp[8], conc = 0, concp = 0, depth, tst;
+        int np = sym_on_ && sym_segs_ >= 2 ? sym_levels(c_.sym_acc, pos, conc) : 0;
+        const int npp = np == 4 || !symp_on_ || symp_segs_ < 2 ? 0 : sym_levels(c_.sym_accp, posp, concp);
+        const bool keyed = sym_env_keyed(depth, tst);
+        if (npp == 4 && even4(posp) && !keyed) {
+            np = 4;
+            conc = concp;
+            for (int i = 0; i < 4; ++i) pos[i] = posp[i];
+            sym_from_dph_ = true;
+        }
+        if (np == 0) return;
         F.sym_ntones = static_cast<uint8_t>(np);
         F.sym_conc = conc;
         for (int i = 0; i < np; ++i) F.sym_levels[i] = pos[i];
@@ -1729,7 +1846,7 @@ class Engine {
         F.conf_trunc = 0;
         /* AFSK: one tone or the other holds the audio most of the time, each at least a tenth of it */
         F.afsk = afsk_now() ? 1 : 0;
-        if (sym_on_) finish_sym(F);
+        if (sym_on_ || symp_on_) finish_sym(F);
         /* every confirm buffer has been read: decide_tones() may use MeasBufs::t.sm */
         decide_tones(F);
         decide_family(F);
@@ -3286,7 +3403,8 @@ class Engine {
             F.shift_hz = spg[1] - spg[0];
             F.tone_conf = 0.5f;
         }
-        if (F.sym_ntones >= 2 && F.sym_ntones <= 4 && F.sym_conc > 0 && F.tone_src != 2 && F.ntones <= 5 &&
+        /* (the dph histogram's four even levels also over a spectral tone list: at 8-12 dB a 4FSK's spectrum lists two) */
+        if (F.sym_ntones >= 2 && F.sym_ntones <= 4 && F.sym_conc > 0 && (F.tone_src != 2 || sym_from_dph_) && F.ntones <= 5 &&
             !(F.sym_ntones == 2 && psk_humps(F, F.sym_levels))) {
             const int k = F.sym_ntones;
             F.ntones = static_cast<uint8_t>(k);
