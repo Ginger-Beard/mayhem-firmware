@@ -856,7 +856,7 @@ class Engine {
     uint32_t conf_n0_{0};
     uint8_t sl_nr_[fv::kMaxSync]{}, sl_first_[fv::kMaxSync]{}; /* each slot's slicers (rates x streams) in the pool */
     bool dph_on_{false}; /* a dph slicer or a request rate runs: the delay line (lag) is written every sample */
-    float cbp_d_[fv::kMaxBaud]{}; /* each request rate's dph delay (dph_delay of its symbol) */
+    float cbp_d_[fv::kMaxBaud]{}; /* each request rate's dph delay (its symbol) */
     /* AFSK on FM audio (afsk_setup): the two tones, their mixers, the boxcar, the keying value and its counts */
     bool af_on_{false};
     float af_hz_[2]{};
@@ -1045,7 +1045,11 @@ class Engine {
                 c_.cbg_l[i][k].set(fq, fs_w_);
                 c_.cbg_p[i][k].set(fq, fs_w_);
             }
-            cbp_d_[i] = dph_delay(b > 0.0f ? fs_w_ / b : 1.0f);
+            /* one whole symbol, uncapped (a wrap does not change |v|): |v| then pulses one symbol of the rate wide at
+             * each transition, which nulls the rate's own line for a signal at a third or half of it (with the
+             * obw cap, a 100 Bd FSK lit its 300 Bd line) */
+            const float sp = b > 0.0f ? fs_w_ / b : 1.0f;
+            cbp_d_[i] = sp < 1.0f ? 1.0f : (sp > static_cast<float>(kAcf - 2) ? static_cast<float>(kAcf - 2) : sp);
         }
         /* lags */
         ncl_ = c.nl;
