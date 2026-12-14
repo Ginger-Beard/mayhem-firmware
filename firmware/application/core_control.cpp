@@ -56,6 +56,70 @@ M4LoadStats& m4_load_stats() {
 
 #if defined(EXTAPP_DEBUG) && EXTAPP_DEBUG
 bool m4_reinit_queue = true;
+
+static M4StartDiag start_diag{};
+
+M4StartDiag& m4_start_diag() {
+    return start_diag;
+}
+
+/* The first len bytes of m4_code as 32-bit words, rotated at each step so that a moved word counts too. */
+uint32_t m4_code_sum(uint32_t len) {
+    const uint32_t* p = reinterpret_cast<const uint32_t*>(memory::map::m4_code.base());
+    if (len > memory::map::m4_code.size()) len = memory::map::m4_code.size();
+    const uint32_t* const e = p + len / 4;
+    uint32_t s = 0;
+    while (p < e) s = ((s << 1) | (s >> 31)) + *p++;
+    return s;
+}
+
+/* unlz4_len, returning where its output ended (the routine leaves its destination pointer in
+ * r1). Only the image's own bytes are summed: an external app with a bundled baseband runs its
+ * M0 code from m4_code right after that image. */
+static uint8_t* unlz4_end(const void* src, void* dst, uint32_t len) {
+    register const void* r0 asm("r0") = src;
+    register void* r1 asm("r1") = dst;
+    register uint32_t r2 asm("r2") = len;
+    asm volatile("bl unlz4_len"
+                 : "+r"(r0), "+r"(r1), "+r"(r2)
+                 :
+                 : "r3", "r12", "lr", "memory", "cc");
+    return static_cast<uint8_t*>(r1);
+}
+
+static void diag_after_load(const spi_flash::image_tag_t& tag, uint32_t len, systime_t t0) {
+    auto& d = start_diag;
+    d.load_ms = chTimeNow() - t0;
+    d.prev_tag = d.tag;
+    memcpy(&d.tag, &tag, 4);
+    d.len = len;
+    d.sum = m4_code_sum(len);
+    d.sum_state = 0;
+    for (auto& r : d.refs) {
+        if (r.tag == d.tag) {
+            d.sum_state = (r.sum == d.sum && r.len == d.len) ? 1 : 2;
+            if (d.sum_state == 2) d.sum_bad++;
+            return;
+        }
+        if (!r.tag) {
+            r.tag = d.tag;
+            r.len = d.len;
+            r.sum = d.sum;
+            return;
+        }
+    }
+}
+
+/* Right before the M4 reset: the marks the new image writes, from zero. */
+static void diag_before_reset() {
+    shared_memory.m4_boot_stage = 0;
+#ifdef PRALINE
+    shared_memory.m4_streaming_marker = 0;
+    shared_memory.m4_baseband_loops = 0;
+    shared_memory.m4_dma_xfr_count = 0;
+    shared_memory.m4_dma_wait_count = 0;
+#endif
+}
 #endif
 
 /* Right after the M4 reset that starts an image: no thread of the previous
@@ -67,6 +131,9 @@ bool m4_reinit_queue = true;
  * a reboot (MessageQueue::reinit). */
 static void after_m4_reset() {
     load_stats.loads++;
+#if defined(EXTAPP_DEBUG) && EXTAPP_DEBUG
+    start_diag.reset_t = chTimeNow();
+#endif
 #if defined(EXTAPP_DEBUG) && EXTAPP_DEBUG
     if (!m4_reinit_queue) return;
 #endif
@@ -87,7 +154,14 @@ bool m4_init(const spi_flash::image_tag_t image_tag, const memory::region_t to, 
             void* dst = reinterpret_cast<void*>(to.base());
 
             /* extract and initialize M4 code RAM */
+#if defined(EXTAPP_DEBUG) && EXTAPP_DEBUG
+            const systime_t t0 = chTimeNow();
+            const uint8_t* const end = unlz4_end(src, dst, chunk->compressed_data_size);
+            if (to.base() == memory::map::m4_code.base()) diag_after_load(image_tag, end - static_cast<const uint8_t*>(dst), t0);
+            diag_before_reset();
+#else
             unlz4_len(src, dst, chunk->compressed_data_size);
+#endif
             bundled_intact = false;
 
             /* M4 core is assumed to be sleeping with interrupts off, so we can mess
@@ -112,6 +186,12 @@ void m4_init_prepared(const uint32_t m4_code, const bool full_reset) {
      * with its address space and RAM without concern.
      */
     LPC_CREG->M4MEMMAP = m4_code;
+#if defined(EXTAPP_DEBUG) && EXTAPP_DEBUG
+    start_diag.prev_tag = start_diag.tag;
+    start_diag.tag = 0;
+    start_diag.sum_state = 0;
+    diag_before_reset();
+#endif
 
     /* Reset M4 core and optionally all peripherals */
     LPC_RGU->RESET_CTRL[0] = (full_reset) ? (1 << 1)    // PERIPH_RST

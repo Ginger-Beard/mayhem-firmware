@@ -57,6 +57,40 @@ M4LoadStats& m4_load_stats();
 #if defined(EXTAPP_DEBUG) && EXTAPP_DEBUG
 /* Test builds: false loads images as before this fix (the queue's lock left as found). */
 extern bool m4_reinit_queue;
+
+/* Test builds: what the M0 knows of the image start under way and of the stop before it
+ * (baseband_api.cpp shows it when an image does not come up; the shell's bbinfo prints it). */
+struct M4StartDiag {
+    /* the loads from the image table (m4_init): the bytes the decompression wrote summed and
+     * compared with the first load of the same image since boot */
+    struct Ref {
+        uint32_t tag;
+        uint32_t len;
+        uint32_t sum;
+    };
+    Ref refs[6];
+    uint32_t tag;      /* the image being started (its four tag characters); 0: a prepared one */
+    uint32_t prev_tag; /* the image started before it */
+    uint32_t len;      /* the bytes the decompression wrote */
+    uint32_t sum;      /* their sum right after the decompression */
+    uint8_t sum_state; /* 0: no reference (this load is it, or a prepared image), 1 equal, 2 differs */
+    uint32_t sum_bad;  /* loads whose sum differed from the reference */
+    uint32_t load_ms;  /* the decompression */
+    uint32_t reset_t;  /* chTimeNow() at the M4 reset of the image under way */
+    /* the stop before it (baseband::shutdown) */
+    uint32_t stop_ms;
+    uint8_t stop_timeout;
+    uint8_t stop_exited;
+    uint32_t stop_end_t;
+    /* start times (M4 reset to baseband_ready, ms): < 2, 2-4, 5-9, 10-49, 50-499, 500-2999,
+     * 3000+ (late: the release build panics at 3 s); the longest per image PSDT, PSDM, PSDX, other */
+    uint32_t hist[7];
+    uint32_t max_ms[4];
+    uint32_t late;
+    uint32_t gw_t; /* chTimeNow() at the last gateware load (radio::reload_gateware), 0: none */
+};
+M4StartDiag& m4_start_diag();
+uint32_t m4_code_sum(uint32_t len);
 #endif
 
 void m0_halt();

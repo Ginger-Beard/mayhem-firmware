@@ -32,6 +32,13 @@
 
 #include "core_control.hpp"
 #include "ui_stall_watch.h"
+#if defined(EXTAPP_DEBUG) && EXTAPP_DEBUG
+#include "debug.hpp"
+#include "file.hpp"
+#include "portapack.hpp"
+#include "ui_painter.hpp"
+#include "ui/ui_font_fixed_5x8.hpp"
+#endif
 
 /* Set true to enable check for baseband messages getting stuck.
  * This implies the baseband thread is not dequeuing and has probably stalled.
@@ -572,6 +579,317 @@ bool is_image_running() {
     return baseband_image_running;
 }
 
+#if defined(EXTAPP_DEBUG) && EXTAPP_DEBUG
+/* Test builds: the wait for a started image to come up (baseband_ready), timed and named.
+ * The release build waits 3,000 sleeps of 1 ms and panics "Baseband Sync Fail". Here: the
+ * start time goes into m4_start_diag()'s histogram; an image not up after 3 s is sampled
+ * (what the M4 has marked in shared memory) and waited for until 5 s; one that comes up
+ * then is counted (late) and its record kept for the shell (bbinfo sync); one that does
+ * not is sampled again, the record written to /LOGS/BBSYNC.TXT, and the panic screen
+ * shows it (hint "Sync Fail <image>"). Nothing is retried. */
+namespace {
+
+struct SyncSample {
+    uint32_t at_ms;
+    uint8_t stage, ready, marker;
+    uint32_t loops, xfr, waits;
+};
+
+struct SyncRec {
+    uint32_t n; /* records taken since boot (late and fatal) */
+    uint32_t up_ms;
+    uint32_t tag, prev_tag;
+    uint32_t ms, sleeps;
+    uint8_t fatal;
+    SyncSample a, b;
+    char panic[33];
+    uint8_t ctx;
+    uint32_t pc, lr, cfsr;
+    uint8_t sum_state, sum_now; /* 0 n/a, 1 equal, 2 differs */
+    uint32_t load_ms;
+    uint32_t stop_ms, stop_ago;
+    uint8_t stop_to, stop_exited;
+    uint8_t qlock;
+    uint32_t qlen;
+    M4LoadStats st;
+    uint32_t gw_ago; /* UINT32_MAX: no load since boot */
+    uint8_t rx_en;
+    uint32_t fs;
+    uint32_t m4_heap, m4_stack;
+    uint8_t depth, stk[UIW_DEPTH];
+    uint8_t ring[UIW_RING];
+    uint32_t ring_age[UIW_RING];
+    uint32_t loops, max_gap, stalls;
+    uint8_t gap_site;
+};
+
+SyncRec g_rec{};
+
+void sample(SyncSample& s, uint32_t at) {
+    s.at_ms = at;
+    s.stage = shared_memory.m4_boot_stage;
+    s.ready = shared_memory.baseband_ready;
+#ifdef PRALINE
+    s.marker = shared_memory.m4_streaming_marker;
+    s.loops = shared_memory.m4_baseband_loops;
+    s.xfr = shared_memory.m4_dma_xfr_count;
+    s.waits = shared_memory.m4_dma_wait_count;
+#endif
+}
+
+void take(SyncRec& r, const SyncSample& a, uint32_t ms, uint32_t sleeps, bool fatal) {
+    const uint32_t now = chTimeNow();
+    const auto& d = m4_start_diag();
+    r.n++;
+    r.up_ms = now;
+    r.tag = d.tag;
+    r.prev_tag = d.prev_tag;
+    r.ms = ms;
+    r.sleeps = sleeps;
+    r.fatal = fatal;
+    r.a = a;
+    sample(r.b, ms);
+    memcpy(r.panic, const_cast<const char*>(shared_memory.m4_panic_msg), sizeof(shared_memory.m4_panic_msg));
+    r.panic[sizeof(r.panic) - 1] = 0;
+    r.ctx = shared_memory.bb_data.data[0];
+    if (r.ctx == 1) {
+        const auto* c = reinterpret_cast<const struct extctx*>(&shared_memory.bb_data.data[8]);
+        r.pc = reinterpret_cast<uint32_t>(c->pc);
+        r.lr = reinterpret_cast<uint32_t>(c->lr_thd);
+        memcpy(&r.cfsr, &shared_memory.bb_data.data[4], 4);
+    } else {
+        r.pc = r.lr = r.cfsr = 0;
+    }
+    r.sum_state = d.sum_state;
+    r.sum_now = 0;
+    if (d.tag && d.len) r.sum_now = m4_code_sum(d.len) == d.sum ? 1 : 2;
+    r.load_ms = d.load_ms;
+    r.stop_ms = d.stop_ms;
+    r.stop_ago = d.stop_end_t ? now - d.stop_end_t : UINT32_MAX;
+    r.stop_to = d.stop_timeout;
+    r.stop_exited = d.stop_exited;
+    r.qlock = shared_memory.application_queue.write_locked();
+    r.qlen = shared_memory.application_queue.len();
+    r.st = m4_load_stats();
+    r.gw_ago = d.gw_t ? now - d.gw_t : UINT32_MAX;
+    r.rx_en = portapack::receiver_model.is_enabled();
+    r.fs = portapack::receiver_model.sampling_rate();
+    r.m4_heap = shared_memory.m4_heap_usage;
+    r.m4_stack = shared_memory.m4_stack_usage;
+    r.depth = uiw.depth;
+    for (int i = 0; i < UIW_DEPTH; i++) r.stk[i] = uiw.stk[i];
+    for (int j = 0; j < UIW_RING; j++) { /* newest first */
+        const int i = (uiw.ring_i + UIW_RING - 1 - j) % UIW_RING;
+        r.ring[j] = uiw.ring[i];
+        r.ring_age[j] = now - uiw.ring_t[i];
+    }
+    r.loops = uiw.loops;
+    r.max_gap = uiw.max_gap_ms;
+    r.gap_site = uiw.max_gap_site;
+    r.stalls = uiw.stalls;
+}
+
+/* A line without the heap. */
+struct W {
+    char* b;
+    size_t n, i{0};
+    W(char* buf, size_t len)
+        : b{buf}, n{len} { b[0] = 0; }
+    W& s(const char* p) {
+        while (*p && i + 1 < n) b[i++] = *p++;
+        b[i] = 0;
+        return *this;
+    }
+    W& c(char ch) {
+        if (i + 1 < n) b[i++] = ch;
+        b[i] = 0;
+        return *this;
+    }
+    W& u(uint32_t v) {
+        char t[11];
+        int k = 0;
+        do {
+            t[k++] = static_cast<char>('0' + v % 10);
+            v /= 10;
+        } while (v);
+        while (k) c(t[--k]);
+        return *this;
+    }
+    W& x(uint32_t v) {
+        for (int k = 7; k >= 0; k--) c("0123456789ABCDEF"[(v >> (k * 4)) & 0xF]);
+        return *this;
+    }
+    W& tag(uint32_t t) {
+        if (!t) return s("prep");
+        for (int k = 0; k < 4; k++) {
+            const char ch = static_cast<char>(t >> (k * 8));
+            c(ch >= 32 && ch < 127 ? ch : '?');
+        }
+        return *this;
+    }
+    W& ms(uint32_t v) { /* UINT32_MAX: never */
+        if (v == UINT32_MAX) return s("-");
+        if (v < 10000) return u(v).s("ms");
+        return u(v / 1000).c('s');
+    }
+    W& sum(uint8_t st) { return s(st == 0 ? "-" : st == 1 ? "ok" : "BAD"); }
+    W& smp(const SyncSample& a) {
+        return s("@").u(a.at_ms).s(" stg").u(a.stage).s(" rdy").u(a.ready).s(" str").x(a.marker).s(" lp").u(a.loops).s(" x").u(a.xfr).s(" w").u(a.waits);
+    }
+};
+
+bool rec_line(const SyncRec& r, int i, char* buf, size_t n) {
+    W w{buf, n};
+    switch (i) {
+        case 0:
+            w.s(r.fatal ? "FAIL " : "LATE ").tag(r.tag).s(" prev ").tag(r.prev_tag).s(" wait ").u(r.ms).s("ms/").u(r.sleeps).s("sl");
+            break;
+        case 1:
+            w.s("up ").u(r.up_ms / 1000).s("s rec ").u(r.n).s(" load ").u(r.load_ms).s("ms sum ").sum(r.sum_state).s(" now ").sum(r.sum_now);
+            break;
+        case 2:
+            w.s("m4 msg: ").s(r.panic[0] ? r.panic : "none");
+            break;
+        case 3:
+            if (r.ctx == 1)
+                w.s("pc ").x(r.pc).s(" lr ").x(r.lr).s(" cfsr ").x(r.cfsr);
+            else
+                w.s("no m4 fault frame");
+            break;
+        case 4:
+            w.smp(r.a);
+            break;
+        case 5:
+            w.smp(r.b);
+            break;
+        case 6:
+            w.s("stop ").u(r.stop_ms).s("ms to ").u(r.stop_to).s(" exited ").u(r.stop_exited).s(" ago ").ms(r.stop_ago);
+            break;
+        case 7:
+            w.s("loads ").u(r.st.loads).s(" stops ").u(r.st.stops).s(" late ").u(r.st.late_stops).s(" to ").u(r.st.stop_timeouts).s(" max ").u(r.st.max_stop_ms);
+            break;
+        case 8:
+            w.s("queue ").s(r.qlock ? "OWNED" : "free").s(" len ").u(r.qlen).s(" stale ").u(r.st.stale_locks);
+            break;
+        case 9:
+            w.s("gw ago ").ms(r.gw_ago).s(" n ").u(r.st.gw_reloads).s(" fail ").u(r.st.gw_fails).s(" last ").u(r.st.gw_last_ms).s("ms");
+            break;
+        case 10:
+            w.s("rx ").s(r.rx_en ? "on" : "off").s(" fs ").u(r.fs).s(" m4 heap ").u(r.m4_heap).s(" stk ").u(r.m4_stack);
+            break;
+        case 11: {
+            const auto& d = m4_start_diag();
+            w.s("start max T").u(d.max_ms[0]).s(" M").u(d.max_ms[1]).s(" X").u(d.max_ms[2]).s(" o").u(d.max_ms[3]).s(" late ").u(d.late).s(" bad ").u(d.sum_bad);
+            break;
+        }
+        case 12: {
+            const auto& d = m4_start_diag();
+            w.s("hist");
+            for (auto h : d.hist) w.c(' ').u(h);
+            break;
+        }
+        case 13: {
+            w.s("ui ");
+            const uint8_t k = r.depth > UIW_DEPTH ? UIW_DEPTH : r.depth;
+            if (!k) w.s("no site");
+            for (uint8_t j = 0; j < k; j++) w.s(j ? ">" : "").s(uiw_site_name(r.stk[j]));
+            if (r.depth > UIW_DEPTH) w.s(">+");
+            break;
+        }
+        case 14:
+        case 15:
+            for (int j = (i - 14) * 4; j < (i - 14) * 4 + 4; j++)
+                if (r.ring[j]) w.s(uiw_site_name(r.ring[j])).c('-').ms(r.ring_age[j]).c(' ');
+            break;
+        case 16:
+            w.s("uiw loops ").u(r.loops).s(" gap ").u(r.max_gap).s("ms ").s(uiw_site_name(r.gap_site)).s(" stalls ").u(r.stalls);
+            break;
+        default:
+            return false;
+    }
+    return true;
+}
+
+bool fatal_line(int i, char* buf, size_t n) {
+    return rec_line(g_rec, i, buf, n);
+}
+
+/* The record appended to /LOGS/BBSYNC.TXT (interrupts on; the card may be what failed: the
+ * screen is drawn first). */
+void write_rec(const SyncRec& r) {
+    void* m = chHeapAlloc(nullptr, sizeof(File));
+    if (!m) return;
+    File* f = new (m) File{};
+    if (!f->append(std::filesystem::path{u"/LOGS/BBSYNC.TXT"})) {
+        char b[64];
+        for (int i = 0; rec_line(r, i, b, sizeof(b)); i++) f->write_line(std::string{b});
+        f->write_line(std::string{"--"});
+    }
+    f->~File();
+    chHeapFree(m);
+}
+
+void count_start(uint32_t ms) {
+    auto& d = m4_start_diag();
+    const int b = ms < 2 ? 0 : ms < 5 ? 1 : ms < 10 ? 2 : ms < 50 ? 3 : ms < 500 ? 4 : ms < 3000 ? 5 : 6;
+    d.hist[b]++;
+    const uint32_t t = d.tag;
+    int k = 3;
+    if (t == 0x54445350u) k = 0;      /* "PSDT" */
+    else if (t == 0x4D445350u) k = 1; /* "PSDM" */
+    else if (t == 0x58445350u) k = 2; /* "PSDX" */
+    if (ms > d.max_ms[k]) d.max_ms[k] = ms;
+}
+
+void sync_wait() {
+    const systime_t t0 = m4_start_diag().reset_t;
+    SyncSample a{};
+    bool late = false;
+    uint32_t sleeps = 0, ms = 0;
+    while (!shared_memory.baseband_ready) {
+        ms = chTimeNow() - t0;
+        if (!late && ms >= 3000) {
+            late = true;
+            sample(a, ms);
+        }
+        if (ms >= 5000) break;
+        chThdSleepMilliseconds(1);
+        sleeps++;
+    }
+    ms = chTimeNow() - t0;
+    if (shared_memory.baseband_ready) {
+        count_start(ms);
+        if (late) {
+            m4_start_diag().late++;
+            take(g_rec, a, ms, sleeps, false);
+        }
+        return;
+    }
+    uiw.quiet = 1; /* the stall watch draws nothing over this */
+    take(g_rec, a, ms, sleeps, true);
+    char hint[16];
+    W{hint, sizeof(hint)}.s("Sync Fail ").tag(g_rec.tag);
+    {
+        /* the lines now (interrupts on), in case the card write below never returns */
+        ui::Painter painter;
+        const ui::Style style{ui::font::fixed_5x8, ui::Color::black(), ui::Color::white()};
+        painter.fill_rectangle({0, 60, portapack::display.width(), 240}, ui::Color::black());
+        char b[46];
+        for (int i = 0; fatal_line(i, b, sizeof(b)); i++) painter.draw_string({12, 76 + i * 10}, style, std::string_view{b});
+    }
+    write_rec(g_rec);
+    guru_with_lines(hint, fatal_line);
+}
+
+}  // namespace
+
+/* bbinfo sync: the last record (a late start, or none). */
+bool sync_record_line(int i, char* buf, size_t n) {
+    if (!g_rec.n) return false;
+    return rec_line(g_rec, i, buf, n);
+}
+#endif
+
 void run_image(const spi_flash::image_tag_t image_tag, bool enforce_core_sync) {
     if (baseband_image_running) {
         chDbgPanic("BBRunning");
@@ -595,6 +913,9 @@ void run_image(const spi_flash::image_tag_t image_tag, bool enforce_core_sync) {
     creg::m4txevent::enable();
 
     if (enforce_core_sync) {
+#if defined(EXTAPP_DEBUG) && EXTAPP_DEBUG
+        sync_wait();
+#else
         // Wait up to 3 seconds for baseband to start handling events.
         auto count = 3'000u;
         while (!shared_memory.baseband_ready && --count)
@@ -602,6 +923,7 @@ void run_image(const spi_flash::image_tag_t image_tag, bool enforce_core_sync) {
 
         if (count == 0)
             chDbgPanic("Baseband Sync Fail");
+#endif
     }
 }
 
@@ -622,6 +944,9 @@ void run_prepared_image(const uint32_t m4_code, bool enforce_core_sync, const sp
     creg::m4txevent::enable();
 
     if (enforce_core_sync) {
+#if defined(EXTAPP_DEBUG) && EXTAPP_DEBUG
+        sync_wait();
+#else
         // Wait up to 3 seconds for baseband to start handling events.
         auto count = 3'000u;
         while (!shared_memory.baseband_ready && --count)
@@ -629,6 +954,7 @@ void run_prepared_image(const uint32_t m4_code, bool enforce_core_sync, const sp
 
         if (count == 0)
             chDbgPanic("Baseband Sync Fail");
+#endif
     }
 }
 
@@ -668,6 +994,15 @@ void shutdown() {
     } else {
         st.stop_timeouts++;
     }
+#if defined(EXTAPP_DEBUG) && EXTAPP_DEBUG
+    {
+        auto& d = m4_start_diag();
+        d.stop_ms = ms;
+        d.stop_timeout = !shared_memory.m4_exited;
+        d.stop_exited = shared_memory.m4_exited;
+        d.stop_end_t = chTimeNow();
+    }
+#endif
 
     shared_memory.application_queue.reset();
     baseband_image_running = false;

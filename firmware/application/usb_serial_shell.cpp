@@ -1458,8 +1458,14 @@ static void cmd_bbinfo(BaseSequentialStream* chp, int argc, char* argv[]) {
         q.debug_strand_write_lock();
     } else if (argc >= 2 && strcmp(argv[0], "fix") == 0) {
         m4_reinit_queue = argv[1][0] != '0';
+    } else if (argc >= 1 && strcmp(argv[0], "sync") == 0) {
+        char b[64];
+        int i = 0;
+        for (; baseband::sync_record_line(i, b, sizeof(b)); i++) chprintf(chp, "sync: %s\r\n", b);
+        if (!i) chprintf(chp, "sync: none\r\n");
+        return;
     } else if (argc != 0) {
-        chprintf(chp, "usage: bbinfo [strand | fix 0|1]\r\n");
+        chprintf(chp, "usage: bbinfo [strand | fix 0|1 | sync]\r\n");
         return;
     }
     const auto& s = m4_load_stats();
@@ -1468,6 +1474,13 @@ static void cmd_bbinfo(BaseSequentialStream* chp, int argc, char* argv[]) {
              (unsigned)s.max_stop_ms, q.write_locked() ? "owned" : "free", (unsigned)q.len(), (unsigned)shared_memory.m4_exited,
              (unsigned)m4_reinit_queue, (unsigned)s.gw_reloads, (unsigned)s.gw_fails, (unsigned)s.gw_last_ms);
     uiw_line(chp);
+    /* the image starts (M4 reset to baseband_ready, ms): histogram <2 2-4 5-9 10-49 50-499 500-2999 3000+,
+     * the longest per image, starts later than 3 s (release: panic), loads whose code differed */
+    const auto& d = m4_start_diag();
+    chprintf(chp, "bbs: hist=%u,%u,%u,%u,%u,%u,%u max_T=%u max_M=%u max_X=%u max_o=%u late=%u sum_bad=%u last_stop_ms=%u last_load_ms=%u\r\n",
+             (unsigned)d.hist[0], (unsigned)d.hist[1], (unsigned)d.hist[2], (unsigned)d.hist[3], (unsigned)d.hist[4],
+             (unsigned)d.hist[5], (unsigned)d.hist[6], (unsigned)d.max_ms[0], (unsigned)d.max_ms[1], (unsigned)d.max_ms[2],
+             (unsigned)d.max_ms[3], (unsigned)d.late, (unsigned)d.sum_bad, (unsigned)d.stop_ms, (unsigned)d.load_ms);
 }
 
 /* uiwd (test builds): the UI stall watch (ui_stall_watch.h), its counters and each site's longest stay (ms). */

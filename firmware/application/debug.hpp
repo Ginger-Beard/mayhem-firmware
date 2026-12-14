@@ -33,6 +33,11 @@ void __debug_log(const std::string& msg);
 
 extern void draw_guru_meditation(uint8_t, const char*);
 extern void draw_guru_meditation(uint8_t, const char*, struct extctx*, uint32_t);
+#if defined(EXTAPP_DEBUG) && EXTAPP_DEBUG
+/* Test builds: an M0 panic whose screen carries text lines under the hint (line(i, buf, n)
+ * fills line i, false after the last). Interrupts off, never returns. */
+[[noreturn]] extern void guru_with_lines(const char* hint, bool (*line)(int i, char* buf, size_t n));
+#endif
 
 extern uint32_t __process_stack_base__;
 extern uint32_t __process_stack_end__;

@@ -39,6 +39,9 @@ SigdetMeasureProcessor::SigdetMeasureProcessor() {
     DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
     last_cycles_ = DWT->CYCCNT;
     drops_base_ = shared_memory.m4_buffer_missed;
+#if defined(SIGDET_BOOT_STAGE)
+    shared_memory.m4_boot_stage = 2;
+#endif
 }
 
 void SigdetMeasureProcessor::execute(const buffer_c8_t& buffer) {
@@ -237,6 +240,9 @@ void SigdetMeasureProcessor::on_message(const Message* const message) {
 }
 
 int main() {
+#if defined(SIGDET_BOOT_STAGE)
+    shared_memory.m4_boot_stage = 1; /* test builds: start-up code and static constructors done */
+#endif
     EventDispatcher event_dispatcher{std::make_unique<SigdetMeasureProcessor>()};
     event_dispatcher.run();
     return 0;

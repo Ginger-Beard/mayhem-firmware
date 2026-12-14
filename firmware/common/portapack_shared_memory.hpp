@@ -98,6 +98,11 @@ struct SharedMemory {
     // for it before the next image is loaded over the running code. Last member,
     // so the offsets above stay those of images built before it.
     uint8_t volatile m4_exited{0};
+    // Test builds: how far the image just started has come (cleared by the M0 before
+    // the M4 reset; the Signature Detect images write 1 entering main() and 2 when their
+    // processor is built). Read by the M0 when an image does not come up (baseband_api.cpp).
+    // After m4_exited, so every earlier offset stays.
+    uint8_t volatile m4_boot_stage{0};
 };
 
 extern SharedMemory& shared_memory;

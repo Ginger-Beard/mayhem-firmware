@@ -173,6 +173,9 @@ SignatureDetectProcessor::SignatureDetectProcessor() {
 #ifdef PRALINE
     rx_modes = new (mode_arena) RxModes{};
 #endif
+#if defined(SIGDET_BOOT_STAGE)
+    shared_memory.m4_boot_stage = 2;
+#endif
 }
 
 void SignatureDetectProcessor::execute(const buffer_c8_t& buffer) {
@@ -1157,6 +1160,9 @@ void SignatureDetectProcessor::on_message(const Message* const message) {
 }
 
 int main() {
+#if defined(SIGDET_BOOT_STAGE)
+    shared_memory.m4_boot_stage = 1; /* test builds: start-up code and static constructors done */
+#endif
     audio::dma::init_audio_out(); /* for the alert beeps */
     EventDispatcher event_dispatcher{std::make_unique<SignatureDetectProcessor>()};
     event_dispatcher.run();

@@ -536,6 +536,9 @@ int reload_gateware() {
     st.gw_reloads++;
     if (r != 0) st.gw_fails++;
     st.gw_last_ms = chTimeNow() - t0;
+#if defined(EXTAPP_DEBUG) && EXTAPP_DEBUG
+    m4_start_diag().gw_t = chTimeNow();
+#endif
     return r;
 }
 #endif

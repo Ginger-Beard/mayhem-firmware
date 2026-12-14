@@ -296,7 +296,7 @@ void draw(systime_t now) {
 }
 
 bool guru_on_screen() {
-    return shared_memory.m4_panic_msg[0] != 0;
+    return shared_memory.m4_panic_msg[0] != 0 || uiw.quiet;
 }
 
 void tick(void*) {

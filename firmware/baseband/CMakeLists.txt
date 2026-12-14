@@ -632,6 +632,11 @@ if(BOARD STREQUAL "PRALINE")
 		DeclareTargets(PSDX sigdet_measure)
 		target_compile_definitions(baseband_sigdet_measure.elf PUBLIC "-DSIGDET_KEEP_SIZE=${SIGDET_KEEP_SIZE}")
 		target_link_options(baseband_sigdet_measure.elf PRIVATE "-Wl,--defsym=LD_M4_RAM_LEN=${SIGDET_M4_RAM}")
+		# Test builds: the three images mark their start-up stages in shared memory
+		# (SharedMemory::m4_boot_stage), which the M0 shows when one does not come up.
+		target_compile_definitions(baseband_signature_detect.elf PRIVATE "SIGDET_BOOT_STAGE=1")
+		target_compile_definitions(baseband_sigdet_meter.elf PRIVATE "SIGDET_BOOT_STAGE=1")
+		target_compile_definitions(baseband_sigdet_measure.elf PRIVATE "SIGDET_BOOT_STAGE=1")
 	endif()
 endif()
 

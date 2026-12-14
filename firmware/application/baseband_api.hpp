@@ -163,6 +163,11 @@ bool is_image_running();
 bool supports_rx_fs4();
 void set_rx_fs4_direction(RxFs4Direction direction);
 void run_image(const portapack::spi_flash::image_tag_t image_tag, bool enforce_core_sync = true);
+#if defined(EXTAPP_DEBUG) && EXTAPP_DEBUG
+/* Test builds: line i of the last image start record (an image that came up only after
+ * 3 s), false after the last line or when there is none (baseband_api.cpp sync_wait). */
+bool sync_record_line(int i, char* buf, size_t n);
+#endif
 /* Start an image the caller already placed in m4_code (the GPS app loads its
  * baseband images from the SD card). */
 void run_prepared_image(const uint32_t m4_code, bool enforce_core_sync = true, const portapack::spi_flash::image_tag_t prepared_image_tag = portapack::spi_flash::image_tag_none);

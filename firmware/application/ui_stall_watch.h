@@ -119,6 +119,7 @@ typedef struct {
     /* the watchdog */
     uint32_t stalls, recovered, max_gap_ms;
     uint8_t max_gap_site; /* the innermost site at the longest gap seen */
+    volatile uint8_t quiet; /* set: another diagnostic screen is up (baseband_api.cpp), draw nothing */
 } uiw_state_t;
 
 extern uiw_state_t uiw;
