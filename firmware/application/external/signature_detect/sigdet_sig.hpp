@@ -312,6 +312,13 @@ inline void nb_key(uint8_t rule, int ch, uint8_t* mac) {
     mac[4] = rule;
     mac[5] = ch < 0 ? 0 : 1;
 }
+/* The key channel of a verify / measure row (VfyEntry::chan, MeasPark::chan): its raster channel,
+ * -1 for a one frequency rule. Decided by the rule, never by the byte: channel 255 of a 256-channel
+ * raster is 0xFF, the byte of kVfyOneFreq (sigdet_vfy_sched.hpp), and was taken for a one frequency
+ * row (its verdict and name never reached its list row; its VFY rows had no @kHz). */
+inline int nb_row_chan(const NbRule& r, uint8_t chan) {
+    return r.nchan ? chan : -1;
+}
 /* The channel of a key (-1: a one frequency rule). */
 inline int nb_key_chan(const uint8_t* mac) {
     return mac[5] == 1 ? mac[1] : -1;

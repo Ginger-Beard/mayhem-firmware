@@ -4829,7 +4829,7 @@ void SignatureDetectView::vfy_label(const VfyEntry& x, char* out, size_t cap) co
 #endif
     const NbRule& r = sig_mem_->cls.nb[x.rule];
     const char mark = vfy_mark(VfyTable::show(x, now_s()));
-    if (x.chan != kVfyOneFreq) {
+    if (nb_row_chan(r, x.chan) >= 0) {
         nb_chan_label(out, cap, r, x.chan, mark);
         return;
     }
@@ -4842,7 +4842,7 @@ void SignatureDetectView::vfy_label(const VfyEntry& x, char* out, size_t cap) co
  * drop) goes as a grey row with DROP why=verify. */
 void SignatureDetectView::vfy_apply(const VfyEntry& x, bool dropped) {
     uint8_t mac[6];
-    nb_key(x.rule, x.chan == kVfyOneFreq ? -1 : x.chan, mac);
+    nb_key(x.rule, nb_row_chan(sig_mem_->cls.nb[x.rule], x.chan), mac);
     const Entity* e = tracker_.find_addr(mac);
     if (!e) return;
     if (dropped) {
@@ -5151,7 +5151,7 @@ void SignatureDetectView::meas_show() {
     const MeasPark& m = *meas_;
     if (meas_named(m.rule, m.chan)) {
         uint8_t mac[6];
-        nb_key(m.rule, m.chan == kVfyOneFreq ? -1 : m.chan, mac);
+        nb_key(m.rule, sig_ready() && m.rule < sig_mem_->cls.nnb ? nb_row_chan(sig_mem_->cls.nb[m.rule], m.chan) : -1, mac);
         const Entity* e = tracker_.find_addr(mac);
         if (e) {
             if (Entity* w = tracker_.find_key(e->id)) {
@@ -5427,7 +5427,7 @@ void SignatureDetectView::vfy_log(const VfyEntry& x, const char* cut, uint32_t m
     Fmt f{row, sizeof(row)};
     row_begin(f, "VFY", "R");
     f.s(",NB").d(x.rule);
-    if (x.chan != kVfyOneFreq) f.c('@').d(static_cast<int32_t>(nb_chan_khz(r, x.chan)));
+    if (nb_row_chan(r, x.chan) >= 0) f.c('@').d(static_cast<int32_t>(nb_chan_khz(r, x.chan)));
     f.c(',').s(label, Fmt::Esc::Csv).c(',').s(sig_kind_name(r.kind)).c(',').d(static_cast<int32_t>(x.f_khz)).c(',').d(r.bw_khz).c(',');
     if (!cut) f.d(p.snr_band_cdb / 100);
     f.s(",dB>floor,,,class=").s(sig_name_.c_str(), Fmt::Esc::Kv).s(";rule=").d(x.rule).s(";test=mod");
