@@ -3219,7 +3219,9 @@ void SignatureDetectView::nb_raster_end(size_t i, uint16_t ms) {
  * off the dwell's frame; the map goes straight into the row. */
 __attribute__((noinline)) void SignatureDetectView::nb_chans_row(size_t i, const uint8_t* hit, uint16_t on) {
     const NbRule& r = sig_mem_->cls.nb[i];
-    char(&row)[kNbMaxChan + 160] = row_buf<kNbMaxChan + 160>();
+    /* 256 map characters and ~190 of fields and position: the old kNbMaxChan + 160 cut every 256-channel
+     * row at 416 bytes, its position fields lost */
+    char(&row)[kNbMaxChan + 224] = row_buf<kNbMaxChan + 224>();
     Fmt f{row, sizeof(row)};
     row_begin(f, "NB_CHANS", "R");
     f.c(',').s("NB").d(static_cast<int32_t>(i)).c(',').s(r.label, Fmt::Esc::Csv).c(',').s(sig_kind_name(r.kind)).c(',').d(static_cast<int32_t>(r.f_khz));
