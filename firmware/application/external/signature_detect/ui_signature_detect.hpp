@@ -625,25 +625,29 @@ class SignatureDetectView : public View {
     bool fox_image_{false};
     bool fox_back_{false}; /* the view closed: PSDT again on the next frame, then the cycle resumes */
 #if SIGDET_GW
-    /* Stage-A recovery (sigdet_gw.hpp): the pairs learnt per band geometry within kGwLearnMs of
-     * a gateware load (healthy then by construction), the looks' verdicts, the reloads. */
+    /* Stage-A recovery: the gateware loaded at entry and again every gw_every_ms_ at a dwell
+     * boundary of the detection cycle; the slip check (sigdet_gw.hpp) only logs, its pairs
+     * learnt per band geometry within kGwLearnMs of a load (healthy then by construction). */
     static constexpr size_t kGwSlots = 6;
-    static constexpr uint8_t kGwMaxReloads = 3;   /* a session's recovery reloads, at most */
     static constexpr uint32_t kGwLearnMs = 120000; /* learning window after a load */
-    static constexpr uint32_t kGwGapMs = 120000;   /* between two recovery reloads, at least */
+    static constexpr uint8_t kGwLearnLooks = 4;    /* looks a band learns on (more while it has < kMinImage pairs) */
     sigdet::gw::Band gw_band_[kGwSlots]{};
     uint8_t gw_slot_next_{0};
-    bool gw_armed_{false};   /* a load of this session succeeded: learning allowed in its window */
-    bool gw_pending_{false}; /* reload on the next frame (from UI event context) */
+    bool gw_armed_{false};  /* the last load succeeded: learning allowed in its window */
+    bool gw_failed_{false}; /* a load failed (no CDONE): no more timed loads this session */
+    bool gw_first_wait_{false};
     bool gw_entry_row_{false};
-    int8_t gw_rc_{-1};    /* the last load's result (-1 none this session) */
-    uint8_t gw_reloads_{0};
+    int8_t gw_rc_{-1}; /* the last load's result (-1 none this session) */
+    uint16_t gw_reloads_{0};
     uint16_t gw_ms_{0};
-    uint16_t gw_images_{0}; /* IMAGE runs reaching kRun this session */
+    int16_t gw_first_ms_{-1}; /* a load's start to the first complete sweep look after it */
+    uint16_t gw_images_{0};   /* IMAGE runs reaching kRun this session */
+    uint32_t gw_every_ms_{120000}; /* timed loads (0: none; test builds: debug key g) */
     systime_t gw_t0_{0};
     sigdet::gw::Result gw_hit_{};
     uint8_t gw_hit_band_{0};
     void gw_look(const int16_t* src);
+    bool gw_due(systime_t now) const;
     void gw_restart();
     void gw_row(const char* event, const char* why);
 #endif

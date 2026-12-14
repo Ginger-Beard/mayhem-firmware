@@ -31,17 +31,17 @@
  * into the floor; a slip in an earlier stage puts the mirror higher still. Only a gateware
  * load clears it (radio::reload_gateware).
  *
- * The check needs no sweep time of its own. Right after a gateware load (healthy by
- * construction) learn() takes, per band, up to kPairs strong carriers (>= kRefDb over the
+ * The check needs no sweep time of its own. In the looks right after a gateware load (healthy
+ * by construction) learn() collects, per band, up to kPairs strong carriers (>= kRefDb over the
  * floor) whose mirror point is in the band, in the same slice and quiet (>= kQuietDb below the
- * carrier) and for which the slipped prediction stands >= kSepDb above that quiet level. Every
- * later look of the band is then checked: a pair is "image" when its mirror stands within
- * kTolDb of the prediction, "clean" when within kSepDb / 2 of its learnt level. A look is
- * IMAGE when >= 2 pairs are image and they are >= 3/4 of the pairs whose carrier is still
- * there (either point within kGoneDb of the learnt carrier); CLEAN when none is. A new
- * emitter on one mirror point is not enough; two at once on two learnt mirror points, for
- * kRun looks in a row, would be (the app then reloads once, learns again on the healthy
- * receiver and caps its reloads).
+ * carrier) and for which the slipped prediction stands >= kSepDb above that quiet level; each
+ * learning look adds the pairs it finds (the first look after a class change or an image
+ * restart can find none). Every later look of the band is then checked: a pair is "image" when
+ * its mirror stands within kTolDb of the prediction. A look is IMAGE when >= kMinImage pairs
+ * are image and they are >= 3/4 of the pairs whose carrier is still there (either point within
+ * kGoneDb of the learnt carrier); CLEAN when none is. A new emitter on one or two mirror points
+ * is not enough. The app only logs the verdict (kRun IMAGE looks in a row): its recovery is a
+ * timed gateware load, which does not depend on this check.
  *
  * Integer math only (M0, no FPU); host-testable: no firmware headers. */
 
@@ -71,7 +71,8 @@ constexpr int16_t kSepDb = 600;    /* prediction - tolerance at least this far a
 constexpr int16_t kTolDb = 400;    /* a mirror this close below the prediction (or above it) counts */
 constexpr int16_t kGoneDb = 800;   /* the carrier (either point) this far below its learnt level: not evaluable */
 constexpr size_t kPairs = 6;
-constexpr uint8_t kRun = 3; /* IMAGE looks in a row of one band before the app acts */
+constexpr uint8_t kRun = 3;      /* IMAGE looks in a row of one band: logged */
+constexpr uint8_t kMinImage = 3; /* image pairs a look needs to be IMAGE */
 
 /* 10 log10 sin^2(pi u) and cos^2(pi u) in cdB for u = i / 64 (i = 1..24: u up to the slice
  * edge, 0.375). */
@@ -101,8 +102,9 @@ struct Band {
     Pair p[kPairs]{};
     uint8_t n{0};
     bool learnt{false};
-    uint8_t run{0}; /* IMAGE looks in a row */
-    uint32_t key{0}; /* the geometry it was learnt on */
+    uint8_t run{0};   /* IMAGE looks in a row */
+    uint8_t looks{0}; /* learning looks */
+    uint32_t key{0};  /* the geometry it was learnt on */
 };
 
 enum class Verdict : uint8_t { None,
@@ -160,13 +162,17 @@ inline int16_t max3(const int16_t* v, uint16_t n, uint16_t x) {
     return m;
 }
 
-/* Learn the band's pairs from a look taken on a healthy receiver. floor(x): the floor at
- * point x (cdB). */
+/* Add the pairs of a look taken on a healthy receiver to the band's (a band of another
+ * geometry starts afresh). floor(x): the floor at point x (cdB). */
 template <class Floor>
 inline void learn(Band& b, const Geometry& g, const int16_t* v, Floor floor) {
-    b = Band{};
-    b.key = geometry_key(g);
-    b.learnt = true;
+    const uint32_t key = geometry_key(g);
+    if (!b.learnt || b.key != key) {
+        b = Band{};
+        b.key = key;
+        b.learnt = true;
+    }
+    if (b.looks < 255) b.looks++;
     const uint16_t n = g.points;
     for (uint16_t x = 1; x + 1u < n; x++) {
         const int16_t over = static_cast<int16_t>(v[x] - floor(x));
@@ -178,6 +184,10 @@ inline void learn(Band& b, const Geometry& g, const int16_t* v, Floor floor) {
         if (base > -kQuietDb) continue; /* mirror not quiet */
         const int16_t law = slipped_d(over, iu);
         if (law - kTolDb < base + kSepDb) continue; /* prediction too near it */
+        bool known = false; /* from an earlier look */
+        for (size_t j = 0; j < b.n; j++)
+            if (b.p[j].ref + 3u > x && x + 3u > b.p[j].ref) known = true;
+        if (known) continue;
         /* keep the strongest kPairs */
         size_t k = b.n;
         if (b.n == kPairs) {
@@ -198,19 +208,15 @@ inline Result check(Band& b, const Geometry& g, const int16_t* v) {
     Result r{};
     if (!b.learnt || b.key != geometry_key(g)) return r;
     const uint16_t n = g.points;
-    uint8_t clean = 0;
     for (size_t j = 0; j < b.n; j++) {
         const Pair& p = b.p[j];
         const int16_t c = max3(v, n, p.ref), m = max3(v, n, p.mir);
         if ((c > m ? c : m) < p.level - kGoneDb) continue; /* the carrier is gone */
         r.eval++;
         const int16_t d = static_cast<int16_t>(m - c);
-        if (d >= p.law - kTolDb)
-            r.image++;
-        else if (d <= p.base + kSepDb / 2)
-            clean++;
+        if (d >= p.law - kTolDb) r.image++;
     }
-    if (r.eval && r.image >= 2 && 4u * r.image >= 3u * r.eval)
+    if (r.image >= kMinImage && 4u * r.image >= 3u * r.eval)
         r.v = Verdict::Image;
     else if (r.eval && r.image == 0)
         r.v = Verdict::Clean;
@@ -219,7 +225,6 @@ inline Result check(Band& b, const Geometry& g, const int16_t* v) {
     } else if (r.v == Verdict::Clean) {
         b.run = 0;
     }
-    (void)clean;
     return r;
 }
 

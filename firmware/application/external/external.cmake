@@ -646,15 +646,16 @@ if(EXTAPP_DEBUG)
 endif()
 
 # Signature Detect on the HackRF Pro: the FPGA gateware loaded again (radio::reload_gateware, the
-# boot path) at app entry and when its sweeps show the receiver's I/Q pairing slip ("stage A",
-# signature_detect/sigdet_gw.hpp). Off by default in release builds for now; test builds
-# (EXTAPP_DEBUG) have it unless told otherwise. Compiled out on the HackRF One (no FPGA).
+# boot path) at app entry and every 2 min between two dwells, against the receiver's I/Q pairing
+# slip ("stage A"); its sweeps' slip check (signature_detect/sigdet_gw.hpp) only logs. Off by
+# default in release builds for now; test builds (EXTAPP_DEBUG) have it unless told otherwise.
+# Compiled out on the HackRF One (no FPGA).
 if(EXTAPP_DEBUG)
 	set(SIGDET_GW_RELOAD_DEFAULT ON)
 else()
 	set(SIGDET_GW_RELOAD_DEFAULT OFF)
 endif()
-option(SIGDET_GW_RELOAD "Signature Detect: gateware reload at entry and on the I/Q slip (HackRF Pro)" ${SIGDET_GW_RELOAD_DEFAULT})
+option(SIGDET_GW_RELOAD "Signature Detect: gateware reload at entry and every 2 min (HackRF Pro)" ${SIGDET_GW_RELOAD_DEFAULT})
 if(SIGDET_GW_RELOAD)
 	add_compile_definitions(SIGDET_GW_RELOAD=1)
 endif()

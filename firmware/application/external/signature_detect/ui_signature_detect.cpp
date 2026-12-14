@@ -558,7 +558,9 @@ SignatureDetectView::SignatureDetectView(NavigationView& nav)
         gw_rc_ = static_cast<int8_t>(radio::reload_gateware());
         gw_ms_ = static_cast<uint16_t>(chTimeNow() - t0);
         gw_armed_ = gw_rc_ == 0;
-        gw_t0_ = chTimeNow();
+        gw_failed_ = gw_rc_ != 0;
+        gw_first_wait_ = true;
+        gw_t0_ = t0;
     }
 #endif
     baseband::run_image(portapack::spi_flash::image_tag_signature_detect);
@@ -2237,16 +2239,6 @@ void SignatureDetectView::on_frame_sync() {
         gw_entry_row_ = true;
         gw_row("GW_RELOAD", "entry");
     }
-    /* A recovery reload: from UI event context (the image restarts), in the detection cycle
-     * only (PSDT; no fox hunt view, park or open map). */
-    if (gw_pending_ && !fox_image_ && !fox_back_ && !track_ && phase_band_ != kTrack && phase_band_ != kVfy &&
-#if SIGDET_DEBUG
-        phase_band_ != kMeas && !meas_image_ &&
-#endif
-        !SigdetMapView::alive()) {
-        gw_restart();
-        return;
-    }
 #endif
     /* Dwells by the clock: the frame rate differs between LCDs. While the
      * fox hunt view is open the cycle stays paused (kTrack). */
@@ -2267,6 +2259,13 @@ void SignatureDetectView::on_frame_sync() {
         if ((meas_ && meas_->done && meas_->spass != 1) || now - phase_t0_ >= phase_dwell_ms_) end_measure();
 #endif
     } else if (now - phase_t0_ >= phase_dwell_ms_ || rf_full_) {
+#if SIGDET_GW
+        /* A timed gateware load between two dwells of the cycle (never inside a park) */
+        if (gw_due(now)) {
+            gw_restart();
+            return;
+        }
+#endif
         next_phase(true); /* a verification park may come first (UI context: the image switch) */
     }
 
@@ -4580,10 +4579,15 @@ void SignatureDetectView::restart_counters() {
 
 #if SIGDET_GW
 /* One look of a sweep band (on_slice, complete sweeps only): learnt within kGwLearnMs of a
- * successful gateware load (a slot per band geometry: classes come and go), checked after.
- * kRun IMAGE looks in a row of one band ask for a reload (at most kGwMaxReloads a session,
- * kGwGapMs apart); a run that may not act is only logged. */
+ * successful gateware load (a slot per band geometry: classes come and go) on its first
+ * kGwLearnLooks looks, and on more while it has fewer than kMinImage pairs; checked after.
+ * kRun IMAGE looks in a row of one band are logged (GW_IMAGE); the recovery is the timed load. */
 void SignatureDetectView::gw_look(const int16_t* src) {
+    if (gw_first_wait_) {
+        const systime_t dt = chTimeNow() - gw_t0_;
+        gw_first_ms_ = static_cast<int16_t>(dt > 32767 ? 32767 : dt);
+        gw_first_wait_ = false;
+    }
     if (!sweep_ || phase_band_ >= BAND_COUNT || !rf_.floor_valid(phase_band_)) return;
     const auto& pl = sweep_->plan();
     const auto& pa = sweep_->params();
@@ -4600,11 +4604,16 @@ void SignatureDetectView::gw_look(const int16_t* src) {
     sigdet::gw::Band* b = nullptr;
     for (auto& x : gw_band_)
         if (x.learnt && x.key == key) b = &x;
-    if (!b) {
-        if (!gw_armed_ || chTimeNow() - gw_t0_ >= kGwLearnMs) return;
-        b = &gw_band_[gw_slot_next_];
-        gw_slot_next_ = static_cast<uint8_t>((gw_slot_next_ + 1) % kGwSlots);
+    const bool window = gw_armed_ && chTimeNow() - gw_t0_ < kGwLearnMs;
+    if (!b || (window && (b->looks < kGwLearnLooks || b->n < sigdet::gw::kMinImage))) {
+        if (!window) return;
+        if (!b) {
+            b = &gw_band_[gw_slot_next_];
+            gw_slot_next_ = static_cast<uint8_t>((gw_slot_next_ + 1) % kGwSlots);
+        }
+        const uint8_t n0 = b->learnt && b->key == key ? b->n : 255;
         sigdet::gw::learn(*b, g, src, [this](uint32_t x) { return rf_.floor_at(x); });
+        if (b->n == n0) return;
         gw_hit_ = sigdet::gw::Result{};
         gw_hit_.eval = b->n;
         gw_hit_band_ = phase_band_;
@@ -4617,18 +4626,27 @@ void SignatureDetectView::gw_look(const int16_t* src) {
     gw_images_++;
     gw_hit_ = r;
     gw_hit_band_ = phase_band_;
-    const bool may = gw_reloads_ < kGwMaxReloads && (gw_reloads_ == 0 || chTimeNow() - gw_t0_ >= kGwGapMs);
-    gw_row("GW_IMAGE", may ? "reload" : "capped");
-    if (may) gw_pending_ = true;
+    gw_row("GW_IMAGE", "seen");
 }
 
-/* The recovery: PSDT stopped, the gateware loaded again (radio::reload_gateware, the boot
+/* A timed load is due: the period since the last load is up, no load has failed this session,
+ * and the cycle is in PSDT between two of its own dwells (the caller: no park, fox hunt view or
+ * open map). */
+bool SignatureDetectView::gw_due(systime_t now) const {
+    return gw_every_ms_ && !gw_failed_ && now - gw_t0_ >= gw_every_ms_ && !fox_image_ && !fox_back_ && !track_ &&
+#if SIGDET_DEBUG
+           !meas_image_ &&
+#endif
+           !SigdetMapView::alive();
+}
+
+/* The timed load: PSDT stopped, the gateware loaded again (radio::reload_gateware, the boot
  * path), PSDT started, the radio programmed again through receiver_model.enable() (direction,
  * tuning and quarter shift, gains, rate and rx_decim; the radio stays on: no bias or amplifier
- * switching), the sweep's rates forgotten, the pairs learnt again on the healthy receiver,
- * the cycle resumed. From UI event context only (as switch_image). */
+ * switching), the sweep's rates forgotten, the cycle resumed. A failed load (no CDONE) ends the
+ * timed loads for the session. The learnt pairs stay (they were learnt on a healthy receiver);
+ * their IMAGE runs start again. From UI event context only (as switch_image). */
 void SignatureDetectView::gw_restart() {
-    gw_pending_ = false;
     if (sweep_) sweep_->stop();
     const systime_t t0 = chTimeNow();
     baseband::shutdown();
@@ -4639,17 +4657,21 @@ void SignatureDetectView::gw_restart() {
     if (sweep_) sweep_->invalidate_rates();
     gw_ms_ = static_cast<uint16_t>(chTimeNow() - t0);
     gw_reloads_++;
-    gw_t0_ = chTimeNow();
+    gw_t0_ = t0;
     gw_armed_ = gw_rc_ == 0;
-    for (auto& x : gw_band_) x = sigdet::gw::Band{};
-    gw_row("GW_RELOAD", "image");
-    phase_t0_ = chTimeNow();
-    next_phase();
+    gw_failed_ = gw_failed_ || gw_rc_ != 0;
+    for (auto& x : gw_band_) x.run = 0;
+    gw_row("GW_RELOAD", "timer"); /* first=: the load before */
+    gw_first_wait_ = true;
+    phase_t0_ += gw_ms_; /* the dwell that ended keeps its own length (end_sweep's ms) */
+    next_phase(true);
 }
 
-/* GW_RELOAD (why=entry / image: rc, ms, this session's recovery reloads n, all loads since
- * boot total), GW_IMAGE (why=reload / capped) and GW_BASE: the band, the pairs evaluated
- * (learnt: their number) and those with the slipped mirror. */
+/* GW_RELOAD (why=entry / timer: rc, ms the load with the image restart, this session's timed
+ * loads n, all loads since boot total, first= ms from the start of the last load whose first
+ * sweep look has come to that look, -1 none), GW_IMAGE (why=seen) and GW_BASE: the band, the
+ * pairs evaluated (learnt: their number) and those with the slipped mirror. The row's uptime
+ * dates the load (entry: the session's start). */
 __attribute__((noinline)) void SignatureDetectView::gw_row(const char* event, const char* why) {
     if (!log_) return;
     char(&row)[200] = row_buf<200>();
@@ -4657,7 +4679,9 @@ __attribute__((noinline)) void SignatureDetectView::gw_row(const char* event, co
     row_begin(f, event, "");
     f.s(",,").s(sig_name_.c_str(), Fmt::Esc::Csv).s(",,,,,,,,why=").s(why).s(";rc=").d(gw_rc_).s(";ms=").d(gw_ms_);
     f.s(";n=").d(gw_reloads_).s(";total=").d(m4_load_stats().gw_reloads).s(";images=").d(gw_images_);
-    if (strcmp(event, "GW_RELOAD") != 0) {
+    if (strcmp(event, "GW_RELOAD") == 0) {
+        f.s(";first=").d(gw_first_ms_);
+    } else {
         f.s(";band=").s(gw_hit_band_ < BAND_COUNT ? kBands[gw_hit_band_].name : "?").s(";eval=").d(gw_hit_.eval).s(";image=").d(gw_hit_.image);
     }
     log_line(row);
@@ -7955,6 +7979,11 @@ bool DebugView::on_keyboard(const KeyboardEvent key) {
         case 'k':
             m.wifi_search_ = m.wifi_search_ == 0 ? 3 : static_cast<uint8_t>(m.wifi_search_ - 1); /* default, 4, 3, 2 phases */
             break;
+#if SIGDET_GW
+        case 'g': /* timed gateware loads: every 120 s, 600 s, none */
+            m.gw_every_ms_ = m.gw_every_ms_ == 120000 ? 600000 : (m.gw_every_ms_ ? 0 : 120000);
+            break;
+#endif
         default:
             if (key >= '0' && key < '0' + BAND_COUNT) {
                 m.dump_band_ = key - '0';
