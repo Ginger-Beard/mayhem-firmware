@@ -131,6 +131,10 @@ struct Result {
     Peak baud[3]{};
     uint8_t baud_src[3]{};
     float baud_ref_hz{0}, baud_ref_db{0};
+    /* confirm: each blind candidate's discriminator memory (fsk_unclocked; BlockMem): the correlation of the
+     * means over consecutive blocks of one symbol at its rate, at one symbol and the mean over two to four;
+     * -2 = not measured */
+    float baud_mem1[3]{-2.0f, -2.0f, -2.0f}, baud_mem24[3]{-2.0f, -2.0f, -2.0f};
     /* M6 (y^1 from the spectrum, y^2 y^4 y^8 from pass E) */
     float pl_db[4]{}, pl_hz[4]{};
     float pl_sh[4]{}; /* each line's share of its spectrum's power (bin + larger neighbour over the sum of every bin) */
@@ -164,6 +168,57 @@ struct Result {
     SyncRes cs[fv::kMaxSync]{};
     /* confirm: two FM-audio tones keyed in turn (AFSK on FM): the carrier is FM (mod_mask gains MOD_FM) */
     uint8_t afsk{0};
+};
+
+/* The discriminator's memory at a symbol rate (fsk_unclocked): the means over consecutive blocks of T samples (one
+ * symbol of a blind candidate), correlated at block lags 1-4, pooled over four block phases (0, T/4, T/2, 3T/4).
+ * A data clock at the rate makes consecutive symbols nearly independent (random 2FSK 0.25 at lag 1 and ~0 beyond,
+ * GMSK BT 0.3 ~0.5 at lag 1); an analog programme that a slow audio waveform dominates (a wideband FM station's
+ * bass) stays correlated over many such blocks. The same code in both cores (the PC core's BlockMem). */
+struct BlockMem {
+    static constexpr int kPh = 4, kLag = 4;
+    int T{0};
+    int cnt[kPh]{};
+    float sum[kPh]{};
+    float h[kPh][kLag]{}; /* each phase's last block means, newest first */
+    uint8_t nh[kPh]{};
+    float sx{0}, sxx{0}, sl[kLag]{};
+    uint32_t n{0}, nl[kLag]{};
+    SIGDET_MS_COLD void reset(int t) {
+        *this = BlockMem{};
+        T = t;
+        for (int p = 0; p < kPh; ++p) cnt[p] = -((p * t) / kPh); /* phase p starts p T / 4 samples in */
+    }
+    void push(float x) {
+        for (int p = 0; p < kPh; ++p) {
+            if (cnt[p] < 0) {
+                ++cnt[p];
+                continue;
+            }
+            sum[p] += x;
+            if (++cnt[p] < T) continue;
+            const float v = sum[p] / static_cast<float>(T);
+            sum[p] = 0.0f;
+            cnt[p] = 0;
+            for (int L = 0; L < kLag && L < nh[p]; ++L) {
+                sl[L] += v * h[p][L];
+                ++nl[L];
+            }
+            for (int L = kLag - 1; L > 0; --L) h[p][L] = h[p][L - 1];
+            h[p][0] = v;
+            if (nh[p] < kLag) ++nh[p];
+            sx += v;
+            sxx += v * v;
+            ++n;
+        }
+    }
+    /* the correlation at block lag L (1..4); -2 with fewer than 128 blocks or no variance */
+    SIGDET_MS_COLD float corr(int L) const {
+        if (n < 128 || nl[L - 1] == 0) return -2.0f;
+        const float mu = sx / static_cast<float>(n), var = sxx / static_cast<float>(n) - mu * mu;
+        if (!(var > 0.0f)) return -2.0f;
+        return (sl[L - 1] / static_cast<float>(nl[L - 1]) - mu * mu) / var;
+    }
 };
 
 /* The park's device-artefact descriptor: fv::ArtefactSpec decoded to float,
@@ -847,6 +902,8 @@ class Engine {
 
     /* confirm state */
     bool conf_done_{false};
+    BlockMem bm_[3];
+    int nbm_{0};
     bool grid_on_{false}, sym_on_{false};
     uint8_t grid_src_{0};
     int ncb_{0}, ncl_{0}, nct_{0}, ncs_{0};
@@ -1075,6 +1132,9 @@ class Engine {
             cbp_k_[i] = dph_scale(cbp_d_[i]);
         }
         cbf_on_ = f_.dkurt > 0.0f; /* finish_confirm's df needs it (else -99) */
+        /* the blind candidates' discriminator memory (fsk_unclocked's envelope: constant, never keyed) */
+        nbm_ = (f_.kappa > 0.0f && f_.kappa <= 1.2f && f_.nbursts == 0) ? f_.nbaud : 0;
+        for (int b = 0; b < nbm_; ++b) bm_[b].reset(f_.baud[b].hz > 0.0f ? iround(fs_w_ / f_.baud[b].hz) : 0);
         /* lags */
         ncl_ = c.nl;
         for (int i = 0; i < ncl_; ++i) {
@@ -1396,6 +1456,8 @@ class Engine {
         dpos_ = (dpos_ + 1) & 63;
         const float tf = on ? sqr(ds1 - ds_old) : 0.0f;
         const float te = on ? p : 0.0f;
+        for (int b = 0; b < nbm_; ++b)
+            if (bm_[b].T >= 2) bm_[b].push(on ? ds1 : 0.0f);
         if (grid_on_) {
             const float sg = grid_src_ == 0 ? tf : te;
             push_bank(c_.grid, kGrid, sg);
@@ -1847,6 +1909,13 @@ class Engine {
         /* AFSK: one tone or the other holds the audio most of the time, each at least a tenth of it */
         F.afsk = afsk_now() ? 1 : 0;
         if (sym_on_ || symp_on_) finish_sym(F);
+        for (int b = 0; b < 3; ++b) F.baud_mem1[b] = F.baud_mem24[b] = -2.0f;
+        for (int b = 0; b < nbm_; ++b) {
+            if (bm_[b].T < 2) continue;
+            const float c2 = bm_[b].corr(2), c3 = bm_[b].corr(3), c4 = bm_[b].corr(4);
+            F.baud_mem1[b] = bm_[b].corr(1);
+            F.baud_mem24[b] = (c2 > -2.0f && c3 > -2.0f && c4 > -2.0f) ? (c2 + c3 + c4) / 3.0f : -2.0f;
+        }
         /* every confirm buffer has been read: decide_tones() may use MeasBufs::t.sm */
         decide_tones(F);
         decide_family(F);
@@ -3450,15 +3519,28 @@ class Engine {
      * station's bass makes the smoothed discriminator dwell at its turning points (two to five levels 15-60 kHz
      * apart in the 37 ms an FM park stores), and in so short a window analog FM cannot be excluded: the mask keeps
      * the FSK reading and adds MOD_FM (a compatibility mask, as AFSK's). Not the symbol-synchronous levels (a
-     * template's rate made them). The same test in both cores. */
+     * template's rate made them). A rate over which the discriminator stays correlated is the programme's, not a
+     * clock (programme_rate). The same test in both cores. */
     SIGDET_MS_COLD static bool fsk_unclocked(const Result& F) {
         if (F.tone_src == 3 || F.ntones < 2 || !(F.shift_hz >= 12000.0f)) return false;
         if (!(F.kappa > 0.0f && F.kappa <= 1.2f) || F.nbursts != 0) return false;
         for (int b = 0; b < F.nbaud; ++b) {
             const float r = F.baud[b].hz;
-            if (r > 0.0f && F.shift_hz <= 32.0f * r && F.shift_hz >= 0.2f * r && !fm_line_rate(F, r)) return false;
+            if (r > 0.0f && F.shift_hz <= 32.0f * r && F.shift_hz >= 0.2f * r && !fm_line_rate(F, r) && !programme_rate(F, b))
+                return false;
         }
         return true;
+    }
+
+    /* blind candidate b's discriminator stays correlated over its symbols (BlockMem, measured in confirm): >= 0.6 one
+     * symbol on and >= 0.55 on average two to four on. A slow programme waveform's rate, not a data clock: in the
+     * synthetic FSK (2FSK, GFSK BT 0.5 / 0.3, C4FM, 8-25 dB) at the true rate <= 0.56 and <= 0.12, unwhitened runs
+     * of 1-8 symbols <= 0.87 and <= 0.51; on the loud-bass FM parks whose blind rate passed as a clock 0.65-0.93 and
+     * 0.62-0.92 where it acts (0.43-0.75 / 0.03-0.47 on the rest, which keep the clock). A real FSK's harmonic
+     * candidate can pass (POCSAG's 6 x rate 0.88 / 0.56); its true rate, a candidate too, keeps the clock.
+     * Unmeasured (-2): a clock. */
+    SIGDET_MS_COLD static bool programme_rate(const Result& F, int b) {
+        return b < 3 && F.baud_mem1[b] >= 0.6f && F.baud_mem24[b] >= 0.55f;
     }
 
     /* a blind rate 1-4 x a discrete FM-audio line (a blind line >= 12 dB, or a confirmed discriminator tone
