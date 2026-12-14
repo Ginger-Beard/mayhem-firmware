@@ -300,7 +300,8 @@ bool guru_on_screen() {
 }
 
 void tick(void*) {
-    /* interrupt context, kernel locked */
+    /* interrupt context, the kernel NOT locked (chVTDoTickI unlocks around the callback): the
+     * re-arm below takes the lock itself */
     const systime_t now = chTimeNow();
     /* idle: in the event loop's own wait (no site entered); an event wait inside a handler is not */
     const bool idle = g_ui && uiw.depth == 0 && (g_ui->p_state == THD_STATE_WTOREVT || g_ui->p_state == THD_STATE_WTANDEVT);
@@ -326,7 +327,9 @@ void tick(void*) {
             snapshot(chTimeNow());
         }
     }
+    chSysLockFromIsr();
     chVTSetI(&g_vt, MS2ST(kTickMs), tick, nullptr);
+    chSysUnlockFromIsr();
 }
 
 /* this turn's longest stay: the deepest site that took most of it (an outer site replaces an inner one only
