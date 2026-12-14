@@ -3442,16 +3442,18 @@ class Engine {
         return true;
     }
 
-    /* An FSK reading that no data clock explains: levels at least 12 kHz apart (wider than a narrowband
-     * channel's peak-to-peak deviation: paging's 9-9.6 kHz) and no blind rate r with the modulation index
-     * spacing / r within [0.2, 32] (data FSK: C4FM 0.25 .. POCSAG 512 Bd 17.6) that is not a discrete FM-audio
-     * line's own (fm_line_rate). A continuous programme waveform reads so: a wideband FM station's bass makes the
-     * smoothed discriminator dwell at its turning points (two to five levels 15-60 kHz apart in the 37 ms an FM park
-     * stores), and in so short a window analog FM cannot be excluded: the mask keeps the FSK reading and adds
-     * MOD_FM (a compatibility mask, as AFSK's). Not the symbol-synchronous levels (a template's rate made them).
-     * The same test in both cores. */
+    /* An FSK reading that no data clock explains, on a constant envelope (kappa <= 1.2) never keyed (no
+     * bursts: a programme on a carrier, not a pulsed source such as a microwave oven or DME): levels at least
+     * 12 kHz apart (wider than a narrowband channel's peak-to-peak deviation: paging's 9-9.6 kHz) and no blind rate
+     * r with the modulation index spacing / r within [0.2, 32] (data FSK: C4FM 0.25 .. POCSAG 512 Bd 17.6) that is
+     * not a discrete FM-audio line's own (fm_line_rate). A continuous programme waveform reads so: a wideband FM
+     * station's bass makes the smoothed discriminator dwell at its turning points (two to five levels 15-60 kHz
+     * apart in the 37 ms an FM park stores), and in so short a window analog FM cannot be excluded: the mask keeps
+     * the FSK reading and adds MOD_FM (a compatibility mask, as AFSK's). Not the symbol-synchronous levels (a
+     * template's rate made them). The same test in both cores. */
     SIGDET_MS_COLD static bool fsk_unclocked(const Result& F) {
         if (F.tone_src == 3 || F.ntones < 2 || !(F.shift_hz >= 12000.0f)) return false;
+        if (!(F.kappa > 0.0f && F.kappa <= 1.2f) || F.nbursts != 0) return false;
         for (int b = 0; b < F.nbaud; ++b) {
             const float r = F.baud[b].hz;
             if (r > 0.0f && F.shift_hz <= 32.0f * r && F.shift_hz >= 0.2f * r && !fm_line_rate(F, r)) return false;
