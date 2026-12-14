@@ -217,6 +217,7 @@ set(CPPSRC
 	database.cpp
 	gradient.cpp
 	event_m0.cpp
+	ui_stall_watch.cpp
 	file_reader.cpp
 	file.cpp
 	file_path.cpp

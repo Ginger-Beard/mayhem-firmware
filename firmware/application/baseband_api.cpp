@@ -31,6 +31,7 @@
 #include "portapack_persistent_memory.hpp"
 
 #include "core_control.hpp"
+#include "ui_stall_watch.h"
 
 /* Set true to enable check for baseband messages getting stuck.
  * This implies the baseband thread is not dequeuing and has probably stalled.
@@ -43,6 +44,10 @@ using namespace portapack;
 namespace baseband {
 
 static void send_message(const Message* const message) {
+#if defined(UIW_ON)
+    UIW_SITE(UIW_BBSEND);
+    uiw.bb_id = static_cast<uint16_t>(message->id);
+#endif
     // If message is only sent by this function via one thread, no need to check if
     // another message is present before setting new message.
     shared_memory.baseband_message = message;
@@ -51,12 +56,17 @@ static void send_message(const Message* const message) {
     if constexpr (check_for_message_hang) {
 #ifdef PRALINE
         /* Timeout: ~3 seconds at typical clock speeds */
-        auto count = 200'000'000u;
+        constexpr auto limit = 200'000'000u;
 #else
-        auto count = UINT32_MAX;
+        constexpr auto limit = UINT32_MAX;
 #endif
+        auto count = limit;
         while (shared_memory.baseband_message && --count)
             /* spin */;
+#if defined(UIW_ON)
+        uiw_bb_sent(static_cast<uint16_t>(message->id), limit - count, limit);
+        uiw.bb_id = 0;
+#endif
 
         if (count == 0)
 #ifdef PRALINE
@@ -566,6 +576,7 @@ void run_image(const spi_flash::image_tag_t image_tag, bool enforce_core_sync) {
     if (baseband_image_running) {
         chDbgPanic("BBRunning");
     }
+    UIW_SITE(UIW_BBRUN);
 
     creg::m4txevent::clear();
     shared_memory.clear_baseband_ready();
@@ -626,6 +637,7 @@ void shutdown() {
     if (!baseband_image_running) {
         return;
     }
+    UIW_SITE(UIW_BBSTOP);
 
     creg::m4txevent::disable();
 

@@ -31,6 +31,7 @@ extern "C" {
 
 #include <cstddef>
 #include <vector>
+#include "ui_stall_watch.h"
 
 static Thread* thread_usb_event = NULL;
 usb_serial_input_handler_t usb_serial_active_input_handler = nullptr;
@@ -158,6 +159,10 @@ void complete_host_to_device_transfer() {
 
                     if (ret == Q_FULL) {
                         chSysUnlock();
+#if defined(UIW_ON)
+                        UIW_SITE(UIW_USBQF);
+                        uiw.usbq_sleeps++;
+#endif
                         chThdSleepMilliseconds(1);  // wait for shell thread when buffer is full
                         chSysLock();
                     }

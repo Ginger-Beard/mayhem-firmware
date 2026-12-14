@@ -65,6 +65,7 @@ using namespace gpio_control;
 #include <string>
 #include <cstring>
 #include <libopencm3/lpc43xx/wwdt.h>
+#include "ui_stall_watch.h"
 
 #define SHELL_WA_SIZE THD_WA_SIZE(1024 * 3)
 #define palOutputPad(port, pad) (LPC_GPIO->DIR[(port)] |= 1 << (pad))
@@ -1437,6 +1438,14 @@ static void cmd_heapinfo(BaseSequentialStream* chp, int argc, char* argv[]) {
                  (unsigned)(ent[i][0] & 0x7FFFFFFFu), (unsigned)ent[i][1], (unsigned)ent[i][2]);
 }
 
+/* The stall watch's counters (test builds): bbinfo's second line, uiwd's first. */
+static void uiw_line(BaseSequentialStream* chp) {
+    chprintf(chp, "uiw: loops=%u stalls=%u recovered=%u max_gap_ms=%u gap_site=%s sd_wait_max_ms=%u sd_spin_max_ms=%u sd_slow=%u bb_max_spins=%u bb_max_id=%u bb_slow=%u usbq_sleeps=%u\r\n",
+             (unsigned)uiw.loops, (unsigned)uiw.stalls, (unsigned)uiw.recovered, (unsigned)uiw.max_gap_ms, uiw_site_name(uiw.max_gap_site),
+             (unsigned)uiw.sd_wait_max_ms, (unsigned)uiw.sd_spin_max_ms, (unsigned)uiw.sd_slow, (unsigned)uiw.bb_max_spins,
+             (unsigned)uiw.bb_max_id, (unsigned)uiw.bb_slow, (unsigned)uiw.usbq_sleeps);
+}
+
 /* bbinfo [strand | fix 0|1] (test builds): baseband image loads and stops since boot
  * (core_control.hpp M4LoadStats), whether the application queue's write lock is owned
  * now, its bytes queued and whether the running image reported its exit.
@@ -1458,6 +1467,21 @@ static void cmd_bbinfo(BaseSequentialStream* chp, int argc, char* argv[]) {
              (unsigned)s.loads, (unsigned)s.stale_locks, (unsigned)s.stops, (unsigned)s.late_stops, (unsigned)s.stop_timeouts,
              (unsigned)s.max_stop_ms, q.write_locked() ? "owned" : "free", (unsigned)q.len(), (unsigned)shared_memory.m4_exited,
              (unsigned)m4_reinit_queue, (unsigned)s.gw_reloads, (unsigned)s.gw_fails, (unsigned)s.gw_last_ms);
+    uiw_line(chp);
+}
+
+/* uiwd (test builds): the UI stall watch (ui_stall_watch.h), its counters and each site's longest stay (ms). */
+static void cmd_uiwd(BaseSequentialStream* chp, int argc, char* argv[]) {
+    (void)argv;
+    if (argc != 0) {
+        chprintf(chp, "usage: uiwd\r\n");
+        return;
+    }
+    uiw_line(chp);
+    chprintf(chp, "uiw_max_ms:");
+    for (uint8_t i = 1; i < UIW_COUNT; i++)
+        if (uiw.max_ms[i]) chprintf(chp, " %s=%u", uiw_site_name(i), (unsigned)uiw.max_ms[i]);
+    chprintf(chp, "\r\n");
 }
 #endif
 
@@ -1991,6 +2015,7 @@ static const ShellCommand commands[] = {
 #if defined(EXTAPP_DEBUG) && EXTAPP_DEBUG
     {"heapinfo", cmd_heapinfo},
     {"bbinfo", cmd_bbinfo},
+    {"uiwd", cmd_uiwd},
 #endif
     {"radioinfo", cmd_radioinfo},
 #if defined(PRALINE) && defined(EXTAPP_DEBUG) && EXTAPP_DEBUG

@@ -55,6 +55,7 @@ using namespace gpio_control;
 #include <array>
 
 #include "ui_navigation.hpp"
+#include "ui_stall_watch.h"
 
 static int delayed_error = 0;
 
@@ -145,8 +146,14 @@ EventDispatcher::EventDispatcher(
 }
 
 void EventDispatcher::run() {
+#if defined(UIW_ON)
+    uiw_start();
+#endif
     while (is_running) {
         const auto events = wait();
+#if defined(UIW_ON)
+        uiw_loop();
+#endif
         dispatch(events);
     }
 }
@@ -417,6 +424,7 @@ void EventDispatcher::dispatch(const eventmask_t events) {
 }
 
 void EventDispatcher::handle_application_queue() {
+    UIW_SITE(UIW_APPQ);
     shared_memory.application_queue.handle([](Message* const message) {
         message_map.send(message);
     });
@@ -429,12 +437,14 @@ void EventDispatcher::pump_application_queue() {
 }
 
 void EventDispatcher::handle_local_queue() {
+    UIW_SITE(UIW_LOCQ);
     shared_memory.app_local_queue.handle([](Message* const message) {
         message_map.send(message);
     });
 }
 
 void EventDispatcher::handle_rtc_tick() {
+    UIW_SITE(UIW_RTC);
     sd_card::poll_inserted();
 
     const auto backlight_timer = portapack::persistent_memory::config_backlight_timer();
@@ -451,15 +461,19 @@ void EventDispatcher::handle_rtc_tick() {
 }
 
 void EventDispatcher::handle_usb() {
+    UIW_SITE(UIW_USB);
     portapack::usb_serial.dispatch();
 }
 
 void EventDispatcher::handle_usb_transfer() {
+    UIW_SITE(UIW_USBX);
     portapack::usb_serial.dispatch_transfer();
 }
 
 void EventDispatcher::handle_shell() {
+    UIW_SITE(UIW_SHELL);
     if (waiting_for_shellmode) {
+        UIW_SITE(UIW_SHPARK);
         waiting_for_shellmode = false;
         shellmode_active = true;
         while (shellmode_active) {
@@ -557,6 +571,7 @@ ui::Widget* EventDispatcher::getFocusedWidget() {
 }
 
 void EventDispatcher::handle_lcd_frame_sync(bool screen_on) {
+    UIW_SITE(UIW_FRAME);
     bool waiting_for_frame = this->waiting_for_frame;
 
     DisplayFrameSyncMessage message;  // send framesync msg all the time, bc some apps relay on it
@@ -594,6 +609,7 @@ void EventDispatcher::exit_shell_working_mode() {
 }
 
 void EventDispatcher::handle_switches() {
+    UIW_SITE(UIW_KEYS);
     // Without the chord gestures (off by default, and while a game or the keyboard is
     // open) the keys are handled as they always were, and nothing more is done.
     if (chords_suppressed || !portapack::persistent_memory::chord_gestures()) {
@@ -764,6 +780,7 @@ void EventDispatcher::handle_switches_chords() {
 }
 
 void EventDispatcher::handle_encoder() {
+    UIW_SITE(UIW_INPUT);
     portapack::bl_tick_counter = 0;
 
     if (EventDispatcher::display_sleep) {
@@ -783,6 +800,7 @@ void EventDispatcher::handle_encoder() {
 }
 
 void EventDispatcher::handle_touch() {
+    UIW_SITE(UIW_INPUT);
     portapack::bl_tick_counter = 0;
 
     touch_manager.feed(get_touch_frame());

@@ -42,6 +42,7 @@
 #include "apps/ui_freqman.hpp"
 #include "ui_textentry.hpp"
 #include "debug.hpp"
+#include "ui_stall_watch.h"
 
 #include <cstring>
 #include <new>
@@ -991,6 +992,7 @@ __attribute__((noinline)) void SignatureDetectView::stop_line(const char* why) {
  * log_tick() within kLogSyncMs. Without an open file (error, not open yet)
  * the row is counted as lost. */
 void SignatureDetectView::log_line(const char* line) {
+    UIW_SITE(UIW_SD_LOG);
     if (!log_) {
         if (log_on()) log_lost_++;
         return;
@@ -1022,6 +1024,7 @@ void SignatureDetectView::log_line(const char* line) {
 
 /* Once a second: sync, rollover, retry after an error. */
 void SignatureDetectView::log_tick() {
+    UIW_SITE(UIW_SD_LOGTK);
     const uint32_t ms = chTimeNow();
     if (log_ && log_dirty_ && ms - log_sync_ms_ >= kLogSyncMs) {
         log_sync_ms_ = ms;
@@ -1257,6 +1260,7 @@ uint8_t SignatureDetectView::next_band(bool advance) {
  * their checks. A DJI DroneID dwell (15.36 Msps) cuts in at any boundary
  * when due; after it the cycle goes on from the phase before it. */
 void SignatureDetectView::next_phase(bool may_park) {
+    UIW_SITE(UIW_SD_PHASE);
     using Next = PhasePick;
     constexpr Next PAT = PhasePick::PAT, SWEEP = PhasePick::SWEEP, WIFI = PhasePick::WIFI, DID = PhasePick::DID, ZW = PhasePick::ZW;
     bool hum = false; /* the scan's hum check takes the sweep's turn */
@@ -1334,6 +1338,7 @@ void SignatureDetectView::next_phase(bool may_park) {
  * dwell: tracks; pattern dwell: the scan's verdict; DroneID: the detector
  * stops before any rate switch). The fox hunt view's pause has nothing to end. */
 void SignatureDetectView::end_phase() {
+    UIW_SITE(UIW_SD_DWELL);
     const uint8_t prev = phase_band_;
     const systime_t now = chTimeNow();
     const uint16_t dt = now - phase_t0_;
@@ -2139,6 +2144,7 @@ void SignatureDetectView::usb_drain() {
 }
 
 void SignatureDetectView::on_slice(const SpecAnSliceMessage& message) {
+    UIW_SITE(UIW_SD_SWEEP);
     slice_rx_++;
     if (!sweeping() || !sweep_ || !sweep_->sweeping()) return; /* late reply */
     const int16_t* const src = sweep_->accept(message);
@@ -2531,6 +2537,7 @@ void SignatureDetectView::wifi_raw_line(const SignatureDetectWifiMessage& messag
 #endif
 
 void SignatureDetectView::on_stats(const SignatureDetectStatsMessage& message) {
+    UIW_SITE(UIW_SD_MSG);
     /* The lent RAM, zeroed once (as PSDT's .bss used to be at its start):
      * it now outlives the images, and before this app it was another app's.
      * An image switch keeps it, and its address. */
@@ -2874,6 +2881,7 @@ const char* SignatureDetectView::sd_root() const {
 }
 
 void SignatureDetectView::scan_classes() {
+    UIW_SITE(UIW_SD_CLASS);
     sig_scan_pending_ = false;
     {
         static constexpr char kNew[] = "/SIGDET/SIGS", kOld[] = "/DRONEDET/SIGS";
@@ -2964,6 +2972,7 @@ void SignatureDetectView::select_class(size_t index) {
  * scan engine and the raster channels that also live there belong to the
  * class being replaced. */
 void SignatureDetectView::load_class() {
+    UIW_SITE(UIW_SD_CLASS);
     static_assert(sizeof(SigParser) <= SignatureDetectStatsMessage::kScratchMap, "SigParser: the map's part");
     SigMemory& m = *sig_mem_;
     if (scan_) scan_memory(false, Tracker::DROP_CLASS);
@@ -4558,6 +4567,7 @@ bool SignatureDetectView::fox_image_ok() const {
  * caller configures the new image (the fox hunt view's retune, or the
  * cycle's next dwell). */
 void SignatureDetectView::switch_image(bool fox) {
+    UIW_SITE(UIW_SD_IMG);
 #if SIGDET_DEBUG
     if (meas_image_) { /* PSDX is loaded: whichever image is asked for loads */
         meas_image_ = false;
@@ -4647,6 +4657,7 @@ bool SignatureDetectView::gw_due(systime_t now) const {
  * timed loads for the session. The learnt pairs stay (they were learnt on a healthy receiver);
  * their IMAGE runs start again. From UI event context only (as switch_image). */
 void SignatureDetectView::gw_restart() {
+    UIW_SITE(UIW_SD_GW);
     if (sweep_) sweep_->stop();
     const systime_t t0 = chTimeNow();
     baseband::shutdown();
@@ -4762,6 +4773,7 @@ bool SignatureDetectView::vfy_due_now() {
  * when the result is in (end_verify), or after kVfyTimeoutMs. The dwell
  * before it has ended (next_phase). */
 void SignatureDetectView::start_verify() {
+    UIW_SITE(UIW_SD_VFY0);
     VfyEntry* x = vfy_.pick(now_s());
     if (!x) return;
     const NbRule& r = sig_mem_->cls.nb[x->rule];
@@ -4782,6 +4794,7 @@ void SignatureDetectView::start_verify() {
 /* The park's result (or none: cut short by a gain change or the timeout):
  * the row's entry and label, a VFY row; then PSDT again and the cycle. */
 void SignatureDetectView::end_verify() {
+    UIW_SITE(UIW_SD_VFY1);
     switch_image(false);
     const uint32_t ms = chTimeNow() - phase_t0_; /* both switches and the park */
     vfy_end_ms_ = uptime_ms();
@@ -4856,6 +4869,7 @@ void SignatureDetectView::vfy_apply(const VfyEntry& x, bool dropped) {
 
 /* The park's result from PSDM (its tag: a stale one is not this park's). */
 void SignatureDetectView::on_verify(const SignatureDetectVerifyMessage& message) {
+    UIW_SITE(UIW_SD_MSG);
     if (phase_band_ != kVfy || message.tag != vfy_tag_) return;
     vfy_rep_ = message.report;
     vfy_cycles_ = message.cycles;
@@ -4879,6 +4893,7 @@ bool SignatureDetectView::measure_image_ok() const {
 
 /* As switch_image(), from UI event context only. */
 void SignatureDetectView::switch_measure_image() {
+    UIW_SITE(UIW_SD_IMG);
     baseband::shutdown();
     baseband::run_image(spi_flash::image_tag_sigdet_measure);
     meas_image_ = true;
@@ -5017,6 +5032,7 @@ void SignatureDetectView::meas_art(uint64_t park_hz) {
  * list, the slot map; the file is opened and closed here (per park: a new file on the card is read
  * at the next park). width_hz: the finder's width (the NB rule's). */
 __attribute__((noinline)) void SignatureDetectView::meas_confirm(uint32_t width_hz) {
+    UIW_SITE(UIW_SD_RCONF);
     namespace rl = sigdet::rules;
     MeasPark& m = *meas_;
     m.rules_st = kRsNoFile;
@@ -5064,6 +5080,7 @@ __attribute__((noinline)) void SignatureDetectView::meas_confirm(uint32_t width_
 /* The vector against the rules covering the park (end_measure only: the file opened, every rule
  * of the zone streamed through the row buffer, closed). The best two verdicts stay in the block. */
 __attribute__((noinline)) void SignatureDetectView::meas_match() {
+    UIW_SITE(UIW_SD_RMATCH);
     namespace rl = sigdet::rules;
     MeasPark& m = *meas_;
     m.mst = kMstNone;
@@ -5117,6 +5134,7 @@ __attribute__((noinline)) void SignatureDetectView::meas_match() {
  * untested SYNC template could still name, their templates (sigdet_rules.hpp build_sync_pass) go to the M4, which
  * slices them over the park's store (no second park). true: asked, the answer ends the phase (end_measure again). */
 __attribute__((noinline)) bool SignatureDetectView::meas_sync_pass() {
+    UIW_SITE(UIW_SD_RSYNC);
     namespace rl = sigdet::rules;
     MeasPark& m = *meas_;
     m.spass = 0;
@@ -5166,6 +5184,7 @@ void SignatureDetectView::meas_show() {
 }
 
 void SignatureDetectView::start_measure(uint32_t f_khz, uint8_t rule, uint8_t chan) {
+    UIW_SITE(UIW_SD_MEAS0);
     const NbRule& r = sig_mem_->cls.nb[rule];
     MeasPark& m = *meas_;
     m.tag++;
@@ -5210,6 +5229,7 @@ void SignatureDetectView::start_measure(uint32_t f_khz, uint8_t rule, uint8_t ch
 }
 
 void SignatureDetectView::on_measure(const SignatureDetectMeasureMessage& message) {
+    UIW_SITE(UIW_SD_MSG);
     if (phase_band_ != kMeas || !meas_) return;
     if (message.sync_pass) { /* the extra SYNC pass's answer */
         if (meas_->spass == 1 && message.sync.tag == meas_->sreq.tag) {
@@ -5238,6 +5258,7 @@ void SignatureDetectView::on_measure(const SignatureDetectMeasureMessage& messag
 /* The park is over (the vector is in, or the dwell ran out): a re-park when the M4 asks for one (no
  * match: the vector is a locate-only one), else the rules on the vector, the MEAS rows, the label. */
 void SignatureDetectView::end_measure() {
+    UIW_SITE(UIW_SD_MEAS1);
     if (meas_ && meas_->done && meas_->repark_r && !meas_->reparks && meas_on_) {
         repark_measure();
         return;
