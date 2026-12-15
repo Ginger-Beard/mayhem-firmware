@@ -35,8 +35,10 @@ extern void draw_guru_meditation(uint8_t, const char*);
 extern void draw_guru_meditation(uint8_t, const char*, struct extctx*, uint32_t);
 #if defined(EXTAPP_DEBUG) && EXTAPP_DEBUG
 /* Test builds: an M0 panic whose screen carries text lines under the hint (line(i, buf, n)
- * fills line i, false after the last). Interrupts off, never returns. */
-[[noreturn]] extern void guru_with_lines(const char* hint, bool (*line)(int i, char* buf, size_t n));
+ * fills line i, false after the last). The screen is drawn with interrupts on (from the UI
+ * thread), then then() runs (may be null; e.g. a card write that may never return), then
+ * interrupts go off and the M0 halts as port_halt does. Never returns. hint must outlive it. */
+[[noreturn]] extern void guru_with_lines(const char* hint, bool (*line)(int i, char* buf, size_t n), void (*then)());
 #endif
 
 extern uint32_t __process_stack_base__;

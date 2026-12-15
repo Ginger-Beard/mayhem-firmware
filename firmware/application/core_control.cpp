@@ -157,8 +157,12 @@ bool m4_init(const spi_flash::image_tag_t image_tag, const memory::region_t to, 
 #if defined(EXTAPP_DEBUG) && EXTAPP_DEBUG
             const systime_t t0 = chTimeNow();
             const uint8_t* const end = unlz4_end(src, dst, chunk->compressed_data_size);
-            if (to.base() == memory::map::m4_code.base()) diag_after_load(image_tag, end - static_cast<const uint8_t*>(dst), t0);
-            diag_before_reset();
+            if (to.base() == memory::map::m4_code.base()) {
+                diag_after_load(image_tag, end - static_cast<const uint8_t*>(dst), t0);
+                /* only for an image in m4_code: on the HackRF One the shared memory is the top of
+                 * local SRAM 0, which the HackRF mode image (m4_code_hackrf) is loaded over */
+                diag_before_reset();
+            }
 #else
             unlz4_len(src, dst, chunk->compressed_data_size);
 #endif

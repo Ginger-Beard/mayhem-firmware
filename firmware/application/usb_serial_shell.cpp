@@ -1438,11 +1438,10 @@ static void cmd_heapinfo(BaseSequentialStream* chp, int argc, char* argv[]) {
                  (unsigned)(ent[i][0] & 0x7FFFFFFFu), (unsigned)ent[i][1], (unsigned)ent[i][2]);
 }
 
-/* The stall watch's counters (test builds): bbinfo's second line, uiwd's first. */
+/* The UI site breadcrumb's counters (test builds): bbinfo's second line, uiwd's first. */
 static void uiw_line(BaseSequentialStream* chp) {
-    chprintf(chp, "uiw: loops=%u stalls=%u recovered=%u max_gap_ms=%u gap_site=%s sd_wait_max_ms=%u sd_spin_max_ms=%u sd_slow=%u bb_max_spins=%u bb_max_id=%u bb_slow=%u usbq_sleeps=%u\r\n",
-             (unsigned)uiw.loops, (unsigned)uiw.stalls, (unsigned)uiw.recovered, (unsigned)uiw.max_gap_ms, uiw_site_name(uiw.max_gap_site),
-             (unsigned)uiw.sd_wait_max_ms, (unsigned)uiw.sd_spin_max_ms, (unsigned)uiw.sd_slow, (unsigned)uiw.bb_max_spins,
+    chprintf(chp, "uiw: loops=%u max_gap_ms=%u gap_site=%s bb_max_spins=%u bb_max_id=%u bb_slow=%u usbq_sleeps=%u\r\n",
+             (unsigned)uiw.loops, (unsigned)uiw.max_gap_ms, uiw_site_name(uiw.max_gap_site), (unsigned)uiw.bb_max_spins,
              (unsigned)uiw.bb_max_id, (unsigned)uiw.bb_slow, (unsigned)uiw.usbq_sleeps);
 }
 
@@ -1483,7 +1482,7 @@ static void cmd_bbinfo(BaseSequentialStream* chp, int argc, char* argv[]) {
              (unsigned)d.max_ms[3], (unsigned)d.late, (unsigned)d.sum_bad, (unsigned)d.stop_ms, (unsigned)d.load_ms);
 }
 
-/* uiwd (test builds): the UI stall watch (ui_stall_watch.h), its counters and each site's longest stay (ms). */
+/* uiwd (test builds): the UI site breadcrumb (ui_stall_watch.h), its counters and each site's longest stay (ms). */
 static void cmd_uiwd(BaseSequentialStream* chp, int argc, char* argv[]) {
     (void)argv;
     if (argc != 0) {

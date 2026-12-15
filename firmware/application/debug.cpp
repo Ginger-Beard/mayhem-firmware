@@ -131,21 +131,24 @@ void draw_guru_meditation(uint8_t source, const char* hint, struct extctx* ctxp,
 }
 
 #if defined(EXTAPP_DEBUG) && EXTAPP_DEBUG
-void guru_with_lines(const char* hint, bool (*line)(int i, char* buf, size_t n)) {
-    port_disable();
+void guru_with_lines(const char* hint, bool (*line)(int i, char* buf, size_t n), void (*then)()) {
+    /* Drawn with interrupts on, from the calling thread (the UI thread: no other thread draws). */
     dbg_panic_msg = hint;
     if (!error_shown) {
-        error_shown = true;
+        error_shown = true; /* a panic from now on (another thread, then()) leaves this screen as it is */
         draw_guru_meditation_header(CORTEX_M0, hint);
         Painter painter;
         const Style style{ui::font::fixed_5x8, Theme::getInstance()->fg_red->background, Color::white()};
-        char buf[46]; /* 45 characters of the 5x8 font inside the frame */
+        char buf[47]; /* 46 characters of the 5x8 font from x 10 (over the right border's edge) */
         for (int i = 0; i < 21; i++) {
             buf[0] = 0;
             if (!line(i, buf, sizeof(buf))) break;
-            painter.draw_string({12, 76 + i * 10}, style, std::string_view{buf});
+            painter.draw_string({10, 76 + i * 10}, style, std::string_view{buf});
         }
     }
+    /* What may not return (a card write) only after the screen is complete. */
+    if (then) then();
+    port_disable();
     runtime_error(CORTEX_M0);
     while (true) {
     }

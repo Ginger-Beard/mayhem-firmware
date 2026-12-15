@@ -22,27 +22,21 @@
 #ifndef __UI_STALL_WATCH_H__
 #define __UI_STALL_WATCH_H__
 
-/* The UI thread's stall watch: test builds (EXTAPP_DEBUG) only; a release
+/* The UI thread's site breadcrumb: test builds (EXTAPP_DEBUG) only; a release
  * build compiles none of it (the macros below are empty).
  *
- * The USB shell's input reaches the shell only through the UI thread's event
- * loop, so a UI thread that stops turning looks like "the device stopped
- * reading its shell" with USB still enumerated, and leaves the app's last
- * frame on the screen. This names such a stall:
- * - a site stack: the UI thread marks where it is (UIW_SITE: the event
- *   loop's handlers, the baseband message spin, and an app's own steps), with
- *   a ring of the last site entries and each site's longest stay;
- * - the waits that have no timeout, stamped while they wait: the SD driver's
- *   sleep for a transfer's end and its command spins (any thread), the
- *   baseband message spin;
- * - a watchdog that is no thread: a virtual timer (SysTick, interrupt
- *   context) that notices the event loop has not turned for kStallMs while
- *   the UI thread is not idle, and then draws on the screen what it sees:
- *   the site stack, the stamped waits, the UI thread's state and program
- *   counter (or the code addresses on its stack), the CPU time each thread
- *   took meanwhile, the UI stack's low-water. It never recovers anything.
- *   The shell's bbinfo / uiwd print the counters (near misses) while the
- *   device still answers. */
+ * The UI thread marks where it is (UIW_SITE: the event loop's handlers, the
+ * baseband message spin, image stops and starts, and an app's own steps): a
+ * site stack, a ring of the last site entries, each site's longest stay, the
+ * longest event loop gap, and the baseband message spin's maximum. The
+ * baseband sync-fail screen (baseband_api.cpp) prints the stack and the ring;
+ * the shell's bbinfo / uiwd print the counters.
+ *
+ * Passive only: plain loads and stores from the UI thread's own context
+ * (uiw_push / uiw_pop do nothing on any other thread), reads of currp and the
+ * system time, no kernel call, no lock, no timer, no interrupt-context code,
+ * no drawing. (The v19/v20 watchdog, a virtual timer that drew on the screen
+ * from interrupt context, and its SD driver stamps were removed in v21.) */
 
 #if defined(EXTAPP_DEBUG) && EXTAPP_DEBUG
 #define UIW_ON 1
@@ -104,22 +98,15 @@ typedef struct {
     uint8_t ring[UIW_RING];   /* the last site entries */
     uint32_t ring_t[UIW_RING];
     uint16_t max_ms[UIW_COUNT]; /* each site's longest stay (inner sites included) */
-    /* the SD driver (sdc_lld.c): 0 = not waiting, else the start time | 1 */
-    volatile uint32_t sd_wait_t; /* asleep for a data transfer's end */
-    void* volatile sd_wait_thd;
-    volatile uint32_t sd_spin_t; /* in a command spin (accepted / done) */
-    void* volatile sd_spin_thd;
-    uint32_t sd_wait_max_ms, sd_spin_max_ms, sd_slow; /* sd_slow: waits or spins of 500 ms or more */
     /* the baseband message spin (baseband_api.cpp) */
     volatile uint16_t bb_id; /* the message being sent (0: none) */
     uint16_t bb_max_id;
     uint32_t bb_max_spins, bb_slow; /* bb_slow: sends that spun 1/16 of the limit or more */
     /* the shell's input queue full (usb_serial_host_to_device.cpp) */
     uint32_t usbq_sleeps;
-    /* the watchdog */
-    uint32_t stalls, recovered, max_gap_ms;
-    uint8_t max_gap_site; /* the innermost site at the longest gap seen */
-    volatile uint8_t quiet; /* set: another diagnostic screen is up (baseband_api.cpp), draw nothing */
+    /* the event loop */
+    uint32_t max_gap_ms;  /* the longest time between two turns (its event wait included) */
+    uint8_t max_gap_site; /* the site that took most of that turn */
 } uiw_state_t;
 
 extern uiw_state_t uiw;
@@ -127,9 +114,7 @@ extern uiw_state_t uiw;
 void uiw_push(uint8_t site); /* the UI thread only (no effect on any other) */
 void uiw_pop(void);
 void uiw_loop(void);         /* the event loop turned */
-void uiw_start(void);        /* from the UI thread, once: the watchdog's timer */
-void uiw_sd_wait(int begin); /* sdc_lld.c: may be called with the kernel locked */
-void uiw_sd_spin(int begin);
+void uiw_start(void);        /* from the UI thread, once: records which thread it is (a plain store) */
 void uiw_bb_sent(uint16_t id, uint32_t spins, uint32_t limit);
 const char* uiw_site_name(uint8_t site);
 

@@ -36,8 +36,6 @@
 #include "debug.hpp"
 #include "file.hpp"
 #include "portapack.hpp"
-#include "ui_painter.hpp"
-#include "ui/ui_font_fixed_5x8.hpp"
 #endif
 
 /* Set true to enable check for baseband messages getting stuck.
@@ -619,7 +617,7 @@ struct SyncRec {
     uint8_t depth, stk[UIW_DEPTH];
     uint8_t ring[UIW_RING];
     uint32_t ring_age[UIW_RING];
-    uint32_t loops, max_gap, stalls;
+    uint32_t loops, max_gap;
     uint8_t gap_site;
 };
 
@@ -686,7 +684,6 @@ void take(SyncRec& r, const SyncSample& a, uint32_t ms, uint32_t sleeps, bool fa
     r.loops = uiw.loops;
     r.max_gap = uiw.max_gap_ms;
     r.gap_site = uiw.max_gap_site;
-    r.stalls = uiw.stalls;
 }
 
 /* A line without the heap. */
@@ -734,7 +731,7 @@ struct W {
     }
     W& sum(uint8_t st) { return s(st == 0 ? "-" : st == 1 ? "ok" : "BAD"); }
     W& smp(const SyncSample& a) {
-        return s("@").u(a.at_ms).s(" stg").u(a.stage).s(" rdy").u(a.ready).s(" str").x(a.marker).s(" lp").u(a.loops).s(" x").u(a.xfr).s(" w").u(a.waits);
+        return s("@").u(a.at_ms).s(" stg").u(a.stage).s(" rdy").u(a.ready).s(" str").u(a.marker).s(" lp").u(a.loops).s(" x").u(a.xfr).s(" w").u(a.waits);
     }
 };
 
@@ -802,7 +799,7 @@ bool rec_line(const SyncRec& r, int i, char* buf, size_t n) {
                 if (r.ring[j]) w.s(uiw_site_name(r.ring[j])).c('-').ms(r.ring_age[j]).c(' ');
             break;
         case 16:
-            w.s("uiw loops ").u(r.loops).s(" gap ").u(r.max_gap).s("ms ").s(uiw_site_name(r.gap_site)).s(" stalls ").u(r.stalls);
+            w.s("uiw loops ").u(r.loops).s(" gap ").u(r.max_gap).s("ms ").s(uiw_site_name(r.gap_site));
             break;
         default:
             return false;
@@ -814,8 +811,14 @@ bool fatal_line(int i, char* buf, size_t n) {
     return rec_line(g_rec, i, buf, n);
 }
 
+void write_rec(const SyncRec& r);
+void fatal_write() {
+    write_rec(g_rec);
+}
+
 /* The record appended to /LOGS/BBSYNC.TXT (interrupts on; the card may be what failed: the
- * screen is drawn first). */
+ * screen is drawn before this, and nothing after this draws: a write that never returns leaves
+ * the screen as it is; a FatFs volume grant times out after 1 s). */
 void write_rec(const SyncRec& r) {
     void* m = chHeapAlloc(nullptr, sizeof(File));
     if (!m) return;
@@ -865,20 +868,11 @@ void sync_wait() {
         }
         return;
     }
-    uiw.quiet = 1; /* the stall watch draws nothing over this */
     take(g_rec, a, ms, sleeps, true);
-    char hint[16];
+    static char hint[16]; /* dbg_panic_msg keeps pointing at it */
     W{hint, sizeof(hint)}.s("Sync Fail ").tag(g_rec.tag);
-    {
-        /* the lines now (interrupts on), in case the card write below never returns */
-        ui::Painter painter;
-        const ui::Style style{ui::font::fixed_5x8, ui::Color::black(), ui::Color::white()};
-        painter.fill_rectangle({0, 60, portapack::display.width(), 240}, ui::Color::black());
-        char b[46];
-        for (int i = 0; fatal_line(i, b, sizeof(b)); i++) painter.draw_string({12, 76 + i * 10}, style, std::string_view{b});
-    }
-    write_rec(g_rec);
-    guru_with_lines(hint, fatal_line);
+    /* the screen first (interrupts on), then the card (fatal_write), then the halt */
+    guru_with_lines(hint, fatal_line, fatal_write);
 }
 
 }  // namespace

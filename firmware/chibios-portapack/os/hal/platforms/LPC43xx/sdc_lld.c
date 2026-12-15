@@ -26,17 +26,6 @@
 #include "ch.h"
 #include "hal.h"
 
-/* Test builds: the stall watch stamps the waits below that have no timeout
- * (application/ui_stall_watch.h); a release build has none of it. */
-#if defined(EXTAPP_DEBUG) && EXTAPP_DEBUG
-#include "ui_stall_watch.h"
-#define SDC_WATCH_WAIT(begin) uiw_sd_wait(begin)
-#define SDC_WATCH_SPIN(begin) uiw_sd_spin(begin)
-#else
-#define SDC_WATCH_WAIT(begin)
-#define SDC_WATCH_SPIN(begin)
-#endif
-
 #if HAL_USE_SDC || defined(__DOXYGEN__)
 
 /*===========================================================================*/
@@ -81,10 +70,8 @@ static void sdio_status_command_done_clear(void) {
 }
 
 static void sdio_wait_for_command_done(void) {
-    SDC_WATCH_SPIN(1);
     while (!sdio_status_command_done())
         ;
-    SDC_WATCH_SPIN(0);
     sdio_status_command_done_clear();
 }
 
@@ -167,10 +154,8 @@ static void sdio_interrupts_clear(void) {
 }
 
 static void sdio_wait_for_command_accepted(void) {
-    SDC_WATCH_SPIN(1);
     while (LPC_SDMMC->CMD & (1U << 31))
         ;
-    SDC_WATCH_SPIN(0);
 }
 
 static void sdio_update_clock_registers_only(void) {
@@ -326,9 +311,7 @@ static bool_t sdc_lld_wait_transaction_end(SDCDriver* sdcp, uint32_t n, uint32_t
         chDbgAssert(sdcp->thread == NULL,
                     "sdc_lld_start_data_transaction(), #1", "not NULL");
         sdcp->thread = chThdSelf();
-        SDC_WATCH_WAIT(1);
         chSchGoSleepS(THD_STATE_SUSPENDED);
-        SDC_WATCH_WAIT(0);
         chDbgAssert(sdcp->thread == NULL,
                     "sdc_lld_start_data_transaction(), #2", "not NULL");
     }
