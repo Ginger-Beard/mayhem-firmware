@@ -100,6 +100,7 @@ bool_t _sdc_wait_for_transfer_state(SDCDriver *sdcp) {
     SDC_STAMP(p_->sds_spin = UIW_SDS_TSTATE; p_->sd_r1 = resp[0]; p_->sd_polls++);
     switch (MMCSD_R1_STS(resp[0])) {
     case MMCSD_STS_TRAN:
+      SDC_STAMP(p_->sds_spin = UIW_SDS_NONE);
       return CH_SUCCESS;
     case MMCSD_STS_DATA:
     case MMCSD_STS_RCV:
@@ -111,6 +112,7 @@ bool_t _sdc_wait_for_transfer_state(SDCDriver *sdcp) {
     default:
       /* The card should have been initialized so any other state is not
          valid and is reported as an error.*/
+      SDC_STAMP(p_->sds_spin = UIW_SDS_NONE);
       return CH_FAILED;
     }
   }
