@@ -39,13 +39,13 @@ extern RTCDriver RTCD1;
 /*-----------------------------------------------------------------------*/
 /* Get Drive Status                                                      */
 /* Test builds (v23): a plain-store stamp into the stall record (application/ui_stall_watch.h) when the
- * driver is found not ready (another thread's transfer in progress: this check runs before FatFs's lock).
+ * driver is found busy (another thread's transfer in progress: this check runs before FatFs's lock).
  * Behaviour unchanged; release builds: none. */
 #if defined(EXTAPP_DEBUG) && EXTAPP_DEBUG
 #include "ui_stall_watch.h"
 #define DS_STAMP(stmt) UIW_PR(stmt)
 #else
-#define DS_STAMP(stmt)
+#define DS_STAMP(stmt) do { } while (0)
 #endif
 
 /*-----------------------------------------------------------------------*/
@@ -67,17 +67,23 @@ DSTATUS disk_status (
       stat |= STA_PROTECT;
     return stat;
 #else
-  case SDC:
+  case SDC: {
     stat = 0;
-    /* It is initialized externally, just reads the status.*/
-    if (blkGetDriverState(&SDCD1) != BLK_READY) {
+    /* It is initialized externally, just reads the status. Not initialised means not
+       connected (below BLK_READY). BLK_READING / BLK_WRITING / BLK_SYNCING only mean that
+       another thread's transfer is in progress: FatFs calls this from validate() before it
+       takes its volume lock, so reporting those as STA_NOINIT failed that thread's call with
+       FR_INVALID_OBJECT whenever two threads used the card (the shell's file write while an
+       app logged), instead of letting it wait for the lock. */
+    const blkstate_t state = blkGetDriverState(&SDCD1);
+    if (state < BLK_READY)
       stat |= STA_NOINIT;
-      DS_STAMP(p_->ds_noinit++; p_->ds_thr = (uint32_t)chThdSelf(); p_->ds_state = blkGetDriverState(&SDCD1);
-               p_->ds_t = chTimeNow());
-    }
+    else if (state != BLK_READY)
+      DS_STAMP(p_->ds_noinit++; p_->ds_thr = (uint32_t)chThdSelf(); p_->ds_state = state; p_->ds_t = chTimeNow());
     if (sdcIsWriteProtected(&SDCD1))
       stat |= STA_PROTECT;
     return stat;
+  }
 #endif
   }
   return STA_NOINIT;
