@@ -38,6 +38,16 @@ extern RTCDriver RTCD1;
 
 /*-----------------------------------------------------------------------*/
 /* Get Drive Status                                                      */
+/* Test builds (v23): a plain-store stamp into the stall record (application/ui_stall_watch.h) when the
+ * driver is found not ready (another thread's transfer in progress: this check runs before FatFs's lock).
+ * Behaviour unchanged; release builds: none. */
+#if defined(EXTAPP_DEBUG) && EXTAPP_DEBUG
+#include "ui_stall_watch.h"
+#define DS_STAMP(stmt) UIW_PR(stmt)
+#else
+#define DS_STAMP(stmt)
+#endif
+
 /*-----------------------------------------------------------------------*/
 
 DSTATUS disk_status (
@@ -60,8 +70,11 @@ DSTATUS disk_status (
   case SDC:
     stat = 0;
     /* It is initialized externally, just reads the status.*/
-    if (blkGetDriverState(&SDCD1) != BLK_READY)
+    if (blkGetDriverState(&SDCD1) != BLK_READY) {
       stat |= STA_NOINIT;
+      DS_STAMP(p_->ds_noinit++; p_->ds_thr = (uint32_t)chThdSelf(); p_->ds_state = blkGetDriverState(&SDCD1);
+               p_->ds_t = chTimeNow());
+    }
     if (sdcIsWriteProtected(&SDCD1))
       stat |= STA_PROTECT;
     return stat;

@@ -116,7 +116,7 @@ typedef struct {
  * previous run's record and the other one is cleared and written from then on. Elsewhere it is
  * plain .bss (no persistence). Every writer is a plain store into it; nothing reads it back but
  * the shell (uiwp, bbinfo's uwp: line) and uiw_boot. */
-#define UIW_STK_WORDS 24
+#define UIW_STK_WORDS 16
 enum { /* the shell's fwb stage (usb_serial_shell_filesystem.cpp) */
        UIW_FWB_IDLE = 0,
        UIW_FWB_READ,  /* waiting for the host's bytes (the shell's input queue) */
@@ -158,6 +158,16 @@ typedef struct {
     uint32_t cd_changes; /* card detect changes (sd_card.cpp) */
     /* the last failed block read / write (sdc_lld_error_cleanup): RINTSTS and IDSTS then, its size, when */
     uint32_t sd_fail_rint, sd_fail_idsts, sd_fail_n, sd_fail_t;
+    /* v23: FatFs disk_status found the driver not ready (another thread's transfer in progress): count, the
+     * caller, the driver state then, when; the shell fwb's last File::write error (FatFs code) and when */
+    uint32_t ds_noinit, ds_thr, ds_state, ds_t;
+    uint32_t fwb_err, fwb_err_t;
+    /* v23: the M0 halt (port_halt, HardFault): 1 port_halt / 2 hard fault; the panic message pointer (resolve
+     * against the ELF), IPSR (0: thread, else exception number), the current thread, the kernel debug counters,
+     * the return address, sp and 32 words above it, the PSP frame's pc / lr, how far the screen got */
+    uint32_t halt_kind, halt_msg, halt_ipsr, halt_thr, halt_isr_cnt, halt_lock_cnt, halt_ra, halt_sp, halt_t;
+    uint32_t halt_psp, halt_psp_pc, halt_psp_lr, halt_draw;
+    uint32_t halt_stk[24];
     uint32_t ui_thr, sh_thr; /* the two threads' addresses (to read ff_owner / sd_thr with) */
     uint32_t end_magic;
 } uiw_persist_t;
@@ -178,6 +188,8 @@ extern volatile uint8_t uiw_pr_on;     /* 1 once uiw_boot has run: no writer sto
 void uiw_boot(void);  /* main()'s first statement: keeps the previous record, clears this run's */
 void uiw_tick(void);  /* the system tick hook (chconf.h): plain loads and stores only */
 void uiw_shell_thread(void* tp, uint32_t wa_size); /* the shell thread and its working area size */
+void uiw_halt(uint32_t kind, const void* msg, uint32_t ra); /* the M0 halt (interrupts off): plain stores */
+void uiw_halt_draw(uint32_t stage); /* how far the halt screen got */
 void uiw_push(uint8_t site); /* the UI thread only (no effect on any other) */
 void uiw_pop(void);
 void uiw_loop(void);         /* the event loop turned */

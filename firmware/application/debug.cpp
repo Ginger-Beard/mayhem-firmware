@@ -22,6 +22,7 @@
  */
 
 #include "debug.hpp"
+#include "ui_stall_watch.h"
 
 #include <ch.h>
 #include <hal.h>
@@ -60,6 +61,9 @@ static bool error_shown = false;
 uint32_t fault_address{0};
 
 void draw_guru_meditation_header(uint8_t source, const char* hint) {
+#if defined(UIW_ON)
+    uiw_halt_draw(1); /* test builds: the screen was started */
+#endif
     Painter painter;
 
     // disable scroll in case a waterfall/spectrum display was active (scroll would mess up the fault display)
@@ -88,6 +92,9 @@ void draw_guru_meditation_header(uint8_t source, const char* hint) {
 
     painter.draw_string({15, 55}, *Theme::getInstance()->bg_darkest, "Hint: ");
     painter.draw_string({15 + 8 * 8, 55}, *Theme::getInstance()->bg_darkest, hint);
+#if defined(UIW_ON)
+    uiw_halt_draw(2); /* the header is drawn */
+#endif
 }
 
 void draw_guru_meditation(uint8_t source, const char* hint) {
@@ -163,6 +170,9 @@ void draw_line(int32_t y_offset, const char* label, regarm_t value) {
 }
 
 void runtime_error(uint8_t source) {
+#if defined(UIW_ON)
+    uiw_halt_draw(3 + source); /* the LED loop (3 + source) */
+#endif
     const auto& led = (source == CORTEX_M0) ? led_rx : led_tx;
 
     led.setInactive();
@@ -351,6 +361,9 @@ extern "C" {
 #if CH_DBG_ENABLED
 void port_halt(void) {
     port_disable();
+#if defined(UIW_ON)
+    uiw_halt(1, dbg_panic_msg, reinterpret_cast<uint32_t>(__builtin_return_address(0)));
+#endif
 
     if (dbg_panic_msg == nullptr)
         dbg_panic_msg = "system halted";
@@ -395,6 +408,9 @@ CH_IRQ_HANDLER(HardFaultVector) {
         ctxp = (struct extctx*)__get_MSP();
 
     port_disable();
+#if defined(UIW_ON)
+    uiw_halt(2, ctxp, ctxp ? reinterpret_cast<uint32_t>(ctxp->pc) : 0);
+#endif
 
     auto stack_space_left = get_free_stack_space();
     if (stack_space_left < 16)

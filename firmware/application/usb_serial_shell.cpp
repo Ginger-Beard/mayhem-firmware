@@ -1518,8 +1518,17 @@ static void uiwp_print(BaseSequentialStream* chp, const uiw_persist_t* p, const 
              (unsigned)p->sd_regs_t, (unsigned)p->ff_owner, (unsigned)p->ff_t, (unsigned)p->ff_grants, (unsigned)p->ff_timeouts,
              (unsigned)p->ff_wait_thr, (unsigned)p->ff_wait_t, (unsigned)p->usb_rx_n, (unsigned)p->usb_rx_b, (unsigned)p->usb_rx_t,
              p->iq_n, p->oq_n, (unsigned)p->cd_changes);
-    chprintf(chp, "%s_sdfail: rint=0x%x idsts=0x%x n=%u @%u\r\n", tag, (unsigned)p->sd_fail_rint, (unsigned)p->sd_fail_idsts,
-             (unsigned)p->sd_fail_n, (unsigned)p->sd_fail_t);
+    chprintf(chp, "%s_sdfail: rint=0x%x idsts=0x%x n=%u @%u | ds_noinit=%u thr=0x%x state=%u @%u | fwb_err=%u @%u\r\n", tag,
+             (unsigned)p->sd_fail_rint, (unsigned)p->sd_fail_idsts, (unsigned)p->sd_fail_n, (unsigned)p->sd_fail_t,
+             (unsigned)p->ds_noinit, (unsigned)p->ds_thr, (unsigned)p->ds_state, (unsigned)p->ds_t, (unsigned)p->fwb_err,
+             (unsigned)p->fwb_err_t);
+    chprintf(chp, "%s_halt: kind=%u msg=0x%x ipsr=%u thr=0x%x isr_cnt=%d lock_cnt=%d ra=0x%x sp=0x%x psp=0x%x psp_pc=0x%x psp_lr=0x%x draw=%u @%u\r\n",
+             tag, (unsigned)p->halt_kind, (unsigned)p->halt_msg, (unsigned)p->halt_ipsr, (unsigned)p->halt_thr, (int)p->halt_isr_cnt,
+             (int)p->halt_lock_cnt, (unsigned)p->halt_ra, (unsigned)p->halt_sp, (unsigned)p->halt_psp, (unsigned)p->halt_psp_pc,
+             (unsigned)p->halt_psp_lr, (unsigned)p->halt_draw, (unsigned)p->halt_t);
+    chprintf(chp, "%s_halt_stk:", tag);
+    for (int i = 0; i < 24; i++) chprintf(chp, " %x", (unsigned)p->halt_stk[i]);
+    chprintf(chp, "\r\n");
     for (int t = 0; t < 2; t++) {
         const uint32_t* w = t ? p->sh_stk : p->ui_stk;
         chprintf(chp, "%s_%s_stk:", tag, t ? "sh" : "ui");

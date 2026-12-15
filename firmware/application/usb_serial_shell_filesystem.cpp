@@ -397,6 +397,9 @@ void cmd_sd_write_binary(BaseSequentialStream* chp, int argc, char* argv[]) {
 
         FWB_STAMP(UIW_FWB_WRITE, size);
         auto error = shell_file->write(&buffer[0], bytes_read);
+#if defined(UIW_ON)
+        if (error.is_error()) UIW_PR(p_->fwb_err = static_cast<uint32_t>(error.error().code()); p_->fwb_err_t = chTimeNow());
+#endif
         if (report_on_error(chp, error)) {
             FWB_STAMP(UIW_FWB_IDLE, size);
             return;

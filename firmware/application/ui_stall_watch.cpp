@@ -47,7 +47,7 @@ static uiw_persist_t uiw_slots[2];
 #endif
 static_assert(sizeof(uiw_persist_t) <= UIW_SLOT_SIZE, "uiw_persist_t does not fit its slot");
 
-#define UIW_MAGIC 0x50574955u     /* "UIWP" */
+#define UIW_MAGIC 0x33574955u     /* "UIW3" (v23 layout) */
 #define UIW_END_MAGIC 0x444E4555u /* "UEND" */
 
 extern "C" {
@@ -127,6 +127,44 @@ void uiw_boot(void) {
     uiw_pr = cur;
     asm volatile("" ::: "memory"); /* the tick hook (gated by uiw_pr_on) sees the new slot first */
     uiw_pr_on = 1;
+}
+
+/* The M0 halt (debug.cpp port_halt / HardFault, interrupts off): plain loads and stores only. Memory is read
+ * only inside the M0's AHB RAM (0x20000000-0x20010000). */
+void uiw_halt(uint32_t kind, const void* msg, uint32_t ra) {
+    if (!uiw_pr_on) return;
+    uiw_persist_t* const p = uiw_pr;
+    if (p->halt_kind) return; /* the first halt only */
+    uint32_t ipsr, sp, psp;
+    asm volatile("mrs %0, ipsr" : "=r"(ipsr));
+    asm volatile("mov %0, sp" : "=r"(sp));
+    asm volatile("mrs %0, psp" : "=r"(psp));
+    p->halt_msg = reinterpret_cast<uint32_t>(msg);
+    p->halt_ipsr = ipsr;
+    p->halt_thr = reinterpret_cast<uint32_t>(currp);
+#if CH_DBG_SYSTEM_STATE_CHECK
+    p->halt_isr_cnt = static_cast<uint32_t>(dbg_isr_cnt);
+    p->halt_lock_cnt = static_cast<uint32_t>(dbg_lock_cnt);
+#endif
+    p->halt_ra = ra;
+    p->halt_sp = sp;
+    p->halt_t = chTimeNow();
+    p->halt_psp = psp;
+    constexpr uint32_t kLo = 0x20000000u, kHi = 0x20010000u;
+    if (!(sp & 3u) && sp >= kLo && sp <= kHi - 24u * 4u) {
+        const uint32_t* s = reinterpret_cast<const uint32_t*>(sp);
+        for (int i = 0; i < 24; i++) p->halt_stk[i] = s[i];
+    }
+    if (!(psp & 3u) && psp >= kLo && psp <= kHi - 32u) {
+        const uint32_t* f = reinterpret_cast<const uint32_t*>(psp);
+        p->halt_psp_lr = f[5];
+        p->halt_psp_pc = f[6];
+    }
+    p->halt_kind = kind; /* last: a record with halt_kind set is complete */
+}
+
+void uiw_halt_draw(uint32_t stage) {
+    if (uiw_pr_on) uiw_pr->halt_draw |= 1u << stage; /* bits: 1 screen started, 2 header drawn, 3 + source LED loop */
 }
 
 void uiw_shell_thread(void* tp, uint32_t wa_size) {
