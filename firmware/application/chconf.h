@@ -517,6 +517,17 @@
  * @details This hook is invoked in the system tick handler immediately
  *          after processing the virtual timers queue.
  */
+#if defined(EXTAPP_DEBUG) && EXTAPP_DEBUG && !defined(SYSTEM_TICK_EVENT_HOOK)
+/* Test builds: the UI stall watch's tick sample (ui_stall_watch.cpp uiw_tick: plain loads and
+ * stores, no kernel call). Release builds have the empty hook below. */
+#ifdef __cplusplus
+extern "C" void uiw_tick(void);
+#else
+void uiw_tick(void);
+#endif
+#define SYSTEM_TICK_EVENT_HOOK() \
+    { uiw_tick(); }
+#endif
 #if !defined(SYSTEM_TICK_EVENT_HOOK) || defined(__DOXYGEN__)
 #define SYSTEM_TICK_EVENT_HOOK()          \
     {                                     \

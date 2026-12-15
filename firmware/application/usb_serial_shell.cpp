@@ -1473,6 +1473,13 @@ static void cmd_bbinfo(BaseSequentialStream* chp, int argc, char* argv[]) {
              (unsigned)s.max_stop_ms, q.write_locked() ? "owned" : "free", (unsigned)q.len(), (unsigned)shared_memory.m4_exited,
              (unsigned)m4_reinit_queue, (unsigned)s.gw_reloads, (unsigned)s.gw_fails, (unsigned)s.gw_last_ms);
     uiw_line(chp);
+    /* v22: whether a stall record of the run before the last reset was found (details: uiwp) */
+    if (uiw_prev)
+        chprintf(chp, "uwp: prev boots=%u up_ms=%u fwb_stage=%u sd_spin=%u sd_op=%c ui_st=%u sh_st=%u\r\n", (unsigned)uiw_prev->boots,
+                 (unsigned)uiw_prev->win_t, uiw_prev->fwb_stage, uiw_prev->sds_spin, uiw_prev->sd_op ? uiw_prev->sd_op : '-',
+                 uiw_prev->ui_state, uiw_prev->sh_state);
+    else
+        chprintf(chp, "uwp: prev none boots=%u\r\n", (unsigned)uiw_pr->boots);
     /* the image starts (M4 reset to baseband_ready, ms): histogram <2 2-4 5-9 10-49 50-499 500-2999 3000+,
      * the longest per image, starts later than 3 s (release: panic), loads whose code differed */
     const auto& d = m4_start_diag();
@@ -1480,6 +1487,57 @@ static void cmd_bbinfo(BaseSequentialStream* chp, int argc, char* argv[]) {
              (unsigned)d.hist[0], (unsigned)d.hist[1], (unsigned)d.hist[2], (unsigned)d.hist[3], (unsigned)d.hist[4],
              (unsigned)d.hist[5], (unsigned)d.hist[6], (unsigned)d.max_ms[0], (unsigned)d.max_ms[1], (unsigned)d.max_ms[2],
              (unsigned)d.max_ms[3], (unsigned)d.late, (unsigned)d.sum_bad, (unsigned)d.stop_ms, (unsigned)d.load_ms);
+}
+
+/* uiwp [now] (test builds, v22): the stall record (ui_stall_watch.h) of the run before the last reset
+ * (default) or of this run. Times are that run's uptime in ms; thread addresses compare with ui= / sh=. */
+static void uiwp_print(BaseSequentialStream* chp, const uiw_persist_t* p, const char* tag) {
+    const uiw_state_t& u = p->ui;
+    chprintf(chp, "%s: boots=%u ticks=%u win_t=%u ui=0x%x sh=0x%x last_win(ui,sh,idle,oth)=%u,%u,%u,%u cur_win=%u,%u,%u,%u\r\n",
+             tag, (unsigned)p->boots, (unsigned)p->ticks, (unsigned)p->win_t, (unsigned)p->ui_thr, (unsigned)p->sh_thr,
+             p->l_cnt[0], p->l_cnt[1], p->l_cnt[2], p->l_cnt[3], p->w_cnt[0], p->w_cnt[1], p->w_cnt[2], p->w_cnt[3]);
+    chprintf(chp, "%s_ui: loops=%u depth=%u stk=", tag, (unsigned)u.loops, (unsigned)u.depth);
+    for (int i = 0; i < UIW_DEPTH && i < u.depth; i++) chprintf(chp, "%s@%u ", uiw_site_name(u.stk[i]), (unsigned)u.stk_t[i]);
+    chprintf(chp, "ring=");
+    for (int j = 0; j < UIW_RING; j++) {
+        const int i = (u.ring_i + UIW_RING - 1 - j) % UIW_RING;
+        chprintf(chp, "%s@%u ", uiw_site_name(u.ring[i]), (unsigned)u.ring_t[i]);
+    }
+    chprintf(chp, "bb_id=%u usbq_sleeps=%u max_gap=%u/%s\r\n", (unsigned)u.bb_id, (unsigned)u.usbq_sleeps,
+             (unsigned)u.max_gap_ms, uiw_site_name(u.max_gap_site));
+    chprintf(chp, "%s_thr: ui st=%u wt=0x%x sp=0x%x pc=0x%x lr=0x%x @%u | sh st=%u wt=0x%x sp=0x%x pc=0x%x lr=0x%x @%u | oth 0x%x pc=0x%x @%u\r\n",
+             tag, p->ui_state, (unsigned)p->ui_wt, (unsigned)p->ui_sp, (unsigned)p->ui_pc, (unsigned)p->ui_lr, (unsigned)p->ui_pc_t,
+             p->sh_state, (unsigned)p->sh_wt, (unsigned)p->sh_sp, (unsigned)p->sh_pc, (unsigned)p->sh_lr, (unsigned)p->sh_pc_t,
+             (unsigned)p->ot_thr, (unsigned)p->ot_pc, (unsigned)p->ot_pc_t);
+    chprintf(chp, "%s_io: fwb n=%u stage=%u left=%u @%u | sd op=%c thr=0x%x @%u blk=%u n=%u ops=%u fails=%u spin=%u @%u cmd=%u @%u polls=%u r1=0x%x"
+             " rint=0x%x stat=0x%x idsts=0x%x @%u | ff owner=0x%x @%u grants=%u timeouts=%u waiter=0x%x @%u | usb rx=%u/%uB @%u iq=%u oq=%u | cd=%u\r\n",
+             tag, (unsigned)p->fwb_n, p->fwb_stage, (unsigned)p->fwb_left, (unsigned)p->fwb_t,
+             p->sd_op ? p->sd_op : '-', (unsigned)p->sd_thr, (unsigned)p->sd_t, (unsigned)p->sd_blk, (unsigned)p->sd_nblk,
+             (unsigned)p->sd_ops, (unsigned)p->sd_fails, p->sds_spin, (unsigned)p->sds_t, p->sd_cmd, (unsigned)p->sd_cmd_t,
+             (unsigned)p->sd_polls, (unsigned)p->sd_r1, (unsigned)p->sd_rintsts, (unsigned)p->sd_status, (unsigned)p->sd_idsts,
+             (unsigned)p->sd_regs_t, (unsigned)p->ff_owner, (unsigned)p->ff_t, (unsigned)p->ff_grants, (unsigned)p->ff_timeouts,
+             (unsigned)p->ff_wait_thr, (unsigned)p->ff_wait_t, (unsigned)p->usb_rx_n, (unsigned)p->usb_rx_b, (unsigned)p->usb_rx_t,
+             p->iq_n, p->oq_n, (unsigned)p->cd_changes);
+    chprintf(chp, "%s_sdfail: rint=0x%x idsts=0x%x n=%u @%u\r\n", tag, (unsigned)p->sd_fail_rint, (unsigned)p->sd_fail_idsts,
+             (unsigned)p->sd_fail_n, (unsigned)p->sd_fail_t);
+    for (int t = 0; t < 2; t++) {
+        const uint32_t* w = t ? p->sh_stk : p->ui_stk;
+        chprintf(chp, "%s_%s_stk:", tag, t ? "sh" : "ui");
+        for (int i = 0; i < UIW_STK_WORDS; i++) chprintf(chp, " %x", (unsigned)w[i]);
+        chprintf(chp, "\r\n");
+    }
+}
+
+static void cmd_uiwp(BaseSequentialStream* chp, int argc, char* argv[]) {
+    if (argc >= 1 && strcmp(argv[0], "now") == 0) {
+        uiwp_print(chp, uiw_pr, "now");
+        return;
+    }
+    if (!uiw_prev) {
+        chprintf(chp, "prev: none\r\n");
+        return;
+    }
+    uiwp_print(chp, uiw_prev, "prev");
 }
 
 /* uiwd (test builds): the UI site breadcrumb (ui_stall_watch.h), its counters and each site's longest stay (ms). */
@@ -2028,6 +2086,7 @@ static const ShellCommand commands[] = {
     {"heapinfo", cmd_heapinfo},
     {"bbinfo", cmd_bbinfo},
     {"uiwd", cmd_uiwd},
+    {"uiwp", cmd_uiwp},
 #endif
     {"radioinfo", cmd_radioinfo},
 #if defined(PRALINE) && defined(EXTAPP_DEBUG) && EXTAPP_DEBUG
@@ -2077,7 +2136,11 @@ static const ShellConfig shell_cfg2 = {
 
 void create_shell(EventDispatcher* evtd) {
     _eventDispatcherInstance = evtd;
+#if defined(UIW_ON)
+    uiw_shell_thread(shellCreate(&shell_cfg1, SHELL_WA_SIZE, NORMALPRIO + 10), SHELL_WA_SIZE);
+#else
     shellCreate(&shell_cfg1, SHELL_WA_SIZE, NORMALPRIO + 10);
+#endif
 }
 
 extern "C" void create_shell_i2c(EventDispatcher* evtd) {

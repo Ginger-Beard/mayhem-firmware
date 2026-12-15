@@ -109,8 +109,75 @@ typedef struct {
     uint8_t max_gap_site; /* the site that took most of that turn */
 } uiw_state_t;
 
-extern uiw_state_t uiw;
+/* v22: the record that outlives a reset (the reset button, not a power cycle). On the Pro it lies
+ * in the unused tail of the shared memory region (above SharedMemory, which nothing else writes
+ * past; no image, boot ROM stack or bootstrap reaches it), in two slots used in turn: at boot
+ * (uiw_boot, the first thing main() does) the slot with the higher boot count is kept as the
+ * previous run's record and the other one is cleared and written from then on. Elsewhere it is
+ * plain .bss (no persistence). Every writer is a plain store into it; nothing reads it back but
+ * the shell (uiwp, bbinfo's uwp: line) and uiw_boot. */
+#define UIW_STK_WORDS 24
+enum { /* the shell's fwb stage (usb_serial_shell_filesystem.cpp) */
+       UIW_FWB_IDLE = 0,
+       UIW_FWB_READ,  /* waiting for the host's bytes (the shell's input queue) */
+       UIW_FWB_WRITE, /* File::write (FatFs, SD) */
+       UIW_FWB_OK };  /* printing the "ok" */
+enum { /* the SD driver's untimed waits (sdc_lld.c, sdc.c) */
+       UIW_SDS_NONE = 0,
+       UIW_SDS_CMDACC,  /* spin: the controller has not taken the command (CMD.START_CMD) */
+       UIW_SDS_CMDDONE, /* spin: no command done (RINTSTS.CD) */
+       UIW_SDS_DMARST,  /* spin: FIFO / DMA reset */
+       UIW_SDS_XFER,    /* sleep: the data transfer's end (SDIO interrupt) */
+       UIW_SDS_TSTATE };/* spin: SEND_STATUS until the card is in transfer state */
+typedef struct {
+    uint32_t magic;
+    uint32_t boots; /* boots that found a record before, this one included */
+    uiw_state_t ui; /* the site breadcrumb (the macro uiw below) */
+    /* the tick hook (uiw_tick): which thread each 1 ms tick interrupted, this window and the last full one
+     * (256 ticks): [0] the UI thread, [1] the shell, [2] idle, [3] any other */
+    uint32_t ticks, win_t;
+    uint16_t w_cnt[4], l_cnt[4];
+    uint32_t ui_pc, ui_lr, ui_pc_t; /* the UI thread's pc / lr when a tick last interrupted it, and when (ms) */
+    uint32_t sh_pc, sh_lr, sh_pc_t;
+    uint32_t ot_pc, ot_thr, ot_pc_t; /* the same for any other thread but idle */
+    /* every window: the UI and shell threads' state, wait object, saved sp and the words above it */
+    uint8_t ui_state, sh_state, iq_n, oq_n; /* iq_n / oq_n: bytes in the shell's input / output queue */
+    uint32_t ui_wt, sh_wt, ui_sp, sh_sp;
+    uint32_t ui_stk[UIW_STK_WORDS], sh_stk[UIW_STK_WORDS];
+    /* the shell's fwb (binary file write) */
+    uint8_t fwb_stage, sds_spin, sd_op, sd_cmd; /* sd_op: 'R' / 'W' while a block read / write runs, else 0 */
+    uint32_t fwb_n, fwb_left, fwb_t;
+    /* the SD driver: the operation in progress (thread, start, block, count), its untimed wait (sds_spin, since
+     * sds_t), the card's state while waiting for transfer state (sd_r1: last R1, sd_polls: SEND_STATUS count) */
+    uint32_t sd_thr, sd_t, sd_blk, sd_nblk, sd_ops, sd_fails, sds_t, sd_polls, sd_r1, sd_cmd_t;
+    uint32_t sd_rintsts, sd_status, sd_idsts, sd_regs_t; /* sampled by the tick hook while an operation runs */
+    /* the FatFs volume grant (fatfs_syscall.c) */
+    uint32_t ff_owner, ff_t, ff_grants, ff_timeouts, ff_wait_thr, ff_wait_t;
+    /* the shell's USB input (usb_serial_host_to_device.cpp: transfers handed to the shell, their bytes) */
+    uint32_t usb_rx_n, usb_rx_b, usb_rx_t;
+    uint32_t cd_changes; /* card detect changes (sd_card.cpp) */
+    /* the last failed block read / write (sdc_lld_error_cleanup): RINTSTS and IDSTS then, its size, when */
+    uint32_t sd_fail_rint, sd_fail_idsts, sd_fail_n, sd_fail_t;
+    uint32_t ui_thr, sh_thr; /* the two threads' addresses (to read ff_owner / sd_thr with) */
+    uint32_t end_magic;
+} uiw_persist_t;
 
+extern uiw_persist_t* uiw_pr;          /* the record written in this run */
+extern const uiw_persist_t* uiw_prev;  /* the previous run's (NULL: none found) */
+extern volatile uint8_t uiw_pr_on;     /* 1 once uiw_boot has run: no writer stores before */
+#define uiw (uiw_pr->ui)
+/* a plain store into this run's record, only once it is set up */
+#define UIW_PR(stmt)            \
+    do {                        \
+        if (uiw_pr_on) {        \
+            uiw_persist_t* p_ = uiw_pr; \
+            stmt;               \
+        }                       \
+    } while (0)
+
+void uiw_boot(void);  /* main()'s first statement: keeps the previous record, clears this run's */
+void uiw_tick(void);  /* the system tick hook (chconf.h): plain loads and stores only */
+void uiw_shell_thread(void* tp, uint32_t wa_size); /* the shell thread and its working area size */
 void uiw_push(uint8_t site); /* the UI thread only (no effect on any other) */
 void uiw_pop(void);
 void uiw_loop(void);         /* the event loop turned */

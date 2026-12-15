@@ -36,6 +36,15 @@
 #include "ch.h"
 #include "hal.h"
 
+/* Test builds (v22): plain stores into the stall record (application/ui_stall_watch.h) in the
+ * untimed wait for the card's transfer state; behaviour unchanged. Release builds: none. */
+#if defined(EXTAPP_DEBUG) && EXTAPP_DEBUG
+#include "ui_stall_watch.h"
+#define SDC_STAMP(stmt) UIW_PR(stmt)
+#else
+#define SDC_STAMP(stmt)
+#endif
+
 #if HAL_USE_SDC || defined(__DOXYGEN__)
 
 /*===========================================================================*/
@@ -82,11 +91,13 @@ static const struct SDCDriverVMT sdc_vmt = {
 bool_t _sdc_wait_for_transfer_state(SDCDriver *sdcp) {
   uint32_t resp[1];
 
+  SDC_STAMP(p_->sd_polls = 0);
   while (TRUE) {
     if (sdc_lld_send_cmd_short_crc(sdcp, MMCSD_CMD_SEND_STATUS,
                                    sdcp->rca, resp) ||
         MMCSD_R1_ERROR(resp[0]))
       return CH_FAILED;
+    SDC_STAMP(p_->sds_spin = UIW_SDS_TSTATE; p_->sd_r1 = resp[0]; p_->sd_polls++);
     switch (MMCSD_R1_STS(resp[0])) {
     case MMCSD_STS_TRAN:
       return CH_SUCCESS;

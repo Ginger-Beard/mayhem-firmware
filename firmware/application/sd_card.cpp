@@ -19,6 +19,7 @@
  * Boston, MA 02110-1301, USA.
  */
 
+#include "ui_stall_watch.h"
 #include "sd_card.hpp"
 
 #include <hal.h>
@@ -47,6 +48,9 @@ void poll_inserted() {
     const auto card_present_now = sdcIsCardInserted(&SDCD1);
     if (card_present_now != card_present) {
         card_present = card_present_now;
+#if defined(UIW_ON)
+        UIW_PR(p_->cd_changes++);
+#endif
 
         Status new_status{card_present ? Status::Present : Status::NotPresent};
 

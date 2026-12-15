@@ -109,6 +109,7 @@ Continuous (Fox-oring)
 // TODO: Two players tic-tac-toe
 // TODO: Analog TV pong game
 
+#include "ui_stall_watch.h"
 #include "ch.h"
 
 #include "portapack.hpp"
@@ -185,6 +186,9 @@ static void event_loop() {
 }
 
 int main(void) {
+#if defined(UIW_ON)
+    uiw_boot(); /* test builds: keep the last run's stall record, start this run's (plain stores) */
+#endif
     rtc_reset_default();
 
     power_control::vaa_power_on();

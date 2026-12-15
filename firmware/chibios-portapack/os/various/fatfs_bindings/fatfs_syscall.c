@@ -22,6 +22,15 @@
 #include "ch.h"
 #include "ff.h"
 
+/* Test builds (v22): plain stores into the stall record (application/ui_stall_watch.h): who holds
+ * the volume grant since when, who waits for it, timeouts. Behaviour unchanged; release: none. */
+#if defined(EXTAPP_DEBUG) && EXTAPP_DEBUG
+#include "ui_stall_watch.h"
+#define FF_STAMP(stmt) UIW_PR(stmt)
+#else
+#define FF_STAMP(stmt)
+#endif
+
 #if _FS_REENTRANT
 /*------------------------------------------------------------------------*/
 /* Static array of Synchronization Objects                                */
@@ -52,7 +61,11 @@ int ff_del_syncobj(_SYNC_t sobj) {
 /*------------------------------------------------------------------------*/
 int ff_req_grant(_SYNC_t sobj) {
 
+  FF_STAMP(p_->ff_wait_thr = (uint32_t)chThdSelf(); p_->ff_wait_t = chTimeNow());
   msg_t msg = chSemWaitTimeout(sobj, (systime_t)_FS_TIMEOUT);
+  FF_STAMP(p_->ff_wait_thr = 0;
+           if (msg == RDY_OK) { p_->ff_owner = (uint32_t)chThdSelf(); p_->ff_t = chTimeNow(); p_->ff_grants++; }
+           else p_->ff_timeouts++);
   return msg == RDY_OK;
 }
 
@@ -61,6 +74,7 @@ int ff_req_grant(_SYNC_t sobj) {
 /*------------------------------------------------------------------------*/
 void ff_rel_grant(_SYNC_t sobj) {
 
+  FF_STAMP(p_->ff_owner = 0);
   chSemSignal(sobj);
 }
 #endif /* _FS_REENTRANT */

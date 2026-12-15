@@ -29,6 +29,14 @@
 #include <cstring>
 
 #include "crc.hpp"
+#include "ui_stall_watch.h"
+
+/* Test builds (v22): the fwb stage in the stall record (plain stores). */
+#if defined(UIW_ON)
+#define FWB_STAMP(st, left) UIW_PR(p_->fwb_stage = (st); p_->fwb_left = (left); p_->fwb_t = chTimeNow())
+#else
+#define FWB_STAMP(st, left)
+#endif
 
 static File* shell_file = nullptr;
 
@@ -372,22 +380,34 @@ void cmd_sd_write_binary(BaseSequentialStream* chp, int argc, char* argv[]) {
     size_t size = (size_t)strtol(argv[0], NULL, 10);
 
     chprintf(chp, "send %d bytes\r\n", size);
+#if defined(UIW_ON)
+    UIW_PR(p_->fwb_n++);
+#endif
 
     uint8_t buffer[USB_BULK_BUFFER_SIZE];
 
     do {
         size_t bytes_to_read = size > USB_BULK_BUFFER_SIZE ? USB_BULK_BUFFER_SIZE : size;
+        FWB_STAMP(UIW_FWB_READ, size);
         size_t bytes_read = chSequentialStreamRead(chp, &buffer[0], bytes_to_read);
-        if (bytes_read != bytes_to_read)
+        if (bytes_read != bytes_to_read) {
+            FWB_STAMP(UIW_FWB_IDLE, size);
             return;
+        }
 
+        FWB_STAMP(UIW_FWB_WRITE, size);
         auto error = shell_file->write(&buffer[0], bytes_read);
-        if (report_on_error(chp, error)) return;
+        if (report_on_error(chp, error)) {
+            FWB_STAMP(UIW_FWB_IDLE, size);
+            return;
+        }
 
         size -= bytes_read;
     } while (size > 0);
 
+    FWB_STAMP(UIW_FWB_OK, 0);
     chprintf(chp, "ok\r\n");
+    FWB_STAMP(UIW_FWB_IDLE, 0);
 }
 
 void cmd_sd_crc32(BaseSequentialStream* chp, int argc, char* argv[]) {

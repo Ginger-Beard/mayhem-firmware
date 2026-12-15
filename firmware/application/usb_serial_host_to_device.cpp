@@ -171,6 +171,9 @@ void complete_host_to_device_transfer() {
             }
             chSysUnlock();
         }
+#if defined(UIW_ON)
+        UIW_PR(p_->usb_rx_n++; p_->usb_rx_b += transfer_data->length; p_->usb_rx_t = chTimeNow());
+#endif
 
         usb_bulk_buffer_spare.push(transfer_data);
     }

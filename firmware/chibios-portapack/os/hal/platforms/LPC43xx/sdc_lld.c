@@ -26,6 +26,16 @@
 #include "ch.h"
 #include "hal.h"
 
+/* Test builds (v22): plain stores into the stall record (application/ui_stall_watch.h) around the
+ * waits below that have no timeout, and the operation in progress; behaviour unchanged. A release
+ * build has none of it. */
+#if defined(EXTAPP_DEBUG) && EXTAPP_DEBUG
+#include "ui_stall_watch.h"
+#define SDC_STAMP(stmt) UIW_PR(stmt)
+#else
+#define SDC_STAMP(stmt)
+#endif
+
 #if HAL_USE_SDC || defined(__DOXYGEN__)
 
 /*===========================================================================*/
@@ -70,8 +80,10 @@ static void sdio_status_command_done_clear(void) {
 }
 
 static void sdio_wait_for_command_done(void) {
+    SDC_STAMP(p_->sds_spin = UIW_SDS_CMDDONE; p_->sds_t = chTimeNow());
     while (!sdio_status_command_done())
         ;
+    SDC_STAMP(p_->sds_spin = UIW_SDS_NONE);
     sdio_status_command_done_clear();
 }
 
@@ -126,8 +138,10 @@ static void sdio_reset_dma_and_fifo(void) {
         (1U << 1)   /* FIFO */
         | (1U << 2) /* DMA */
         ;
+    SDC_STAMP(p_->sds_spin = UIW_SDS_DMARST; p_->sds_t = chTimeNow());
     while (LPC_SDMMC->CTRL & ((1U << 1) | (1U << 2)))
         ;
+    SDC_STAMP(p_->sds_spin = UIW_SDS_NONE);
 }
 
 static void sdio_reset(void) {
@@ -154,8 +168,10 @@ static void sdio_interrupts_clear(void) {
 }
 
 static void sdio_wait_for_command_accepted(void) {
+    SDC_STAMP(p_->sds_spin = UIW_SDS_CMDACC; p_->sds_t = chTimeNow());
     while (LPC_SDMMC->CMD & (1U << 31))
         ;
+    SDC_STAMP(p_->sds_spin = UIW_SDS_NONE);
 }
 
 static void sdio_update_clock_registers_only(void) {
@@ -311,7 +327,9 @@ static bool_t sdc_lld_wait_transaction_end(SDCDriver* sdcp, uint32_t n, uint32_t
         chDbgAssert(sdcp->thread == NULL,
                     "sdc_lld_start_data_transaction(), #1", "not NULL");
         sdcp->thread = chThdSelf();
+        SDC_STAMP(p_->sds_spin = UIW_SDS_XFER; p_->sds_t = chTimeNow());
         chSchGoSleepS(THD_STATE_SUSPENDED);
+        SDC_STAMP(p_->sds_spin = UIW_SDS_NONE);
         chDbgAssert(sdcp->thread == NULL,
                     "sdc_lld_start_data_transaction(), #2", "not NULL");
     }
@@ -374,6 +392,7 @@ static void sdc_lld_error_cleanup(SDCDriver* sdcp,
                                   uint32_t n,
                                   uint32_t* resp) {
     uint32_t sta = LPC_SDMMC->RINTSTS;
+    SDC_STAMP(p_->sd_fail_rint = sta; p_->sd_fail_idsts = LPC_SDMMC->IDSTS; p_->sd_fail_n = n; p_->sd_fail_t = chTimeNow());
 
     sdio_dma_interrupts_clear();
     sdio_dma_disable();
@@ -390,6 +409,7 @@ static bool_t sdio_send_command(
     SDCDriver* sdcp,
     const uint32_t cmd_and_flags,
     const uint32_t arg) {
+    SDC_STAMP(p_->sd_cmd = (uint8_t)(cmd_and_flags & 0x3FU); p_->sd_cmd_t = chTimeNow());
     LPC_SDMMC->CMDARG = arg;
     LPC_SDMMC->CMD =
         cmd_and_flags | (1U << 13) /* WAIT_PRVDATA_COMPLETE */
@@ -855,13 +875,16 @@ bool_t sdc_lld_send_cmd_long_crc(SDCDriver* sdcp, uint8_t cmd, uint32_t arg, uin
  * @notapi
  */
 bool_t sdc_lld_read_aligned(SDCDriver* sdcp, uint32_t startblk, uint8_t* buf, uint32_t n) {
+    SDC_STAMP(p_->sd_op = 'R'; p_->sd_thr = (uint32_t)chThdSelf(); p_->sd_t = chTimeNow(); p_->sd_blk = startblk; p_->sd_nblk = n; p_->sd_ops++);
     chDbgCheck((n <= (LPC_SDC_SDIO_DESCRIPTOR_COUNT * LPC_SDC_SDIO_MAX_DESCRIPTOR_BYTES / MMCSD_BLOCK_SIZE)), "max transaction size");
 
     /* TODO: Handle SDHC block indexing? */
 
     /* Checks for errors and waits for the card to be ready for reading.*/
-    if (_sdc_wait_for_transfer_state(sdcp))
+    if (_sdc_wait_for_transfer_state(sdcp)) {
+        SDC_STAMP(p_->sd_op = 0; p_->sd_fails++);
         return CH_FAILED;
+    }
 
     sdio_reset_dma_and_fifo();
 
@@ -896,10 +919,12 @@ bool_t sdc_lld_read_aligned(SDCDriver* sdcp, uint32_t startblk, uint8_t* buf, ui
     if (sdc_lld_wait_transaction_end(sdcp, n, resp) == TRUE)
         goto error;
 
+    SDC_STAMP(p_->sd_op = 0);
     return CH_SUCCESS;
 
 error:
     sdc_lld_error_cleanup(sdcp, n, resp);
+    SDC_STAMP(p_->sd_op = 0; p_->sd_fails++);
     return CH_FAILED;
 }
 
@@ -918,11 +943,14 @@ error:
  * @notapi
  */
 bool_t sdc_lld_write_aligned(SDCDriver* sdcp, uint32_t startblk, const uint8_t* buf, uint32_t n) {
+    SDC_STAMP(p_->sd_op = 'W'; p_->sd_thr = (uint32_t)chThdSelf(); p_->sd_t = chTimeNow(); p_->sd_blk = startblk; p_->sd_nblk = n; p_->sd_ops++);
     chDbgCheck((n <= (LPC_SDC_SDIO_DESCRIPTOR_COUNT * LPC_SDC_SDIO_MAX_DESCRIPTOR_BYTES / MMCSD_BLOCK_SIZE)), "max transaction size");
 
     /* Checks for errors and waits for the card to be ready for writing.*/
-    if (_sdc_wait_for_transfer_state(sdcp))
+    if (_sdc_wait_for_transfer_state(sdcp)) {
+        SDC_STAMP(p_->sd_op = 0; p_->sd_fails++);
         return CH_FAILED;
+    }
 
     sdio_reset_dma_and_fifo();
 
@@ -957,10 +985,12 @@ bool_t sdc_lld_write_aligned(SDCDriver* sdcp, uint32_t startblk, const uint8_t* 
     if (sdc_lld_wait_transaction_end(sdcp, n, resp) == TRUE)
         goto error;
 
+    SDC_STAMP(p_->sd_op = 0);
     return CH_SUCCESS;
 
 error:
     sdc_lld_error_cleanup(sdcp, n, resp);
+    SDC_STAMP(p_->sd_op = 0; p_->sd_fails++);
     return CH_FAILED;
 }
 
