@@ -40,7 +40,11 @@
 
 static File* shell_file = nullptr;
 
-static bool report_on_error(BaseSequentialStream* chp, File::Error& error) {
+/* const: File::Result::error() returns a const reference, which a non-const one cannot bind;
+ * the Result overload below then converted it back into a Result (its implicit constructor)
+ * and called itself for ever. The shell's stack then ran down through the whole of the M0's
+ * RAM: the device stopped dead (no screen, sometimes no LED loop) on any shell file error. */
+static bool report_on_error(BaseSequentialStream* chp, const File::Error& error) {
     if (error.ok() == false) {
         chprintf(chp, "Error calling delete_file: %d %s\r\n", error.code(), error.what().c_str());
         return true;
