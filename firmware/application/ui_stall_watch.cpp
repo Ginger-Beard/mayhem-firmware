@@ -125,6 +125,7 @@ void uiw_boot(void) {
     cur->end_magic = UIW_END_MAGIC;
     uiw_prev = prev;
     uiw_pr = cur;
+    asm volatile("" ::: "memory"); /* the tick hook (gated by uiw_pr_on) sees the new slot first */
     uiw_pr_on = 1;
 }
 
