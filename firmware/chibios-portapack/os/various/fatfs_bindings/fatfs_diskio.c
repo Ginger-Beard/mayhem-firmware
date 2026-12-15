@@ -40,7 +40,7 @@ extern RTCDriver RTCD1;
 /* Get Drive Status                                                      */
 /* Test builds (v23): a plain-store stamp into the stall record (application/ui_stall_watch.h) when the
  * driver is found busy (another thread's transfer in progress: this check runs before FatFs's lock).
- * Behaviour unchanged; release builds: none. */
+ * The stamp changes nothing; release builds have none of it. */
 #if defined(EXTAPP_DEBUG) && EXTAPP_DEBUG
 #include "ui_stall_watch.h"
 #define DS_STAMP(stmt) UIW_PR(stmt)

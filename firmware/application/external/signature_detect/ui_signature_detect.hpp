@@ -1486,8 +1486,9 @@ class SigdetCaptureView : public View {
      * tick, its step on the status line.
      * build-capture3: no SD access from this thread while the capture thread
      * runs. FatFs validate() reads the SD driver state without the volume
-     * lock, and the driver is BLK_READING / BLK_WRITING during the other
-     * thread's transfer: disk_status() says STA_NOINIT, FR_INVALID_OBJECT.
+     * lock, and disk_status() used to say STA_NOINIT (FR_INVALID_OBJECT)
+     * while the other thread's transfer ran; it now reports a busy driver as
+     * ready and the call waits for the lock, but the steps stay apart.
      * So the Record press only asks (STEP_PREP); the next tick does the folder,
      * the name and the CAP_START row, then starts RecordView; the save steps
      * run after the capture thread has been joined. */

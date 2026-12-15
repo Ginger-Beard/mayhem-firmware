@@ -158,13 +158,13 @@ typedef struct {
     uint32_t cd_changes; /* card detect changes (sd_card.cpp) */
     /* the last failed block read / write (sdc_lld_error_cleanup): RINTSTS and IDSTS then, its size, when */
     uint32_t sd_fail_rint, sd_fail_idsts, sd_fail_n, sd_fail_t;
-    /* v23: FatFs disk_status found the driver not ready (another thread's transfer in progress): count, the
-     * caller, the driver state then, when; the shell fwb's last File::write error (FatFs code) and when */
+    /* v23: FatFs disk_status found the driver busy (another thread's transfer in progress; since 543614bd
+     * harmless, the caller waits for the lock): count, the caller, the driver state then, when; the shell fwb's last File::write error (FatFs code) and when */
     uint32_t ds_noinit, ds_thr, ds_state, ds_t;
     uint32_t fwb_err, fwb_err_t;
     /* v23: the M0 halt (port_halt, HardFault): 1 port_halt / 2 hard fault; the panic message pointer (resolve
      * against the ELF), IPSR (0: thread, else exception number), the current thread, the kernel debug counters,
-     * the return address, sp and 32 words above it, the PSP frame's pc / lr, how far the screen got */
+     * the return address, sp and 24 words above it, the PSP frame's pc / lr, how far the screen got */
     uint32_t halt_kind, halt_msg, halt_ipsr, halt_thr, halt_isr_cnt, halt_lock_cnt, halt_ra, halt_sp, halt_t;
     uint32_t halt_psp, halt_psp_pc, halt_psp_lr, halt_draw;
     uint32_t halt_stk[24];
