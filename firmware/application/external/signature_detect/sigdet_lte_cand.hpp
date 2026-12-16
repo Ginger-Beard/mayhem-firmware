@@ -325,8 +325,9 @@ inline uint8_t verdict(Cand& c, bool lte, uint8_t root, uint32_t located_khz, ui
 constexpr uint32_t kDssKhz = 9000;    /* an LTE carrier's half width at most (20 MHz: +-9 MHz occupied) */
 constexpr uint8_t kNrPendMiss = 5;    /* parks without the SS block before a pending NR candidate goes */
 constexpr uint8_t kNrNamedMiss = 6;   /* ... and a named one */
-constexpr uint32_t kNrRefreshS = 20;  /* a named NR candidate is parked again (its SS block is in half the parks) */
-constexpr uint32_t kNrRetryS = 8;     /* ... and sooner after a park without it */
+constexpr uint32_t kNrRefreshS = 30;  /* a named NR candidate is parked again (its SS block is in half the parks) */
+constexpr uint32_t kNrRetryS = 20;    /* ... and sooner after a park without it (never more than one park in a few:
+                                       * the scan and the LTE candidates keep their turns) */
 
 inline bool nr_raster_ok(uint32_t ss_khz, uint32_t lo_khz, uint32_t hi_khz) {
     if (ss_khz < 1850 || ss_khz >= 3000000) return false;
@@ -343,11 +344,11 @@ inline bool lte_near(const Table& lte, uint32_t f_khz) {
     return false;
 }
 
-/* The NR candidate at ss_khz (exactly), else a new IDLE one there (full: in place of the IDLE one parked
- * longest ago; none IDLE: -1). */
+/* The NR candidate at ss_khz (exactly, any line's: one candidate an SS_REF), else a new IDLE one there (full:
+ * in place of the IDLE one parked longest ago; none IDLE: -1). */
 inline int adopt_nr(Table& t, uint8_t r, uint32_t ss_khz) {
     for (size_t i = 0; i < t.n; i++)
-        if (t.c[i].rule == r && t.c[i].f_khz == ss_khz) return static_cast<int>(i);
+        if (t.c[i].f_khz == ss_khz) return static_cast<int>(i);
     int at = -1;
     if (t.n < kMaxCand) {
         at = t.n++;

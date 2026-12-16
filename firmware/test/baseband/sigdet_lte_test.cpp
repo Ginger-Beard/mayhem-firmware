@@ -658,4 +658,6 @@ TEST_CASE("nr15: the sync raster, the NR candidates and their two-park name") {
     CHECK(lte_near(l, ss));
     CHECK_FALSE(lte_near(l, ss + 5000 + kDssKhz + 100));
     CHECK(t.c[0].slot != t.c[1].slot);
+    /* one candidate an SS_REF, whichever line found it */
+    CHECK(adopt_nr(t, 1, ss + 1200) == j);
 }

@@ -156,7 +156,7 @@ static void format_row(const Entity& entry, RecentEntriesColumns& columns, size_
     else if (sig)
         f.s(entry.cls); /* kind tag; NB hits carry '?' in the label (low confidence) */
     else if (entry.kind == Kind::Pattern) {
-        const uint32_t r = entry.rate10 / 10;
+        const uint32_t r = (entry.pat == 0xFE ? (entry.rate10 & 0xFF) : entry.rate10) / 10; /* LTE: bit 8 is the DSS note */
         if (r < 100)
             f.d(r).s("/s");
         else
@@ -2864,7 +2864,7 @@ void SignatureDetectView::report_other(Tracker::Event ev, const Entity& e) {
     const I rssi = e.rssi != kNoRssi ? e.rssi : 0;
     if (pat) {
         const char* const str[] = {e.cls, e.label};
-        const I v[] = {I(e.freq_khz), rssi, e.rate10};
+        const I v[] = {I(e.freq_khz), rssi, I(e.pat == 0xFE ? (e.rate10 & 0xFF) : e.rate10)}; /* LTE: bit 8 is the DSS note */
         const I* pv = v;
         const char* const* ps = str;
         Fmt{det, sizeof(det)}.t("\"class\":\"$\",\"name\":\"$\",\"freq_khz\":#,\"rssi\":#,\"hits_per_s\":~", pv, ps, Fmt::Esc::Json);
@@ -5325,7 +5325,21 @@ const char* SignatureDetectView::nr_end() {
     const LteRule& rule = cls.lte[lte_park_rule_];
     const sigdet::lte::Result& r = lte_res_;
     nr_parks_++;
-    if (!lte_done_) return "timeout";
+    const bool cur_ok = nr_cur_ >= 0 && nr_cur_ < static_cast<int8_t>(nr_tab_.n) && nr_tab_.c[nr_cur_].slot == nr_slot_;
+    if (!lte_done_) {
+        /* a park that timed out on an NR candidate: counted as a park without its SS block (no re-park loop) */
+        if (cur_ok) {
+            bool nn = false;
+            sigdet::ltecand::Cand& c = nr_tab_.c[nr_cur_];
+            const bool was_named = c.state == sigdet::ltecand::NAMED;
+            if (sigdet::ltecand::verdict_nr(c, sigdet::ltecand::NR_NONE, 0, c.f_khz, now_s(), nn) != sigdet::ltecand::NAMED && was_named) {
+                const uint8_t mac[6] = {0, 0, 'N', 'R', c.slot, 0};
+                tracker_.drop_pattern(mac);
+                list_.set_dirty();
+            }
+        }
+        return "timeout";
+    }
     const uint32_t ss = static_cast<uint32_t>(static_cast<int32_t>(lte_f_khz_) + 100 * r.nr_raster + 50);
     const bool keys = sigdet::lte::is_nr15(r);
     nr_key_ += r.nr_key ? 1 : 0;
@@ -5340,21 +5354,38 @@ const char* SignatureDetectView::nr_end() {
     if (sigdet::lte::is_lte(r) || dss) outcome = sigdet::ltecand::NR_LTE;
     else if (seen) outcome = sigdet::ltecand::NR_SEEN;
     int k = -1;
-    if (nr_cur_ >= 0 && nr_cur_ < static_cast<int8_t>(nr_tab_.n) && nr_tab_.c[nr_cur_].slot == nr_slot_)
+    /* an SS block another live candidate holds: the evidence is that one's (never two names for one SS_REF);
+     * the candidate parked, if another, had no SS block of its own in this park */
+    int holder = -1;
+    for (size_t q = 0; seen && q < nr_tab_.n; q++)
+        if (nr_tab_.c[q].state != sigdet::ltecand::IDLE && nr_tab_.c[q].f_khz == ss) holder = static_cast<int>(q);
+    if (cur_ok && holder >= 0 && holder != nr_cur_) {
+        bool nn = false;
+        sigdet::ltecand::Cand& o = nr_tab_.c[nr_cur_];
+        const bool was_named = o.state == sigdet::ltecand::NAMED;
+        if (sigdet::ltecand::verdict_nr(o, sigdet::ltecand::NR_NONE, 0, o.f_khz, now_s(), nn) != sigdet::ltecand::NAMED && was_named) {
+            const uint8_t omac[6] = {0, 0, 'N', 'R', o.slot, 0};
+            tracker_.drop_pattern(omac);
+            list_.set_dirty();
+        }
+        k = holder;
+    } else if (cur_ok) {
         k = nr_cur_;
-    else if (seen)
+    } else if (seen) {
         k = sigdet::ltecand::adopt_nr(nr_tab_, lte_park_rule_, ss);
+    }
     const char* v = dss ? "dss" : (keys && !raster ? "off-raster" : (seen ? "seen" : "-"));
     if (k < 0) return v;
     sigdet::ltecand::Cand& c = nr_tab_.c[k];
     const bool was_named = c.state == sigdet::ltecand::NAMED;
+    const bool same = outcome == sigdet::ltecand::NR_SEEN && c.f_khz == ss && c.root == r.nr_root;
     bool named_now = false;
     const uint8_t st = sigdet::ltecand::verdict_nr(c, outcome, r.nr_root, ss, now_s(), named_now);
     const uint8_t mac[6] = {0, 0, 'N', 'R', c.slot, 0};
     if (st == sigdet::ltecand::NAMED) {
         if (named_now) nr_named_++;
-        v = named_now ? "NR" : (outcome == sigdet::ltecand::NR_SEEN ? "NR (again)" : "NR (kept)");
-        if (outcome == sigdet::ltecand::NR_SEEN && c.f_khz == ss) {
+        v = named_now ? "NR" : (same ? "NR (again)" : "NR (kept)");
+        if (same || named_now) {
             const int32_t db = r.level_cdb / 100;
             if (Entity* x = tracker_.ingest_pattern(mac, static_cast<int8_t>(db < -127 ? -127 : (db > 0 ? 0 : db)), now_s())) {
                 x->pat = 0xFC; /* not a pattern table entry: an NR SS block found by an LTE line's park */
@@ -5383,7 +5414,7 @@ const char* SignatureDetectView::nr_end() {
 /* LTE: the park's measurements (sigdet_lte_park.hpp Result), never a cell identity. */
 void SignatureDetectView::lte_row(const sigdet::lte::Result& r, uint32_t f_khz, uint32_t ms, const char* verdict, const char* nr_verdict) {
     if (!log_) return;
-    char(&row)[480] = row_buf<480>();
+    char(&row)[512] = row_buf<512>();
     Fmt f{row, sizeof(row)};
     row_begin(f, "LTE", "");
     f.s(",,").s(sig_name_.c_str(), Fmt::Esc::Csv).s(",,,,,,,,name=").s(verdict);

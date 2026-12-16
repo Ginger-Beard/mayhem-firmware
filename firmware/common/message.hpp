@@ -2684,6 +2684,7 @@ struct SignatureDetectLteMessage : public Message {
     const int8_t* cap{nullptr}; // the park's stored int8 IQ in the M4's RAM, valid until the next park or image switch (test builds' dump)
     uint32_t cap_bytes{0};
 };
+static_assert(sizeof(SignatureDetectLteMessage) <= Message::MAX_SIZE, "SignatureDetectLteMessage");
 
 // Wi-Fi OFDM park (MODE_WOFDM, PSDO): its counts, once at the park's end (no frame content). M4 -> M0.
 struct SignatureDetectWofdmMessage : public Message {
