@@ -630,7 +630,7 @@ class Analyser {
         }
         res_.root = c.root;
         res_.raster = c.raster;
-        res_.cfo_hz = static_cast<int16_t>(ms::iround(fbest - f0));
+        res_.cfo_10hz = static_cast<int16_t>(ms::iround((fbest - f0) / 10.0f));
         win_f_ = fbest;
         win_t_ = t1;
         res_.pmr1_x10 = x10(c.pmr);
@@ -676,7 +676,7 @@ class Analyser {
         /* the raster centre nearest the PSS (|offset| < 50 kHz: the receiver's error is far less) */
         const int k = ms::iround(ref_f_ / 100000.0f);
         res_.raster = static_cast<int8_t>(k < -kRasterMax - 1 ? -kRasterMax - 1 : (k > kRasterMax + 1 ? kRasterMax + 1 : k));
-        res_.cfo_hz = static_cast<int16_t>(ms::iround(ref_f_ - 100000.0f * static_cast<float>(res_.raster)));
+        res_.cfo_10hz = static_cast<int16_t>(ms::iround((ref_f_ - 100000.0f * static_cast<float>(res_.raster)) / 10.0f));
     }
 
     static uint16_t x10(float v) {

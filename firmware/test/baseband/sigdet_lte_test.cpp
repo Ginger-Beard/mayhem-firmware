@@ -121,7 +121,7 @@ TEST_CASE("lte: named across bandwidth, duplex, load, root, raster, frequency er
         if (sigdet::lte::is_lte(r)) {
             named++;
             CHECK(r.root == p.nid2);
-            if (r.raster != ras) MESSAGE("seed " << s << " raster " << int(r.raster) << " want " << ras << " cfo " << r.cfo_hz << " want " << cfo << " nrb " << p.nrb << " mp " << (s & 1) << " snr " << snr);
+            if (r.raster != ras) MESSAGE("seed " << s << " raster " << int(r.raster) << " want " << ras << " cfo " << r.cfo_10hz * 10 << " want " << cfo << " nrb " << p.nrb << " mp " << (s & 1) << " snr " << snr);
             CHECK(r.raster == ras);
         } else {
             MESSAGE("missed: seed " << s << " a=" << int(r.key_a) << " b=" << int(r.key_b) << " pss " << r.pss1_milli << "/" << r.pss2_milli << " snr " << snr);

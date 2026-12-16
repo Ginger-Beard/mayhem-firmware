@@ -84,7 +84,7 @@ struct Result {
     uint8_t key_b{0};
     uint8_t root{kNoRoot}; /* N_ID_2 (0, 1, 2 = ZC roots 25, 29, 34) of the best PSS candidate */
     int8_t raster{0};      /* its centre: the park's centre + raster x 100 kHz */
-    int16_t cfo_hz{0};     /* that candidate's offset from its raster centre (the receiver's and the cell's error) */
+    int16_t cfo_10hz{0};   /* that candidate's offset from its raster centre, 10 Hz units (+-50 kHz: the receiver's and the cell's error) */
     uint16_t pmr1_x10{0};  /* pass 1: its correlation peak / mean, x 10 */
     uint16_t pss1_milli{0}; /* differential match of its root at the peak, x 1000 */
     uint16_t pss2_milli{0}; /* the same 5 ms away */
