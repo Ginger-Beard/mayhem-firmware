@@ -85,9 +85,12 @@ class Analyser {
     /* A new park of park_samples (at least the capture); the templates are made on the first one (and again
      * after an NR search, which borrows one of them). nr: after the LTE keys, search the capture for an NR
      * (15 kHz SCS) SS block when key A holds. */
-    void begin(uint32_t park_samples, bool nr = false) {
+    static constexpr uint8_t kNr15 = 1;
+    static constexpr uint8_t kNr30 = 2;
+    void begin(uint32_t park_samples, uint8_t nr = 0) {
         if (!ready_) make_zc();
-        nr_req_ = nr;
+        nr_req_ = (nr & kNr15) != 0;
+        n3_req_ = (nr & kNr30) != 0 && !nr_req_;
         park_ = park_samples < kCapture ? static_cast<uint32_t>(kCapture) : park_samples;
         total_ = 0;
         n_ = 0;
@@ -205,6 +208,33 @@ class Analyser {
                 nr_pass2(cand_);
                 if (++cand_ >= ncand_) stage_ = kStDone;
                 return stage_ == kStDone;
+            case kStN3Fold:
+                n3_fold();
+                stage_ = kStN3Key;
+                return false;
+            case kStN3Key:
+                n3_key_a();
+                stage_ = kStN3Tmpl;
+                return false;
+            case kStN3Tmpl:
+                n3_tmpl();
+                stage_ = kStN3Pass1;
+                idx_ = 0;
+                return false;
+            case kStN3Pass1:
+                n3_pass1_block(static_cast<size_t>(idx_));
+                if (++idx_ >= static_cast<int>(kBlocks - 1)) {
+                    n3_pick();
+                    stage_ = ncand_ ? kStN3Pass2 : kStDone;
+                    cand_ = 0;
+                    nr_best_p1_ = -1.0f;
+                    nr_best_pat_ = -1.0f;
+                }
+                return stage_ == kStDone;
+            case kStN3Pass2:
+                n3_pass2(cand_);
+                if (++cand_ >= ncand_) stage_ = kStDone;
+                return stage_ == kStDone;
             case kStDone:
             default:
                 return true;
@@ -223,6 +253,11 @@ class Analyser {
                            kStNrTmpl,
                            kStNrPass1,
                            kStNrPass2,
+                           kStN3Fold,
+                           kStN3Key,
+                           kStN3Tmpl,
+                           kStN3Pass1,
+                           kStN3Pass2,
                            kStDone };
     struct Peak {
         float v{0.0f};
@@ -787,6 +822,7 @@ class Analyser {
         }
         for (auto& h : hyp_) h = Hyp{};
         res_.nr_done = 1;
+        res_.nr_scs = 15;
     }
 
     void nr_pass1_block(size_t b) {
@@ -975,7 +1011,316 @@ class Analyser {
     }
 
     /* the LTE keys are complete: the NR search (asked for, key A holds), else done */
-    Stage lte_end() const { return (nr_req_ && res_.key_a) ? kStNrTmpl : kStDone; }
+    Stage lte_end() const { return (nr_req_ && res_.key_a) ? kStNrTmpl : (n3_req_ ? kStN3Fold : kStDone); }
+
+    /* ---------------------------------------------------------- NR, 30 kHz SCS (FLAG_NR30)
+     * The park is centred on a sync raster point (the M0's). At 1.92 Msps a 30 kHz symbol is 64 samples with a
+     * 4.5-sample CP (5.5 for the first of each 0.5 ms): key A' is the lag-64 product of the stored capture folded
+     * over the 0.5 ms slot, the 14 CP windows at their best alignment (no real-time work: the capture only).
+     * The PSS's 127 subcarriers span 3.8 MHz: only those within +-720 kHz (~49, 38 %) are inside the passband;
+     * B' as at 15 kHz on those, at the park's centre only (offsets of +-1, +-2 subcarriers are searched: a PSS
+     * is found at 0), the SSS 137 samples (two symbols) later. An m-sequence decimated by 2 is the same
+     * m-sequence: a 15 kHz PSS reads ~0.5 as a 30 kHz pattern; key A' (the 30 kHz CP) keeps them apart. */
+    static constexpr int kN3Sym = 64;
+    static constexpr int kN3Win = 14;
+    static constexpr int32_t kN3SssLag = 137;
+    /* the CP windows of the lag-64 product in the slot: [kN3W0[l], kN3W0[l] + kN3WL[l]) (symbol starts 0, 69.5,
+     * 138, ... 68.5 apart; the CP 5.5 / 4.5 samples; whole samples inside it) */
+    static constexpr uint16_t kN3W0[kN3Win] = {64, 134, 202, 271, 339, 408, 476, 545, 613, 682, 750, 819, 887, 956};
+    static constexpr uint8_t kN3WL[kN3Win] = {6, 4, 5, 4, 5, 4, 5, 4, 5, 4, 5, 4, 5, 4};
+
+    void n3_fold() {
+        float* F = reinterpret_cast<float*>(fold_);
+        for (size_t i = 0; i < 2 * kSlot; i++) F[i] = 0.0f;
+        float e = 0.0f;
+        uint32_t ph = kN3Sym % kSlot;
+        for (size_t n = kN3Sym; n < kCapture; n++) {
+            const cpx a = y(n), b = y(n - kN3Sym);
+            F[2 * ph] += a.re * b.re + a.im * b.im;
+            F[2 * ph + 1] += a.im * b.re - a.re * b.im;
+            e += ms::cmag2(a);
+            if (++ph == kSlot) ph = 0;
+        }
+        n3_r0_ = e / static_cast<float>(kCapture - kN3Sym);
+        /* prefix sums in place */
+        float re = 0.0f, im = 0.0f;
+        for (size_t i = 0; i < kSlot; i++) {
+            re += F[2 * i];
+            im += F[2 * i + 1];
+            F[2 * i] = re;
+            F[2 * i + 1] = im;
+        }
+    }
+    cpx n3_win(uint32_t a, uint32_t len) const {
+        const float* F = reinterpret_cast<const float*>(fold_);
+        a %= kSlot;
+        const uint32_t e = a + len;
+        auto at = [&](uint32_t i) { return i ? cpx{F[2 * (i - 1)], F[2 * (i - 1) + 1]} : cpx{0.0f, 0.0f}; };
+        if (e <= kSlot) return ms::csub(at(e), at(a));
+        return ms::cadd(ms::csub(at(kSlot), at(a)), at(e - kSlot));
+    }
+    void n3_key_a() {
+        float best = 0.0f, sum = 0.0f;
+        uint32_t at = 0;
+        cpx bm{0.0f, 0.0f};
+        uint32_t cpn = 0;
+        for (int l = 0; l < kN3Win; l++) cpn += kN3WL[l];
+        for (uint32_t p0 = 0; p0 < kSlot; p0++) {
+            cpx m{0.0f, 0.0f};
+            for (int l = 0; l < kN3Win; l++) m = ms::cadd(m, n3_win(p0 + kN3W0[l], kN3WL[l]));
+            const float a = ms::cmag(m);
+            sum += a;
+            if (a > best) {
+                best = a;
+                at = p0;
+                bm = m;
+            }
+        }
+        float wmax = 0.0f, w[kN3Win];
+        for (int l = 0; l < kN3Win; l++) {
+            w[l] = ms::cmag(n3_win(at + kN3W0[l], kN3WL[l]));
+            if (w[l] > wmax) wmax = w[l];
+        }
+        uint8_t nwin = 0;
+        for (int l = 0; l < kN3Win; l++) nwin += (wmax > 0.0f && w[l] >= 0.25f * wmax) ? 1 : 0;
+        const float per = static_cast<float>(kCapture - kN3Sym) / static_cast<float>(kSlot);
+        const float score = n3_r0_ > 0.0f ? best / (n3_r0_ * static_cast<float>(cpn) * per) : 0.0f;
+        const float mean = sum / static_cast<float>(kSlot);
+        res_.a30_cp_milli = milli(score);
+        res_.a30_pk_x10 = x10(mean > 0.0f ? best / mean : 0.0f);
+        res_.a30_win = nwin;
+        res_.a30_key = (res_.a30_cp_milli >= kA30CpMilli && res_.a30_pk_x10 >= kA30PkX10 && nwin >= kA30MinWin) ? 1 : 0;
+        fa3_ = ms::fast_atan2(bm.im, bm.re) / ms::kTwoPi * 30000.0f; /* the offset modulo 30 kHz */
+        res_.a30_cfo_hz = static_cast<int16_t>(ms::iround(fa3_));
+        b30_ = ms::iround(fa3_ / 7500.0f);
+        frac3_ = fa3_ - 7500.0f * static_cast<float>(b30_);
+    }
+    /* 30 kHz subcarrier k of a 64-sample symbol: index into a 64-point spectrum */
+    static int k64(int k) { return (k + 64) & 63; }
+    int n3_n0() const { return ms::iround(-fa3_ / 30000.0f); }
+    float n3_f(int c) const { return fa3_ + 30000.0f * static_cast<float>(n3_n0() + c); }
+
+    SIGDET_MS_COLD void n3_tmpl() {
+        static constexpr uint8_t x0[7] = {0, 1, 1, 0, 1, 1, 1};
+        for (int i = 0; i < 7; i++) nrx_[i] = x0[i];
+        for (int i = 0; i + 7 < 127; i++) nrx_[i + 7] = static_cast<uint8_t>((nrx_[i + 4] + nrx_[i]) & 1);
+        ready_ = false;
+        const float w = ms::kTwoPi * frac3_ / static_cast<float>(kSampleRate);
+        for (int r = 0; r < kNrRoots; r++) {
+            for (auto& z : work_) z = cpx{0.0f, 0.0f};
+            int vis = 0;
+            for (int n = 0; n < 127; n++) {
+                const int k = n - 64;
+                if (k < -24 || k > 24) continue; /* +-720 kHz */
+                work_[k64(k)] = cpx{nr_d(r, n), 0.0f};
+                vis++;
+            }
+            fft_.run(work_, kN3Sym, true);
+            const float g = 1.0f / std::sqrt(static_cast<float>(vis) * static_cast<float>(kN3Sym));
+            for (int n = 0; n < 256; n++) {
+                if (n < kN3Sym) {
+                    const float a = w * static_cast<float>(n);
+                    work_[n] = ms::cmul(ms::cscale(work_[n], g), cpx{ms::fcos(a), ms::fsin(a)});
+                } else {
+                    work_[n] = cpx{0.0f, 0.0f};
+                }
+            }
+            fft_.run(work_, 256, false);
+            for (int j = 0; j < 128; j++) {
+                const cpx p = work_[(j - 64 + 256) & 255];
+                tmpl_[r][j] = cpx{p.re, -p.im};
+            }
+        }
+        for (auto& h : hyp_) h = Hyp{};
+        res_.nr_done = 1;
+        res_.nr_scs = 30;
+    }
+    void n3_pass1_block(size_t b) {
+        const size_t t0 = b * kBlock;
+        for (size_t n = 0; n < 256; n++) work_[n] = y(t0 + n);
+        fft_.run(work_, 256, false);
+        const int n0 = n3_n0();
+        for (int c = -kNrSc; c <= kNrSc; c++) {
+            const int m = b30_ + 4 * (n0 + c); /* 30 kHz = four 7.5 kHz bins */
+            for (int r = 0; r < kNrRoots; r++) {
+                const cpx* T = tmpl_[r];
+                for (int j = 0; j < 128; j++) prod_[j] = ms::cmul(work_[(m + j - 64 + 512) & 255], T[j]);
+                fft_.run(prod_, 128, true);
+                Hyp& h = hyp_[(c + kNrSc) * kNrRoots + r];
+                float s = 0.0f, best = 0.0f;
+                int bi = 0;
+                for (int i = 0; i < 64; i++) {
+                    const float v = ms::cmag2(prod_[i]);
+                    s += v;
+                    if (v > best) {
+                        best = v;
+                        bi = i;
+                    }
+                }
+                h.sum += s;
+                add_peak(h, best, static_cast<int32_t>(t0 + 2 * static_cast<size_t>(bi)));
+            }
+        }
+    }
+    void n3_pick() {
+        ncand_ = 0;
+        for (int hi = 0; hi < kNrNumSc * kNrRoots; hi++) {
+            const Hyp& h = hyp_[hi];
+            if (!hcount_ || h.sum <= 0.0f) continue;
+            const float mean = h.sum / static_cast<float>(hcount_);
+            for (const Peak& p : h.top) {
+                if (p.t < 0) continue;
+                const float pmr = p.v / mean;
+                if (pmr < kPass1Min) continue;
+                const Cand c{0, static_cast<int8_t>(hi / kNrRoots - kNrSc), static_cast<uint8_t>(hi % kNrRoots), p.t, pmr};
+                int at = ncand_;
+                while (at > 0 && cands_[at - 1].pmr < pmr) at--;
+                if (at >= kMaxCands) continue;
+                for (int j = (ncand_ < kMaxCands ? ncand_ : kMaxCands - 1); j > at; j--) cands_[j] = cands_[j - 1];
+                cands_[at] = c;
+                if (ncand_ < kMaxCands) ncand_++;
+            }
+        }
+        res_.nr_cands = static_cast<uint8_t>(ncand_);
+    }
+    bool inside3(int32_t t) const { return t >= 0 && static_cast<size_t>(t) + kN3Sym <= kCapture; }
+    float corr3(int32_t t, const cpx* q) const {
+        if (!inside3(t)) return 0.0f;
+        float re = 0.0f, im = 0.0f;
+        for (int n = 0; n < kN3Sym; n++) {
+            const cpx a = y(static_cast<size_t>(t) + n);
+            re += a.re * q[n].re - a.im * q[n].im;
+            im += a.re * q[n].im + a.im * q[n].re;
+        }
+        return re * re + im * im;
+    }
+    void spec3(int32_t t, float f_hz) {
+        const float w = -ms::kTwoPi * f_hz / static_cast<float>(kSampleRate);
+        const cpx step{ms::fcos(w), ms::fsin(w)};
+        cpx rot{1.0f, 0.0f};
+        for (int n = 0; n < kN3Sym; n++) {
+            work_[n] = inside3(t) ? ms::cmul(y(static_cast<size_t>(t) + n), rot) : cpx{0.0f, 0.0f};
+            rot = ms::cmul(rot, step);
+        }
+        fft_.run(work_, kN3Sym, false);
+    }
+    void n3_pattern(int r, int n_lo, int n_hi, float& diff, float& flat) const {
+        float e = 0.0f, e2 = 0.0f, de = 0.0f;
+        cpx d{0.0f, 0.0f}, prev{0.0f, 0.0f};
+        for (int n = n_lo; n <= n_hi; n++) {
+            const cpx z = ms::cscale(work_[k64(n - 64)], nr_d(r, n));
+            const float m = ms::cmag2(z);
+            e += m;
+            e2 += m * m;
+            if (n > n_lo) {
+                d = ms::cadd(d, ms::cmulc(prev, z));
+                de += 0.5f * (ms::cmag2(prev) + m);
+            }
+            prev = z;
+        }
+        const float k = static_cast<float>(n_hi - n_lo + 1);
+        flat = e2 > 0.0f ? e * e / (k * e2) : 0.0f;
+        diff = de > 0.0f ? ms::cmag(d) / de : 0.0f;
+    }
+    void n3_pass2(int ci) {
+        const Cand& c = cands_[ci];
+        const float fc = n3_f(c.cfo);
+        int n_lo = 127, n_hi = -1;
+        for (int n = 0; n < 127; n++) {
+            const float f = fc + 30000.0f * static_cast<float>(n - 64);
+            if (f >= -kNrEdgeHz && f <= kNrEdgeHz) {
+                if (n < n_lo) n_lo = n;
+                n_hi = n;
+            }
+        }
+        const int vis = n_hi >= n_lo ? n_hi - n_lo + 1 : 0;
+        if (vis < 2 || vis > 63) return;
+        cpx* p = pss_[kRoots - 1];
+        for (auto& z : work_) z = cpx{0.0f, 0.0f};
+        for (int n = n_lo; n <= n_hi; n++) work_[k64(n - 64)] = cpx{nr_d(c.root, n), 0.0f};
+        fft_.run(work_, kN3Sym, true);
+        const float g = 1.0f / std::sqrt(static_cast<float>(vis) * static_cast<float>(kN3Sym));
+        for (int n = 0; n < kN3Sym; n++) p[n] = ms::cscale(work_[n], g);
+        float p1 = -1.0f, fbest = fc;
+        int32_t t1 = c.t;
+        for (int s = -6; s <= 6; s++) {
+            const float f = fc + 2500.0f * static_cast<float>(s);
+            const float wq = -ms::kTwoPi * f / static_cast<float>(kSampleRate);
+            const cpx step{ms::fcos(wq), ms::fsin(wq)};
+            cpx rot{1.0f, 0.0f};
+            for (int n = 0; n < kN3Sym; n++) {
+                q_[n] = ms::cmul(cpx{p[n].re, -p[n].im}, rot);
+                rot = ms::cmul(rot, step);
+            }
+            for (int d = -3; d <= 3; d++) {
+                const float v = corr3(c.t + d, q_);
+                if (v > p1) {
+                    p1 = v;
+                    fbest = f;
+                    t1 = c.t + d;
+                }
+            }
+        }
+        spec3(t1, fbest);
+        float d1 = 0.0f, f1 = 0.0f, other = 0.0f;
+        for (int r = 0; r < kNrRoots; r++) {
+            float d, fl;
+            n3_pattern(r, n_lo, n_hi, d, fl);
+            if (r == c.root) {
+                d1 = d;
+                f1 = fl;
+            } else if (d > other) {
+                other = d;
+            }
+        }
+        float sss = 0.0f, rep = 1.0f, sflat = 0.0f;
+        if (inside3(t1 + kN3SssLag)) {
+            for (int n = n_lo; n <= n_hi; n++) prod_[n] = ms::cscale(work_[k64(n - 64)], nr_d(c.root, n));
+            spec3(t1 + kN3SssLag, fbest);
+            cpx s2{0.0f, 0.0f}, sd{0.0f, 0.0f};
+            float e2 = 0.0f, e1 = 0.0f, ye = 0.0f, ye2 = 0.0f;
+            for (int n = n_lo; n <= n_hi; n++) {
+                const cpx yv = work_[k64(n - 64)];
+                const float m = ms::cmag2(yv);
+                ye += m;
+                ye2 += m * m;
+                const cpx w = ms::cmulc(yv, prod_[n]);
+                s2 = ms::cadd(s2, ms::cmul(w, w));
+                e2 += ms::cmag2(w);
+                sd = ms::cadd(sd, ms::cscale(w, nr_d(c.root, n)));
+                e1 += ms::cmag(w);
+            }
+            sss = e2 > 0.0f ? ms::cmag(s2) / e2 : 0.0f;
+            rep = e1 > 0.0f ? ms::cmag(sd) / e1 : 1.0f;
+            sflat = ye2 > 0.0f ? ye * ye / (static_cast<float>(vis) * ye2) : 0.0f;
+        }
+        const uint16_t a1 = milli(d1), ao = milli(other), af = milli(f1), as = milli(sss), ar = milli(rep), asf = milli(sflat);
+        const bool pass = a1 >= kNrPssMilli && 10u * a1 >= kNrOtherX10 * static_cast<uint32_t>(ao) && af >= kNrFlatMilli &&
+                          as >= kN3SssMilli && ar <= kNrRepMilli && asf >= kNrSflatMilli && vis >= kN3VisMin;
+        if (pass) {
+            if (res_.nr_pass && p1 <= nr_best_p1_) return;
+            nr_best_p1_ = p1;
+        } else {
+            if (res_.nr_pass || d1 <= nr_best_pat_) return;
+            nr_best_pat_ = d1;
+        }
+        const int16_t cfo = static_cast<int16_t>(ms::iround(fbest / 10.0f));
+        res_.nr_pass = pass ? 1 : 0;
+        res_.nr_root = c.root;
+        res_.nr_raster = 0;
+        res_.nr_sc = c.cfo;
+        res_.nr_vis = static_cast<uint8_t>(vis);
+        res_.nr_cfo_10hz = cfo;
+        res_.nr_pss_milli = a1;
+        res_.nr_other_milli = ao;
+        res_.nr_flat_milli = af;
+        res_.nr_sss_milli = as;
+        res_.nr_rep_milli = ar;
+        res_.nr_sflat_milli = asf;
+        res_.nr_pmr_x10 = x10(c.pmr);
+        /* on the raster point the park is centred on: offset 0, within the receiver's error */
+        res_.nr_key = (pass && c.cfo == 0 && cfo <= kNrCfoMax10Hz && cfo >= -kNrCfoMax10Hz) ? 1 : 0;
+    }
 
     static uint16_t x10(float v) {
         const float s = v * 10.0f;
@@ -1028,6 +1373,11 @@ class Analyser {
     Stage stage_{kStCapture};
     bool ready_{false};
     bool nr_req_{false};
+    bool n3_req_{false};
+    float n3_r0_{0.0f};
+    float fa3_{0.0f};
+    float frac3_{0.0f};
+    int b30_{0};
     float nr_best_p1_{-1.0f};
     float nr_best_pat_{-1.0f};
     uint8_t nrx_[127]{}; /* the NR PSS m-sequence x(0..126) */

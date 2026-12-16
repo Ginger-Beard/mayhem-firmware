@@ -2392,6 +2392,7 @@ struct SignatureDetectConfigMessage : public Message {
     static constexpr uint8_t MODE_WOFDM = 14;        // 20 Msps Wi-Fi OFDM park (PSDO, HackRF Pro: sigdet_wofdm_park.hpp): the channel centre at 0 Hz for vfy_ms, one SignatureDetectWofdmMessage (counts only), then idle; channel: the app's tag
     static constexpr uint8_t FLAG_PASS_ALL = 0x01;   // BLE: forward every CRC valid advert, not only Remote ID (never in MODE_DSSS)
     static constexpr uint8_t FLAG_NR15 = 0x01;       // MODE_LTE: after the LTE keys, the NR (15 kHz SCS) SS block search when key A holds
+    static constexpr uint8_t FLAG_NR30 = 0x02;       // MODE_LTE: after the LTE keys, the NR (30 kHz SCS) SS block search at the park's centre (not with FLAG_NR15)
     static constexpr uint8_t FLAG_RESET_STATS = 0x02;
     static constexpr uint8_t FLAG_CONJUGATE = 0x04;    // bring-up aid: mirror the spectrum (I/Q swapped)
     static constexpr uint8_t FLAG_WIFI_LEGACY = 0x08;  // MODE_DSSS bench aid: also forward French / legacy DJI drone IEs (raw)

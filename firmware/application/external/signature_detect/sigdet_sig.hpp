@@ -457,7 +457,11 @@ struct PulseRule {
  * the NR PSS and SSS structure at a sync raster point, no LTE PSS in the park
  * and no LTE carrier within 9 MHz hold on two parks with the same SS_REF and
  * PSS index (sigdet_lte_cand.hpp verdict_nr). An LTE carrier with an NR SS
- * block (DSS) stays "LTE". */
+ * block (DSS) stays "LTE". nr=30: each park (the line's scan= points: put
+ * lo on a sync raster point and scan= at the raster's step, 1440 above 3 GHz)
+ * looks for an NR SS block at 30 kHz SCS centred on it: key A' (the 30 kHz
+ * slot's CP from the stored capture), the PSS on the ~49 of 127 subcarriers in
+ * the passband and the SSS structure, exactly at the park's centre. */
 struct LteRule {
     uint32_t lo_khz;
     uint32_t hi_khz;
@@ -465,7 +469,7 @@ struct LteRule {
     uint16_t ms;
     uint16_t scan_khz; /* scan= (100..3000, 0 none): also park every scan_khz of lo..hi in turn (sigdet_lte_cand.hpp scan_next) */
     uint8_t dump;      /* test builds only (dump=1): each park's stored capture to /LOGS/LTEDnnnn.C8 */
-    uint8_t nr;        /* nr=15: each park also searches for an NR SS block at 15 kHz SCS; named "NR" (0: off) */
+    uint8_t nr;        /* nr=15 / 30: each park also searches for an NR SS block at that SCS; named "NR" (0: off) */
 };
 
 /* WLAN,f=2437,ms=200,every=10: a Wi-Fi OFDM park (PSDO MODE_WOFDM,

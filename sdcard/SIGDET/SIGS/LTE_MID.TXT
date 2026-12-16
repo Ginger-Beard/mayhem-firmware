@@ -22,8 +22,11 @@
 # on the air here): scan=600 also parks every 600 kHz of each line's span,
 # every other turn (a pass of both spans 35-70 min at every=8). On the air
 # (2026-12-16, panel antenna): the PCS block here carried NR only (an NR SS
-# block on its raster, no LTE PSS anywhere in 1930-1995: not named, as
-# designed); LTE was found on AWS carriers.
+# block on its raster, no LTE PSS anywhere in 1930-1995); with nr=15 that SS
+# block was named "NR" (two agreeing parks, the PSS index as found offline);
+# LTE was found on AWS carriers. A pass of a 65 MHz line at scan=600 takes
+# ~20 min with the NR search (~5 s a park): an SS block is caught on about
+# half the parks that reach it.
 #
 # Bands 100 MHz wide on purpose: the empty spectrum at both ends (the PCS
 # uplink top and DECT 6.0 below 1930, the gap above 1995; below 2110 and the

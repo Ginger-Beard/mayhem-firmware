@@ -550,8 +550,9 @@ void set_signature_detect_pulse(uint8_t tag, uint16_t ms) {
 
 #ifdef PRALINE
 /* LTE park (PSDO): ms at 1.92 Msps, the candidate centre at 0 Hz; one SignatureDetectLteMessage. */
-void set_signature_detect_lte(uint8_t tag, uint16_t ms, bool nr15) {
-    SignatureDetectConfigMessage message{1920000, SignatureDetectConfigMessage::MODE_LTE, tag, nr15 ? SignatureDetectConfigMessage::FLAG_NR15 : static_cast<uint8_t>(0)};
+void set_signature_detect_lte(uint8_t tag, uint16_t ms, uint8_t nr_scs_khz) {
+    const uint8_t flags = nr_scs_khz == 15 ? SignatureDetectConfigMessage::FLAG_NR15 : (nr_scs_khz == 30 ? SignatureDetectConfigMessage::FLAG_NR30 : 0);
+    SignatureDetectConfigMessage message{1920000, SignatureDetectConfigMessage::MODE_LTE, tag, flags};
     message.vfy_ms = ms;
     send_message(&message);
 }

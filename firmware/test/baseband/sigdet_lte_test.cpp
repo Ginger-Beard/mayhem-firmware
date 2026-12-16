@@ -40,7 +40,12 @@
  * without its PSS), NR at 30 kHz SCS (cases B and C), an SS block one
  * subcarrier off the raster, Wi-Fi, GFSK, noise, CW, gated carriers; LTE with
  * an NR SS block in the same slice (DSS) stays LTE with an NR note. The NR
- * search leaves every LTE result as it was. */
+ * search leaves every LTE result as it was.
+ *
+ * NR at 30 kHz SCS (a park centred on a sync raster point): cases B and C,
+ * 4 or 8 blocks a burst, idle to fully loaded: named from 3 dB; never named:
+ * between bursts, NR15 SS blocks, LTE (idle included), Wi-Fi, GFSK, noise, CW,
+ * gated carriers. */
 
 #include "sigdet_lte.hpp"
 #include "sigdet_ofdm_synth.hpp"
@@ -70,7 +75,7 @@ Analyser& analyser() {
     return *a;
 }
 
-Result run(const std::vector<int8_t>& iq, size_t start, bool nr = false) {
+Result run(const std::vector<int8_t>& iq, size_t start, uint8_t nr = 0) { /* nr: Analyser::kNr15 / kNr30 */
     Analyser& a = analyser();
     a.begin(kParkSamples, nr);
     REQUIRE(2 * (start + kParkSamples + 2048) <= iq.size());
@@ -78,7 +83,7 @@ Result run(const std::vector<int8_t>& iq, size_t start, bool nr = false) {
     while (!a.feed(iq.data() + pos, 2048)) pos += 2 * 2048;
     int steps = 0;
     while (!a.step()) steps++;
-    CHECK(steps < (nr ? 600 : 400));
+    CHECK(steps < (nr ? 650 : 400));
     return a.result();
 }
 
@@ -610,7 +615,11 @@ TEST_CASE("nr15: the sync raster, the NR candidates and their two-park name") {
     CHECK_FALSE(nr_raster_ok(1620 * 1200 + 1150, lo, hi));
     CHECK_FALSE(nr_raster_ok(1620 * 1200 + 70, lo, hi));
     CHECK_FALSE(nr_raster_ok(1584 * 1200 + 50, lo, hi)); /* its SS block reaches below lo */
-    CHECK_FALSE(nr_raster_ok(2600 * 1200 + 50, 3000000, 3200000)); /* above 3 GHz: the 1.44 MHz raster, not built */
+    CHECK_FALSE(nr_raster_ok(2600 * 1200 + 50, 3000000, 3200000)); /* above 3 GHz: the 1.44 MHz raster (30 kHz) */
+    CHECK(nr30_raster_ok(3000000 + 1440 * 600, 3800000, 3950000));
+    CHECK_FALSE(nr30_raster_ok(3000000 + 1440 * 600 + 720, 3800000, 3950000));
+    CHECK_FALSE(nr30_raster_ok(3000000 + 1440 * 556, 3800000, 3950000)); /* its SS block reaches below lo */
+    CHECK(nr30_raster_ok(2079 * 1200 + 150, 2490000, 2690000));
     /* a park's SS block: adopted, pending; parks without one (half the parks at 20 ms) are no evidence against */
     Table t{};
     const uint32_t ss = 1620 * 1200 + 150;
@@ -665,4 +674,116 @@ TEST_CASE("nr15: the sync raster, the NR candidates and their two-park name") {
     t.c[j].f_khz = ss + 2400;
     t.c[j].state = PENDING;
     CHECK(adopt_nr(t, 0, ss + 2400) == j);
+}
+
+/* ------------------------------------------------------------------------------------------- NR, 30 kHz SCS */
+TEST_CASE("nr30: named at the park's centre, cases B and C, any load and PSS index") {
+    int named = 0, n = 0;
+    for (int s = 0; s < trials(10); s++) {
+        Rng rng(9300 + s);
+        NrSsbParams p;
+        p.ms = kNrGenMs;
+        p.mu = 1;
+        p.nrb = (s % 2) ? 51 : 65;
+        p.load = (s % 3) * 0.5;
+        p.nid2 = s % 3;
+        p.nid1 = (41 * s) % 336;
+        p.ss_k = (s % 5) * 6 - 12;
+        p.period_ms = 20;
+        p.t_burst_ms = 1 + (s % 8);
+        p.nssb = (s & 1) ? 8 : 4;
+        p.case_b = (s % 4) == 3;
+        const double cfo = (rng.uniform() * 2 - 1) * 1500;
+        const double snr = 3 + 17 * rng.uniform();
+        auto x = nr_ssb(p, rng);
+        if (s & 1) x = multipath(x, 2.0, rng);
+        const auto iq = front(x, -p.ss_k * 30e3 + cfo, snr, 12 + 20 * rng.uniform(), rng);
+        const Result r = run(iq, start_with_burst(p.t_burst_ms, rng), Analyser::kNr30);
+        n++;
+        CHECK_FALSE(sigdet::lte::is_nr15(r));
+        CHECK_FALSE(sigdet::lte::is_lte(r));
+        if (sigdet::lte::is_nr30(r)) {
+            named++;
+            CHECK(r.nr_root == p.nid2);
+            CHECK(r.nr_sc == 0);
+        } else {
+            MESSAGE("missed: seed " << s << " a30=" << int(r.a30_key) << " pk " << r.a30_pk_x10 << " pass=" << int(r.nr_pass) << " pss " << r.nr_pss_milli << " sss " << r.nr_sss_milli << " snr " << snr);
+        }
+    }
+    CHECK(named >= n - n / 5); /* >= 80 % at 3..20 dB */
+}
+
+TEST_CASE("nr30: never named between bursts, on NR15, LTE or anything else") {
+    int names = 0, total = 0;
+    auto check = [&](const char* what, const Result& r) {
+        total++;
+        if (sigdet::lte::is_nr30(r) || sigdet::lte::is_nr15(r)) {
+            names++;
+            MESSAGE("wrong NR name: " << what);
+        }
+    };
+    for (int s = 0; s < trials(2); s++) {
+        Rng rng(9500 + s);
+        {
+            NrSsbParams p;
+            p.ms = kNrGenMs;
+            p.mu = 1;
+            p.nrb = 51;
+            p.load = 0.5;
+            p.nid2 = s % 3;
+            p.t_burst_ms = 1 + (rng() % 8);
+            const auto iq = front(nr_ssb(p, rng), 0, 15, 25, rng);
+            check("NR30, between bursts", run(iq, static_cast<size_t>((p.t_burst_ms + 22.6) * 1920), Analyser::kNr30));
+        }
+        {
+            NrSsbParams p;
+            p.ms = kGenMs;
+            p.mu = 0;
+            p.nrb = 52;
+            p.load = rng.uniform();
+            p.nid2 = s % 3;
+            p.ss_k = static_cast<int>(rng() % 21) - 10;
+            p.period_ms = 5;
+            check("NR15 SS blocks", run(front(nr_ssb(p, rng), -p.ss_k * 15e3 + (static_cast<int>(rng() % 3) - 1) * 30e3, 15, 25, rng), rng() % 8000, Analyser::kNr30));
+        }
+        {
+            LteParams p;
+            p.ms = kGenMs;
+            p.nid2 = s % 3;
+            p.nrb = 50;
+            p.load = 0.5;
+            check("LTE", run(front(lte(p, rng), 0, 15, 25, rng), rng() % 8000, Analyser::kNr30));
+            p.load = 0;
+            check("LTE idle", run(front(lte(p, rng), 0, 10, 25, rng), rng() % 8000, Analyser::kNr30));
+            p.sync = false;
+            p.load = 0.5;
+            check("LTE without PSS/SSS", run(front(lte(p, rng), 0, 20, 25, rng), rng() % 8000, Analyser::kNr30));
+        }
+        {
+            std::vector<cd> x(static_cast<size_t>(kGenMs * 30720), cd{0, 0});
+            add_noise(x, 1, rng);
+            check("noise", run(to_int8(fpga_to_192(x), 4 + 25 * rng.uniform(), rng), rng() % 8000, Analyser::kNr30));
+        }
+        check("cw", run(front(gated(kGenMs, 1, 1, (rng.uniform() * 2 - 1) * 600e3, rng), 0, 40, 25, rng), rng() % 8000, Analyser::kNr30));
+        check("gated 40 us / 1 ms", run(front(gated(kGenMs, 40e-6, 1e-3, 1e3, rng), 0, 30, 25, rng), rng() % 8000, Analyser::kNr30));
+        check("Wi-Fi OFDM", run(front(wifi_ofdm(kGenMs, 0.5, rng), (rng.uniform() * 2 - 1) * 8e6, 20, 25, rng), rng() % 8000, Analyser::kNr30));
+        check("BLE GFSK", run(front(gfsk_bursts(kGenMs, 1e6, 0.5, 300, 0.6e-3, rng), 0, 20, 25, rng), rng() % 8000, Analyser::kNr30));
+        check("DECT GFSK", run(front(gfsk_bursts(kGenMs, 1.152e6, 0.5, 424, 10e-3 / 12, rng), 0, 20, 25, rng), rng() % 8000, Analyser::kNr30));
+    }
+    CHECK(total == trials(2) * 11);
+    CHECK(names == 0);
+}
+
+TEST_CASE("nr30: the 30 kHz search leaves every LTE result as it was") {
+    for (int s = 0; s < trials(3); s++) {
+        Rng rng(9700 + s);
+        LteParams p;
+        p.ms = kGenMs;
+        p.nid2 = s % 3;
+        p.nrb = 25 + 25 * s;
+        p.load = 0.3;
+        const auto iq = front(lte(p, rng), ((s % 7) - 3) * 100e3, 12, 25, rng);
+        const size_t st = rng() % 8000;
+        CHECK(same_lte(run(iq, st, 0), run(iq, st, Analyser::kNr30)));
+    }
 }

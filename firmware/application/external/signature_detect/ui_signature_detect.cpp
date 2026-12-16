@@ -156,7 +156,7 @@ static void format_row(const Entity& entry, RecentEntriesColumns& columns, size_
     else if (sig)
         f.s(entry.cls); /* kind tag; NB hits carry '?' in the label (low confidence) */
     else if (entry.kind == Kind::Pattern) {
-        const uint32_t r = (entry.pat == 0xFE ? (entry.rate10 & 0xFF) : entry.rate10) / 10; /* LTE: bit 8 is the DSS note */
+        const uint32_t r = ((entry.pat == 0xFE || entry.pat == 0xFC) ? (entry.rate10 & 0xFF) : entry.rate10) / 10; /* LTE / NR: bit 8 is a note */
         if (r < 100)
             f.d(r).s("/s");
         else
@@ -2864,7 +2864,7 @@ void SignatureDetectView::report_other(Tracker::Event ev, const Entity& e) {
     const I rssi = e.rssi != kNoRssi ? e.rssi : 0;
     if (pat) {
         const char* const str[] = {e.cls, e.label};
-        const I v[] = {I(e.freq_khz), rssi, I(e.pat == 0xFE ? (e.rate10 & 0xFF) : e.rate10)}; /* LTE: bit 8 is the DSS note */
+        const I v[] = {I(e.freq_khz), rssi, I((e.pat == 0xFE || e.pat == 0xFC) ? (e.rate10 & 0xFF) : e.rate10)}; /* LTE / NR: bit 8 is a note */
         const I* pv = v;
         const char* const* ps = str;
         Fmt{det, sizeof(det)}.t("\"class\":\"$\",\"name\":\"$\",\"freq_khz\":#,\"rssi\":#,\"hits_per_s\":~", pv, ps, Fmt::Esc::Json);
@@ -4114,7 +4114,7 @@ void DetailView::refresh() {
         /* An NR SS block's name (LTE lines with nr=15): what decided it. */
         line(1).s("NR park ").s(e->cls).s(" (1.92 Msps)");
         line(2).s("f ").d(e->freq_khz / 1000).c('.').d(e->freq_khz % 1000 / 100).d(e->freq_khz % 100 / 10).s(" MHz (SS_REF)");
-        line(3).s("SCS 15 kHz, PSS index ").d(e->rate10);
+        line(3).s((e->rate10 & 0x100) ? "SCS 30 kHz" : "SCS 15 kHz").s(", PSS index ").d(e->rate10 & 0xFF);
         line(4).s("CP + PSS + SSS on raster");
         line(5).s("Type only, no cell id");
         lines_[5].color = Theme::getInstance()->fg_medium->foreground;
@@ -5117,13 +5117,14 @@ void SignatureDetectView::start_lte() {
     }
     lte_scan_park_ = sr >= 0;
     if (ni >= 0) {
-        /* the NR candidate's SS_REF 50 kHz above the park's centre (the NR search's raster point 0) */
+        /* the NR candidate's SS_REF 50 kHz above the park's centre (the 15 kHz search's raster point 0), or at it
+         * (30 kHz) */
         const sigdet::ltecand::Cand& c = nr_tab_.c[ni];
         lte_park_rule_ = c.rule < cls.nlte ? c.rule : 0;
         lte_cur_ = -1;
         nr_cur_ = static_cast<int8_t>(ni);
         nr_slot_ = c.slot;
-        lte_f_khz_ = c.f_khz - 50;
+        lte_f_khz_ = c.f_khz - (cls.lte[lte_park_rule_].nr == 30 ? 0 : 50);
         lte_slot_ = 0;
     } else if (lte_scan_park_) {
         const LteRule& r = cls.lte[sr];
@@ -5153,12 +5154,12 @@ void SignatureDetectView::start_lte() {
     phase_t0_ = chTimeNow();
     const bool nr = cls.lte[lte_park_rule_].nr != 0;
     /* both image switches, the park and its analysis (~0.4 s); three times the park in case the M4 runs behind */
-    phase_dwell_ms_ = static_cast<uint16_t>(3u * ms + (nr ? 7000u : 4000u)); /* the analysis ~1.7 s (pass 1 tries 140 hypotheses), the NR search ~1 s more */
+    phase_dwell_ms_ = static_cast<uint16_t>(3u * ms + (nr ? 7000u : 4000u)); /* the analysis ~1.7 s (pass 1 tries 140 hypotheses), the NR search ~2 s more (measured) */
     receiver_model.set_sampling_rate(sigdet::lte::kSampleRate);
     if (sweep_) sweep_->invalidate_rates();
     switch_ofdm_image();
     receiver_model.set_target_frequency(static_cast<rf::Frequency>(lte_f_khz_) * 1000 + sigdet::lte::kSampleRate / 4);
-    baseband::set_signature_detect_lte(lte_tag_, ms, nr);
+    baseband::set_signature_detect_lte(lte_tag_, ms, cls.lte[lte_park_rule_].nr);
 }
 
 void SignatureDetectView::on_lte(const SignatureDetectLteMessage& message) {
@@ -5345,10 +5346,12 @@ const char* SignatureDetectView::nr_end() {
         }
         return "timeout";
     }
-    const uint32_t ss = static_cast<uint32_t>(static_cast<int32_t>(lte_f_khz_) + 100 * r.nr_raster + 50);
-    const bool keys = sigdet::lte::is_nr15(r);
+    const bool scs30 = rule.nr == 30;
+    /* 15 kHz: SS_REF at a raster point of the search; 30 kHz: at the park's centre */
+    const uint32_t ss = scs30 ? lte_f_khz_ : static_cast<uint32_t>(static_cast<int32_t>(lte_f_khz_) + 100 * r.nr_raster + 50);
+    const bool keys = scs30 ? sigdet::lte::is_nr30(r) : sigdet::lte::is_nr15(r);
     nr_key_ += r.nr_key ? 1 : 0;
-    const bool raster = keys && sigdet::ltecand::nr_raster_ok(ss, rule.lo_khz, rule.hi_khz);
+    const bool raster = keys && (scs30 ? sigdet::ltecand::nr30_raster_ok(ss, rule.lo_khz, rule.hi_khz) : sigdet::ltecand::nr_raster_ok(ss, rule.lo_khz, rule.hi_khz));
     if (keys && !raster) nr_offr_++;
     /* an LTE carrier pending or named within its possible width: a DSS carrier's NR overlay, no NR name */
     const bool dss = raster && sigdet::ltecand::lte_near(lte_tab_, ss);
@@ -5395,7 +5398,7 @@ const char* SignatureDetectView::nr_end() {
             if (Entity* x = tracker_.ingest_pattern(mac, static_cast<int8_t>(db < -127 ? -127 : (db > 0 ? 0 : db)), now_s())) {
                 x->pat = 0xFC; /* not a pattern table entry: an NR SS block found by an LTE line's park */
                 x->freq_khz = c.f_khz;
-                x->rate10 = c.root; /* the detail view's PSS index (N_ID_2) */
+                x->rate10 = static_cast<uint16_t>(c.root | (scs30 ? 0x100u : 0u)); /* the detail view's PSS index (N_ID_2); bit 8: 30 kHz */
                 memset(x->label, 0, sizeof(x->label));
                 const char* l = "NR";
                 for (size_t q = 0; l[q] && q + 1 < sizeof(x->label); q++) x->label[q] = l[q];
@@ -5436,6 +5439,7 @@ void SignatureDetectView::lte_row(const sigdet::lte::Result& r, uint32_t f_khz, 
         f.s(";nras=").d(r.nr_raster).c('/').d(r.nr_sc).c('/').d(static_cast<int32_t>(r.nr_cfo_10hz) * 10).s(";nvis=").d(r.nr_vis);
         f.s(";npss=").d(r.nr_pss_milli).c('/').d(r.nr_other_milli).c('/').d(r.nr_flat_milli).s(";nsss=").d(r.nr_sss_milli).c('/').d(r.nr_rep_milli).c('/').d(r.nr_sflat_milli);
         f.s(";npmr=").d(r.nr_pmr_x10).s(";ntab=").d(nr_tab_.n);
+        if (r.nr_scs == 30) f.s(";a30=").d(r.a30_key).c('/').d(r.a30_cp_milli).c('/').d(r.a30_pk_x10).c('/').d(r.a30_win);
     }
 #if SIGDET_DEBUG
     if (lte_dump_last_ != -1) f.s(";dump=").d(lte_dump_last_);

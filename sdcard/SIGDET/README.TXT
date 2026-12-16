@@ -285,7 +285,7 @@ LTE  LTE parks (HackRF Pro, up to 2 lines a class):
      index (one of three) only; no SSS, MIB, timing or cell identity. One LTE
      row a park (measurements only).
      nr=15 (default off): every park of the line also looks for an NR SS
-     block at 15 kHz SCS (bands below 3 GHz) when key A holds (~1 s more a
+     block at 15 kHz SCS (bands below 3 GHz) when key A holds (~2 s more a
      park): (B') the NR PSS (a length-127 m-sequence, one of three) at a
      point 50 kHz off the park's 100 kHz raster within +-250 kHz, on the
      subcarriers inside the 1.92 Msps passband (~95 of 127), its phase pattern
@@ -301,8 +301,18 @@ LTE  LTE parks (HackRF Pro, up to 2 lines a class):
      evidence against (5 such parks drop a pending one, 6 a named one; a
      named one is parked again every 20 s). Not named: SS blocks off the
      sync raster (non-standalone / secondary cells may sit anywhere on the
-     channel raster), NR at 30 kHz SCS, NR above 3 GHz. Kept: the PSS index
-     and that it is 15 kHz; no SSS sequence, PBCH, MIB or cell identity.
+     channel raster). Kept: the PSS index and that it is 15 kHz; no SSS
+     sequence, PBCH, MIB or cell identity.
+     nr=30: NR SS blocks at 30 kHz SCS (n41, n77 / n78), one sync raster
+     point a park: put lo on a raster point and scan= at the raster's step
+     (above 3 GHz 3000 MHz + N x 1.44 MHz: scan=1440; n41 N x 1200 + 150
+     kHz: scan=1200); the park is centred on the point. (A') the 30 kHz
+     slot's cyclic prefix (lag 33.3 us, 14 windows a 0.5 ms slot) on the
+     stored capture; (B') the NR PSS on the ~49 of its 127 subcarriers inside
+     the 1.92 Msps passband (a 30 kHz PSS is 3.8 MHz wide), exactly at the
+     centre, and the SSS structure two symbols later. The other rules as at
+     15 kHz (the SS block, 7.2 MHz, inside lo..hi; no LTE PSS; 2 parks). An SS
+     block off the raster point by more than a few kHz is not looked for.
 WLAN Wi-Fi OFDM parks (HackRF Pro, up to 3 lines a class):
        WLAN,f=2437,ms=200,every=15
      f the 20 MHz channel's centre (MHz), ms 50..1000 (200), every 5..50 s

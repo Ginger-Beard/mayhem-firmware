@@ -116,7 +116,17 @@ struct Result {
     uint16_t nr_sflat_milli{0}; /* that symbol's energy spread over the visible subcarriers (a sparse symbol is no SSS) */
     uint16_t nr_pmr_x10{0};     /* pass 1: the candidate's correlation peak / mean, x 10 */
     uint8_t nr_cands{0};
-    uint8_t nr_pass{0};         /* the reported candidate passed the pattern / SSS tests (nr_key: and on the raster) */
+    uint8_t nr_pass{0};
+    /* NR at 30 kHz SCS (FLAG_NR30 parks: the park centred on a sync raster point; the nr_ fields above are then
+     * the 30 kHz search's, nr_raster 0): key A' from the stored capture (lag 64, the 30 kHz slot's 14 CP windows) */
+    uint8_t nr_scs{0};          /* 15 or 30: which search filled the nr_ fields (0: none) */
+    uint8_t a30_key{0};         /* A': the 30 kHz slot's CP structure */
+    uint8_t a30_win{0};
+    uint8_t a30_pad{0};
+    uint16_t a30_cp_milli{0};
+    uint16_t a30_pk_x10{0};
+    int16_t a30_cfo_hz{0};      /* A' fold phase as an offset modulo 30 kHz */
+    uint16_t a30_pad2{0};         /* the reported candidate passed the pattern / SSS tests (nr_key: and on the raster) */
 };
 
 /* LTE is named on both keys and a whole capture. */
@@ -135,12 +145,22 @@ constexpr uint16_t kNrSflatMilli = 400; /* that symbol's energy spread (>= ~38 s
 constexpr uint8_t kNrVisMin = 60;       /* PSS subcarriers inside the passband, at least */
 constexpr int16_t kNrCfoMax10Hz = 400;  /* on the raster: within 4 kHz of the raster point (the receiver's error) */
 
+/* NR 30 kHz key A' (sigdet_lte.hpp n3_key_a): the 30 kHz slot's CP windows on the stored capture */
+constexpr uint16_t kA30CpMilli = 150;
+constexpr uint16_t kA30PkX10 = 50;
+constexpr uint8_t kA30MinWin = 2;
+constexpr uint16_t kN3SssMilli = 600;   /* B' 30 kHz: the SSS test on ~48 subcarriers (stricter than 15 kHz's) */
+constexpr uint8_t kN3VisMin = 40;
+
 /* An NR park result: B' with key A, no LTE PSS in the same park (LTE and NR exclude each other; a DSS carrier
  * shows the LTE PSS and is LTE), a whole capture. The M0 then checks the SS_REF against the sync raster. */
 inline bool is_nr15(const Result& r) {
-    return r.drops == 0 && r.samples && r.key_a && !r.key_b && r.nr_done && r.nr_key && r.nr_root < 3;
+    return r.drops == 0 && r.samples && r.key_a && !r.key_b && r.nr_done && r.nr_scs == 15 && r.nr_key && r.nr_root < 3;
 }
 /* The NR keys held but the park also found an LTE PSS: the DSS note on an LTE result, never an NR name. */
+inline bool is_nr30(const Result& r) {
+    return r.drops == 0 && r.samples && r.a30_key && !r.key_b && r.nr_done && r.nr_scs == 30 && r.nr_key && r.nr_root < 3;
+}
 inline bool nr15_with_lte(const Result& r) {
     return r.drops == 0 && r.samples && r.key_a && r.key_b && r.nr_done && r.nr_key && r.nr_root < 3;
 }

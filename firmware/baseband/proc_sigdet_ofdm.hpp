@@ -41,7 +41,8 @@
  *   of park (the key A sums), the first 10.33 ms stored for key B; then the
  *   analysis one step per DMA buffer; one SignatureDetectLteMessage, idle.
  *   FLAG_NR15: the analysis also searches the capture for an NR (15 kHz SCS)
- *   SS block after the LTE keys when key A holds (~1 s more).
+ *   SS block after the LTE keys when key A holds (~2 s more); FLAG_NR30: the
+ *   30 kHz SCS search at the park's centre (key A' from the stored capture).
  *   A park during which a DMA buffer was lost reports drops (no name).
  * - MODE_WOFDM (sigdet_wofdm.hpp): 20 Msps with the channel centre at 0 Hz
  *   for vfy_ms; a burst gate every sample, a burst's preamble analysed

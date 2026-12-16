@@ -1068,8 +1068,8 @@ const char* SigParser::parse_line(const char* line, size_t len) {
                 r.scan_khz = static_cast<uint16_t>(v);
                 continue;
             }
-            if (f.key("nr")) { /* also NR SS blocks at 15 kHz SCS (sigdet_lte_cand.hpp verdict_nr) */
-                if (!parse_uint(f.vb, f.ve, 15, v) || (v != 0 && v != 15)) return "nr not 0 or 15";
+            if (f.key("nr")) { /* also NR SS blocks at 15 or 30 kHz SCS (sigdet_lte_cand.hpp verdict_nr) */
+                if (!parse_uint(f.vb, f.ve, 30, v) || (v != 0 && v != 15 && v != 30)) return "nr not 0, 15 or 30";
                 r.nr = static_cast<uint8_t>(v);
                 continue;
             }

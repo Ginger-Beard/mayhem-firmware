@@ -337,6 +337,19 @@ inline bool nr_raster_ok(uint32_t ss_khz, uint32_t lo_khz, uint32_t hi_khz) {
     return ss_khz >= lo_khz + 1800 && ss_khz + 1785 <= hi_khz;
 }
 
+/* 30 kHz SS blocks: above 3 GHz the raster is 3000 MHz + N x 1.44 MHz (38.101-1 5.4.3.1), below it as at 15 kHz;
+ * the block (240 x 30 kHz) inside the line's span. */
+inline bool nr30_raster_ok(uint32_t ss_khz, uint32_t lo_khz, uint32_t hi_khz) {
+    bool on;
+    if (ss_khz >= 3000000) {
+        on = ss_khz <= 24250000 && (ss_khz - 3000000) % 1440 == 0;
+    } else {
+        const uint32_t m = ss_khz >= 50 ? (ss_khz - 50) % 1200 : 1;
+        on = m == 0 || m == 100 || m == 200;
+    }
+    return on && ss_khz >= lo_khz + 3600 && ss_khz + 3570 <= hi_khz;
+}
+
 /* An LTE candidate pending or named within kDssKhz of f: an NR SS block there may be a DSS carrier's. */
 inline bool lte_near(const Table& lte, uint32_t f_khz) {
     for (size_t i = 0; i < lte.n; i++)
