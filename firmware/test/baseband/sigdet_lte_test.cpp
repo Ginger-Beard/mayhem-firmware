@@ -130,6 +130,20 @@ TEST_CASE("lte: named across bandwidth, duplex, load, root, raster, frequency er
     CHECK(named >= n - n / 10); /* >= 90 % at 3..20 dB (the long run measures the rest) */
 }
 
+TEST_CASE("lte: a mirrored spectrum shows root 25 as the diagnostic root 38, not named") {
+    Rng rng(4242);
+    LteParams p;
+    p.ms = kGenMs;
+    p.nid2 = 0;
+    p.nrb = 50;
+    auto x = lte(p, rng);
+    for (auto& v : x) v = std::conj(v);
+    const Result r = run(front(x, 0, 15, 25, rng), 3000);
+    CHECK(r.key_a == 1);
+    CHECK(r.root == 3);
+    CHECK_FALSE(sigdet::lte::is_lte(r));
+}
+
 TEST_CASE("lte: an idle cell (reference symbols, PSS / SSS only)") {
     int named = 0;
     for (int s = 0; s < trials(4); s++) {

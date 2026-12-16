@@ -82,7 +82,8 @@ struct Result {
     uint8_t pad0{0};
     uint8_t key_a{0};
     uint8_t key_b{0};
-    uint8_t root{kNoRoot}; /* N_ID_2 (0, 1, 2 = ZC roots 25, 29, 34) of the best PSS candidate */
+    uint8_t root{kNoRoot}; /* N_ID_2 (0, 1, 2 = ZC roots 25, 29, 34) of the best PSS candidate; 3: root 38, i.e. a
+                            * root 25 seen through a mirrored spectrum (a receiver fault, never named) */
     int8_t raster{0};      /* its centre: the park's centre + raster x 100 kHz */
     int16_t cfo_10hz{0};   /* that candidate's offset from its raster centre, 10 Hz units (+-50 kHz: the receiver's and the cell's error) */
     uint16_t pmr1_x10{0};  /* pass 1: its correlation peak / mean, x 10 */
@@ -100,7 +101,7 @@ struct Result {
 
 /* LTE is named on both keys and a whole capture. */
 inline bool is_lte(const Result& r) {
-    return r.drops == 0 && r.samples && r.key_a && r.key_b;
+    return r.drops == 0 && r.samples && r.key_a && r.key_b && r.root < 3; /* root 3: a mirrored 25 (diagnostic) */
 }
 
 }  // namespace lte

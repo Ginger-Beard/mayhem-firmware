@@ -617,7 +617,8 @@ INTERFERENCE SCAN (SCAN lines)
   dup: a carrier already named under another candidate; - none), f_khz (the
   park's centre), ms, samples, drops, clip, lvl (cdBFS), a, cp (x1000), cp_pk
   (x10), cp_win, acf (|R(L)|/R(0) x1000 at 16.7 / 33.3 / 50 / 66.7 / 83.3
-  us), b, root (0..2, -1 none), ras (x100 kHz from f_khz), cfo (Hz), pss
+  us), b, root (0..2; 3: root 38, a root 25 seen through a mirrored spectrum,
+  a receiver fault, never named; -1 none), ras (x100 kHz from f_khz), cfo (Hz), pss
   (x1000, at the peak / 5 ms away), oth, flat, coh (x1000), pmr (x10), cands,
   cyc (M4 cycles of the analysis), table.
   HB_RX also: wl_parks, wl_named, wl_sig_ok (valid L-SIGs, all parks).

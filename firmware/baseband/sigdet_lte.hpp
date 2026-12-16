@@ -66,7 +66,8 @@ class Analyser {
     static constexpr size_t kHalfFrame = 9600;           /* 5 ms */
     static constexpr size_t kSlot = 960;                 /* 0.5 ms */
     static constexpr int kNumRaster = 2 * kRasterMax + 1;
-    static constexpr int kRoots = 3;
+    static constexpr int kRoots = 4;     /* 25, 29, 34, and 38: a mirrored 25 (a receiver whose spectrum is mirrored; never named) */
+    static constexpr int kLteRoots = 3;
     static constexpr int kCfoSteps = 2;                 /* pass 1 also at +-15, +-30 kHz (whole subcarriers) */
     static constexpr int kNumCfo = 2 * kCfoSteps + 1;
     static constexpr int kHyps = kNumRaster * kNumCfo * kRoots;
@@ -213,14 +214,10 @@ class Analyser {
     using cpx = ms::cpx;
 
     /* ---------------------------------------------------------- templates */
-    static int bin_of(int raster) { /* round(raster x 100 kHz / 7.5 kHz) */
-        const int num = raster * 40;
-        return num >= 0 ? (num + 1) / 3 : -((-num + 1) / 3);
-    }
-    static int frac_of(int raster) { /* the rest, in 2.5 kHz: -1, 0, +1 */
-        return raster * 40 - 3 * bin_of(raster);
-    }
-    static int zc_root(int nid2) { return nid2 == 0 ? 25 : (nid2 == 1 ? 29 : 34); }
+    /* the n with fa + 15 kHz n nearest raster x 100 kHz (the hypotheses keep key A's offset modulo 15 kHz) */
+    int n_of(int raster) const { return ms::iround((100000.0f * static_cast<float>(raster) - fa_) / 15000.0f); }
+    float hyp_f(int raster, int c) const { return fa_ + 15000.0f * static_cast<float>(n_of(raster) + c); }
+    static int zc_root(int nid2) { return nid2 == 0 ? 25 : (nid2 == 1 ? 29 : (nid2 == 2 ? 34 : 38)); }
     /* subcarrier k (-31..-1, 1..31) of the PSS: index into zc_ (0..61) */
     static int zc_index(int k) { return k < 0 ? k + 31 : k + 30; }
 
@@ -250,9 +247,11 @@ class Analyser {
      * the offset key A's fold measured (fa_, modulo one subcarrier): with the 100 kHz raster and whole
      * subcarriers of offset every hypothesis is a whole number of 7.5 kHz bins away from one of the three. */
     SIGDET_MS_COLD void make_tmpl() {
+        b0_ = ms::iround(fa_ / 7500.0f);
+        frac_ = fa_ - 7500.0f * static_cast<float>(b0_);
         for (int r = 0; r < kRoots; r++) {
-            for (int fi = 0; fi < 3; fi++) {
-                const float w = ms::kTwoPi * (2500.0f * static_cast<float>(fi - 1) + fa_) / static_cast<float>(kSampleRate);
+            {
+                const float w = ms::kTwoPi * frac_ / static_cast<float>(kSampleRate);
                 for (size_t n = 0; n < 256; n++) {
                     if (n < kBlock) {
                         const float a = w * static_cast<float>(n);
@@ -264,7 +263,7 @@ class Analyser {
                 fft_.run(work_, 256, false);
                 for (int j = 0; j < 128; j++) {
                     const cpx p = work_[(j - 64 + 256) & 255];
-                    tmpl_[r][fi][j] = cpx{p.re, -p.im}; /* conj */
+                    tmpl_[r][j] = cpx{p.re, -p.im}; /* conj */
                 }
             }
         }
@@ -450,12 +449,13 @@ class Analyser {
         fft_.run(work_, 256, false);
         hcount_ += 64;
         for (int k = -kRasterMax; k <= kRasterMax; k++) {
-            const int fi = frac_of(k) + 1;
             for (int c = -kCfoSteps; c <= kCfoSteps; c++) {
-            const int m = bin_of(k) + 2 * c; /* 15 kHz = two bins */
+            /* F = fa + 15 kHz n near k x 100 kHz: n of the one within +-7.5 kHz of it, plus c */
+            const int n = n_of(k) + c;
+            const int m = b0_ + 2 * n; /* 15 kHz = two 7.5 kHz bins */
             for (int r = 0; r < kRoots; r++) {
-                const cpx* T = tmpl_[r][fi];
-                for (int j = 0; j < 128; j++) prod_[j] = ms::cmul(work_[(m + j - 64 + 256) & 255], T[j]);
+                const cpx* T = tmpl_[r];
+                for (int j = 0; j < 128; j++) prod_[j] = ms::cmul(work_[(m + j - 64 + 512) & 255], T[j]);
                 fft_.run(prod_, 128, true);
                 Hyp& h = hyp_[((k + kRasterMax) * kNumCfo + (c + kCfoSteps)) * kRoots + r];
                 float s = 0.0f, best = 0.0f;
@@ -577,7 +577,7 @@ class Analyser {
     void pass2(int ci) {
         const Cand& c = cands_[ci];
         const float f0 = static_cast<float>(c.raster) * 100000.0f;
-        const float fc = f0 + 15000.0f * static_cast<float>(c.cfo) + fa_; /* the hypothesis' frequency */
+        const float fc = hyp_f(c.raster, c.cfo); /* the hypothesis' frequency */
         /* the fine frequency and the peak at the full rate */
         float p1 = -1.0f, fbest = fc;
         int32_t t1 = c.t;
@@ -596,6 +596,7 @@ class Analyser {
         float d1 = 0.0f, coh = 0.0f, f1 = 0.0f, other = 0.0f;
         window_spectrum(t1, fbest);
         for (int r = 0; r < kRoots; r++) {
+            if (r != c.root && r >= kLteRoots) continue; /* the mirror root is not an "other" root */
             float d, h, fl;
             pattern(r, d, h, fl);
             if (r == c.root) {
@@ -692,7 +693,7 @@ class Analyser {
     alignas(4) int8_t cap_[2 * kCapture];
     alignas(4) int8_t lin_[2 * (kBlock + kChunk)];
     int32_t fold_[2 * kSlot];
-    cpx tmpl_[kRoots][3][128];
+    cpx tmpl_[kRoots][128];
     cpx pss_[kRoots][kBlock];
     cpx zc_[kRoots][62];
     cpx work_[256];
@@ -708,6 +709,8 @@ class Analyser {
     float best_pss1_{-1.0f};
     float best_p1_{-1.0f};
     float fa_{0.0f};       /* key A's offset modulo a subcarrier (Hz) */
+    float frac_{0.0f};     /* fa_ less the nearest whole 7.5 kHz bin (b0_) */
+    int b0_{0};
     float win_f_{0.0f};    /* the reported candidate's frequency and peak (for the refinement) */
     int32_t win_t_{0};
     float ref_best_{-1.0f};
