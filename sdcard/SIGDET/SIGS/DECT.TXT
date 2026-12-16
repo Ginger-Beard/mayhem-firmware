@@ -21,7 +21,7 @@
 # named only when the S-field matches (<= 1 wrong bit of 32), the A-field's
 # R-CRC checks (on the M4, which sends no A-field bits on: the base's identity
 # is never kept) and two bursts of a dwell are whole DECT slots apart. Counts
-# in the log's HB2 rows (dect_*). The NB rows below stay energy only ('?').
+# in the log's HB_RX rows (dect_*). The NB rows below stay energy only ('?').
 RX,dect
 GAIN,amp=1,lna=32,vga=30
 BAND,name=DCT,lo=1916,hi=1930,points=180,dwell=500

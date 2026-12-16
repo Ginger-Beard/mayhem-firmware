@@ -270,7 +270,7 @@ RX   receivers and built-in drone detectors a class asks for:
              the 16 PAT entries). Named only when the S-field matches, the
              A-field's R-CRC checks (on the M4: no A-field bits, so no base
              identity, ever reach the app) and two bursts of a dwell are whole
-             DECT slots (416.7 us) apart. Counts: HB2 dect_*.
+             DECT slots (416.7 us) apart. Counts: HB_RX rows (dect_*).
      Without rid / dji / rfcls those detectors list, log and beep nothing:
      Remote ID and DJI adverts then reach the survey as ordinary advertisers
      (BLE_SEEN with sd=FFFA for Remote ID). A class change drops every entry of
@@ -564,6 +564,13 @@ INTERFERENCE SCAN (SCAN lines)
   included), hum_clipped, floor_full (floor rises that found the 4 floor
   slots taken), emit_full (new emitters with no slot they could take). The
   HB cyc_ms of a scan class is the last pass time.
+  HB_RX with each HB (classes with RX,dect or PULSE lines): dect_rx (DECT
+  hit messages), dect_crc / dect_inv / dect_bad (A-field R-CRC good, good
+  only inverted, bad), dect_pairs (bursts whole slots apart), dect_dwok
+  (dwells that passed both keys), pulse_parks, pulse_named. PULSE a pulse
+  park: name=, f_khz, ms, samples, cyc, floor, peak, clip, pulses, pre,
+  es_ok, acq_ok, unchk, ms_bad, ssr_a, ssr_c, ssr_p2, ssr_s, dme_x, dme_y,
+  full, w (width histogram, 0.25 us bins), pri (us x count, three).
 
 OPEN IN APP (PIVOT TO ANOTHER APP)
 ----------------------------------
@@ -997,7 +1004,7 @@ level      number in the unit of the next column
 unit       dBFS (on-board receivers, uncalibrated), dBm (ESP32), dB>floor (sweep)
 lat, lon   degrees: the drone's position (RID rows); our own position (GPS or
            the manual one) when known in SIG, SCN_*, BLE_SEEN / BLE_SUM,
-           NRG_*, ZW_*, FSK_*, FOX*, HB, HB2 and HB3 rows; the saved position
+           NRG_*, ZW_*, FSK_*, FOX*, HB, HB2, HB3 and HB_RX rows; the saved position
            in POS_LOAD / POS_SAVE. Never in RF, PAT, DJI, DID, CAP rows
 detail     key=value pairs separated by ';' (keys below; empty ones left out)
 

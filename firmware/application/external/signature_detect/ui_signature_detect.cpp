@@ -3508,7 +3508,7 @@ void SignatureDetectView::heartbeat_row() {
         "drops", "drops_ble", "drops_sweep", "drops_switch", "drops_pat", "drops_wifi", "qf", "qf_rid", "fsk_syncs", "fsk_ok", "fsk_bad", "m0_stack_free_w", "rid_skip", "wifi_frames", "wifi_fcs_ok", "wifi_fcs_bad", "wifi_beacon", "wifi_probe", "wifi_action",
         "wifi_rid", "pat_hits", "pat_rx", "did_cands", "did_dets", "slices", "stalls", "partial", "i2c_faults", "i2c_recov",
         "clk_err", "entities", "heap_core", "heap_free", "rows", "lost", "log_err", "bytes", "srv_drop", "srv_ble", "srv_nrg", "usb_drop",
-        "lna", "vga", "amp", "fsk_nochk", "fsk_rx", "gain_drops", "dect_rx", "dect_crc", "dect_inv", "dect_bad", "dect_pairs", "dect_dwok"};
+        "lna", "vga", "amp", "fsk_nochk", "fsk_rx", "gain_drops"};
     const I v[] = {I(now_s()), cycle_ms_, m.cpu_pct, I(m.aa_hits), I(m.ok), I(m.crc_bad), I(m.rid_ok), I(m.rid_fwd), I(m.other_fwd),
                    I(w_other_dup_.total), I(w_other_qf_.total), I(m.vendor_ok), I(w_drops_.total), I(w_drops_ble_.total), I(w_drops_sweep_.total),
                    I(w_drops_switch_.total), I(w_drops_pat_.total), I(w_drops_wifi_.total), I(w_qf_.total), I(w_qf_rid_.total), I(m.fsk_syncs), I(m.fsk_ok), I(m.fsk_bad + m.fsk_qf), I(get_free_stack_space()), I(rid_skip_), I(m.wifi_frames), I(m.wifi_fcs_ok),
@@ -3517,8 +3517,7 @@ void SignatureDetectView::heartbeat_row() {
                    I(portapack::clock_manager.sampling_frequency_errors()), I(tracker_.size()), I(chCoreStatus()), I(heap_free),
                    I(log_rows_ + 2), I(log_lost_), I(log_errs_), I(log_bytes_), sig_mem_ ? I(sig_mem_->budget.dropped()) : 0,
                    sig_mem_ ? I(sig_mem_->ble.used()) : 0, sig_mem_ ? I(sig_mem_->nrg.used()) : 0, I(usb_dropped_),
-                   I(receiver_model.lna()), I(receiver_model.vga()), I(receiver_model.rf_amp()), I(m.fsk_nochk), I(fsk_rx_), I(gain_drops_),
-                   I(dect_rx_), I(dect_crc_), I(dect_inv_), I(dect_bad_), I(dect_pairs_), I(dect_dwok_)};
+                   I(receiver_model.lna()), I(receiver_model.vga()), I(receiver_model.rf_amp()), I(m.fsk_nochk), I(fsk_rx_), I(gain_drops_)};
     static_assert(sizeof(kKeys) / sizeof(kKeys[0]) == sizeof(v) / sizeof(v[0]), "heartbeat keys");
     /* Two rows (HB: system, BLE, drops; HB2: Wi-Fi, pattern, DroneID,
      * sweep, bus, memory, log), each well under 512 bytes. */
@@ -3573,6 +3572,22 @@ void SignatureDetectView::heartbeat_row() {
         f.s(";pass_ms=").d(static_cast<int32_t>(pass_ms_)).s(";hum_clipped=").d(hum_clipped_);
         if (scan_) f.s(";floor_full=").d(static_cast<int32_t>(scan_->floor_full())).s(";emit_full=").d(static_cast<int32_t>(scan_->emit_full()));
         put_pos_src(f);
+        log_line(row);
+    }
+    /* HB_DECT (classes with RX,dect): the DECT dwells' counts (sigdet_dect.hpp): hit
+     * messages, R-CRC good / good inverted / bad, slot pairs, dwells that passed both
+     * keys; and the pulse parks' (PULSE lines): parks, parks that named. Counts only. */
+    bool dect = false;
+    for (size_t i = 0; i < pat_table_.size(); i++) dect = dect || pat_table_.entry(i).check == PAT_CHECK_DECT;
+    const bool pulse = sig_ready() && sig_mem_->cls.npulse;
+    if (dect || pulse) {
+        char(&row)[200] = row_buf<200>();
+        Fmt f{row, sizeof(row)};
+        row_begin(f, "HB_RX", "");
+        f.s(",,").s(sig_name_.c_str(), Fmt::Esc::Csv).s(",,,,,,,,dect_rx=").d(static_cast<int32_t>(dect_rx_));
+        f.s(";dect_crc=").d(static_cast<int32_t>(dect_crc_)).s(";dect_inv=").d(static_cast<int32_t>(dect_inv_)).s(";dect_bad=").d(static_cast<int32_t>(dect_bad_));
+        f.s(";dect_pairs=").d(static_cast<int32_t>(dect_pairs_)).s(";dect_dwok=").d(static_cast<int32_t>(dect_dwok_));
+        f.s(";pulse_parks=").d(static_cast<int32_t>(pulse_parks_)).s(";pulse_named=").d(static_cast<int32_t>(pulse_named_));
         log_line(row);
     }
 }
