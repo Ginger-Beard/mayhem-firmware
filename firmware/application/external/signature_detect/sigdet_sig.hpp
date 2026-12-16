@@ -129,6 +129,11 @@
  *   PULSE,f=1090,ms=500,every=20   a pulse park (PulseRule below; up to
  *     kSigMaxPulse): Mode S parity, SSR and DME timing counted on the M4,
  *     counts only (no address, squawk or position).
+ *   LTE,lo=1930,hi=1995,every=8,ms=100   LTE parks (LteRule below; up to
+ *     kSigMaxLte): the cyclic prefix and the PSS on the M4 (PSDO), measurements
+ *     only (the PSS root index; no cell identity).
+ *   WLAN,f=2437,ms=200,every=15   a Wi-Fi OFDM park (WlanRule below; up to
+ *     kSigMaxWlan): STF and L-SIG on the M4 (PSDO), counts only.
  *   RX,ble,wifi,droneid,rid,dji,rfcls,dect   receivers and built-in drone
  *     detectors a class asks for: ble (BLE dwells without BLE rules), wifi
  *     (Wi-Fi Remote ID dwells), droneid (DJI DroneID dwells), rid (Remote ID,
@@ -166,6 +171,8 @@ constexpr size_t kSigNameLen = 16;              /* class name (file stem) incl. 
 constexpr size_t kSigMaxFsk = 4;                /* FSK + ZW rules, and so dwells, a class */
 constexpr size_t kSigMaxScan = 2;               /* SCAN ranges (interference scan) */
 constexpr size_t kSigMaxPulse = 2;              /* PULSE lines (pulse parks in PSDM) */
+constexpr size_t kSigMaxLte = 2;                /* LTE lines (LTE parks in PSDO) */
+constexpr size_t kSigMaxWlan = 3;               /* WLAN lines (Wi-Fi OFDM parks in PSDO) */
 constexpr uint32_t kSigFullRateSpanKhz = 14000; /* a custom band this wide sweeps at 20 Msps (spec_an::Sweep) */
 /* Class files listed on the wheel after the built-in Drones entry. Each one is
  * an OptionsField entry on the M0 heap (std::pair<std::string, int32_t>: 28
@@ -437,6 +444,29 @@ struct PulseRule {
     uint16_t every_s;
 };
 
+/* LTE,lo=1930,hi=1995,every=8,ms=100: LTE parks (PSDO MODE_LTE, sigdet_lte_park.hpp) on
+ * the carriers the class's sweep finds in lo..hi (MHz, at most 200 MHz wide;
+ * a BAND must cover it, wider than it so the band's floor shows): one park
+ * of ms (20..500, default 100) every `every` s (3..60, default 8) on one
+ * candidate centre in turn (sigdet_lte_cand.hpp). Named "LTE" when the
+ * cyclic-prefix key and the PSS key both hold, on two parks. */
+struct LteRule {
+    uint32_t lo_khz;
+    uint32_t hi_khz;
+    uint16_t every_s;
+    uint16_t ms;
+};
+
+/* WLAN,f=2437,ms=200,every=10: a Wi-Fi OFDM park (PSDO MODE_WOFDM,
+ * sigdet_wofdm_park.hpp) on the 20 MHz channel centred at f (MHz), ms long
+ * (50..1000, default 200), every `every` s (5..50, default 15). Named "Wi-Fi
+ * OFDM" when bursts with the short training field decode a valid L-SIG. */
+struct WlanRule {
+    uint32_t f_khz;
+    uint16_t ms;
+    uint16_t every_s;
+};
+
 /* One class as loaded (lives in the M4 RAM PSDT lends the app). */
 struct SigClass {
     char name[kSigNameLen];
@@ -458,6 +488,10 @@ struct SigClass {
     SigGain gain;                /* the GAIN line: the gains while the class is selected */
     uint8_t npulse;
     PulseRule pulse[kSigMaxPulse];
+    uint8_t nlte;
+    LteRule lte[kSigMaxLte];
+    uint8_t nwlan;
+    WlanRule wlan[kSigMaxWlan];
     SigReport report;
 };
 

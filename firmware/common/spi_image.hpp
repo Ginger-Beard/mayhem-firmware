@@ -148,6 +148,8 @@ constexpr image_tag_t image_tag_signature_detect{'P', 'S', 'D', 'T'};
 constexpr image_tag_t image_tag_sigdet_meter{'P', 'S', 'D', 'M'};
 /* Signature Detect's measure park (sigdet_measure.hpp): HackRF Pro test builds (EXTAPP_DEBUG) only, for now. */
 constexpr image_tag_t image_tag_sigdet_measure{'P', 'S', 'D', 'X'};
+/* Signature Detect's OFDM parks (LTE: sigdet_lte.hpp): HackRF Pro only. */
+constexpr image_tag_t image_tag_sigdet_ofdm{'P', 'S', 'D', 'O'};
 
 constexpr image_tag_t image_tag_noop{'P', 'N', 'O', 'P'};
 

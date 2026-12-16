@@ -61,6 +61,7 @@
 #include "sigdet_open.hpp"
 #include "sigdet_resume.hpp"
 #include "sigdet_vfy_sched.hpp"
+#include "sigdet_lte_cand.hpp"
 /* HackRF Pro: the stage-A recovery (a gateware load at entry, and again when the sweeps show the
  * receiver's I/Q pairing slip: sigdet_gw.hpp). Build option SIGDET_GW_RELOAD (external.cmake). */
 #if defined(PRALINE) && defined(SIGDET_GW_RELOAD) && SIGDET_GW_RELOAD
@@ -296,6 +297,8 @@ class SignatureDetectView : public View {
     static constexpr uint8_t kVfy = 0xF6;     /* phase_band_ of a verification park (PSDM MODE_VERIFY: sigdet_vfy_sched.hpp) */
     static constexpr uint8_t kMeas = 0xF5;    /* phase_band_ of a measure park (PSDX MODE_MEASURE, debug builds) */
     static constexpr uint8_t kPulse = 0xF4;   /* phase_band_ of a pulse park (PSDM MODE_PULSE: the class's PULSE lines) */
+    static constexpr uint8_t kLte = 0xF3;     /* phase_band_ of an LTE park (PSDO MODE_LTE: the class's LTE lines) */
+    static constexpr uint8_t kWofdm = 0xF2;   /* phase_band_ of a Wi-Fi OFDM park (PSDO MODE_WOFDM: the class's WLAN lines) */
     static constexpr uint8_t kSetupBands = 6;
 
     struct BandStat {
@@ -472,6 +475,29 @@ class SignatureDetectView : public View {
     sigdet::pulse::Result pulse_res_{};
     uint32_t pulse_cycles_{0};
     uint32_t pulse_f_khz_{0}; /* the park's frequency, kept at its start (a class change may come in between) */
+    /* LTE parks (LTE lines; PSDO, sigdet_lte_park.hpp): the last park's start
+     * (uptime s), the park under way (its candidate, centre, tag), its result;
+     * counts for HB_RX. Measurements only: no cell identity reaches the M0. */
+    sigdet::ltecand::Table lte_tab_{}; /* candidate carrier centres (sigdet_lte_cand.hpp), ~130 B */
+    uint32_t lte_last_s_{0};
+    int8_t lte_cur_{-1};
+    uint8_t lte_tag_{0};
+    bool lte_done_{false};
+    uint32_t lte_f_khz_{0};
+    uint8_t lte_slot_{0};
+    sigdet::lte::Result lte_res_{};
+    uint32_t lte_parks_{0}, lte_named_{0}, lte_both_{0}, lte_a_{0}, lte_b_{0}, lte_drops_{0};
+    bool ofdm_image_{false}; /* PSDO loaded: the next switch_image() loads PSDT or PSDM */
+    /* Wi-Fi OFDM parks (WLAN lines; PSDO, sigdet_wofdm_park.hpp): as the pulse parks. Counts only. */
+    uint8_t wl_cursor_{0};
+    int8_t wl_cur_{-1};
+    uint8_t wl_tag_{0};
+    bool wl_done_{false};
+    uint32_t wl_f_khz_{0};
+    uint32_t wl_last_s_[kSigMaxWlan]{};
+    uint8_t wl_misses_[kSigMaxWlan]{};
+    sigdet::wofdm::Result wl_res_{};
+    uint32_t wl_parks_{0}, wl_named_{0}, wl_sig_ok_{0};
     /* DECT dwells (RX,dect; sigdet_dect.hpp): the R-CRC-valid hits of the
      * dwell wait here and count for the pattern scan only if two of them are
      * whole slots apart. Counts only: no A-field bits reach the M0. */
@@ -897,6 +923,8 @@ class SignatureDetectView : public View {
     /* Fox hunt view. */
     void open_track(const TrackTarget& t);
     bool fox_image_ok() const;
+    bool ofdm_image_ok() const;
+    void switch_ofdm_image();
     void switch_image(bool fox);
     void restart_counters();
     bool target_of(const Entity& e, TrackTarget& t) const;
@@ -977,6 +1005,17 @@ class SignatureDetectView : public View {
     void start_pulse();
     void end_pulse();
     void pulse_row(const sigdet::pulse::Result& r, uint32_t f_khz, uint32_t ms, sigdet::pulse::Name name);
+    bool lte_due_now();
+    void start_lte();
+    void on_lte(const SignatureDetectLteMessage& message);
+    void end_lte();
+    void lte_dwell(uint8_t band);
+    void lte_row(const sigdet::lte::Result& r, uint32_t f_khz, uint32_t ms, const char* verdict);
+    bool wl_due_now();
+    void start_wl();
+    void on_wofdm(const SignatureDetectWofdmMessage& message);
+    void end_wl();
+    void wl_row(const sigdet::wofdm::Result& r, uint32_t f_khz, uint32_t ms, bool named);
 #if SIGDET_DEBUG
     bool measure_image_ok() const;
     void switch_measure_image();
@@ -1087,6 +1126,16 @@ class SignatureDetectView : public View {
             this->on_measure(*static_cast<const SignatureDetectMeasureMessage*>(p));
         }};
 #endif
+    MessageHandlerRegistration message_handler_wofdm{
+        Message::ID::SignatureDetectWofdm,
+        [this](Message* const p) {
+            this->on_wofdm(*static_cast<const SignatureDetectWofdmMessage*>(p));
+        }};
+    MessageHandlerRegistration message_handler_lte{
+        Message::ID::SignatureDetectLte,
+        [this](Message* const p) {
+            this->on_lte(*static_cast<const SignatureDetectLteMessage*>(p));
+        }};
     MessageHandlerRegistration message_handler_pulse{
         Message::ID::SignatureDetectPulse,
         [this](Message* const p) {

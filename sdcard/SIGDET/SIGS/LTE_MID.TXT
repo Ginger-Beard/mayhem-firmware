@@ -1,0 +1,25 @@
+# Signature Detect signature class: LTE downlinks in the US PCS (1930-1995 MHz,
+# bands 2/25) and AWS (2110-2200 MHz, bands 4/66) blocks, from LTE parks (LTE
+# lines, /SIGDET/README.TXT; HackRF Pro). Format: /SIGDET/README.TXT.
+#
+# The sweep places candidate carrier centres (runs 8 dB over the band's floor,
+# their widths against the LTE channel widths); each park (PSDO, 1.92 Msps,
+# 100 ms, ~1 s with the image switches) looks at one candidate for two keys:
+# the cyclic prefix of 15 kHz OFDM in the LTE slot's timing, and the LTE
+# primary sync (a Zadoff-Chu root on the 62 subcarriers at the carrier
+# centre, twice, 5 ms apart). Both keys on two parks name "LTE" at the centre
+# the PSS was found on. Kept of the cell: the PSS root index (one of three)
+# only; no cell identity, no timing, no system information. NR carriers in
+# these blocks (and DSS carriers without an LTE PSS at their centre) are not
+# named.
+#
+# Bands 100 MHz wide on purpose: the empty spectrum at both ends (the PCS
+# uplink top and DECT 6.0 below 1930, the gap above 1995; below 2110 and the
+# AWS-4 / H block above 2180) gives the floor the carriers are measured from.
+# A run that reaches the band's edge is not used (its width is unknown).
+# 2026-12-16: host tested on synthetic LTE / NR / Wi-Fi / GFSK / pulse signals
+# and offline on recorded LTE and NR downlinks; on the air: see the ledger.
+BAND,name=PCS,lo=1910,hi=2010,points=320,dwell=300
+BAND,name=AWS,lo=2100,hi=2200,points=320,dwell=300
+LTE,lo=1930,hi=1995,every=8,ms=100
+LTE,lo=2110,hi=2199,every=8,ms=100

@@ -256,6 +256,45 @@ PULSE a pulse park (up to 2 a class): PULSE,f=1090,ms=500,every=15
      the service's frequency: ADS-B / Mode S at 1090, 1030 interrogator at
      1030, DME/TACAN in 960-1215; anywhere else the park only measures. One
      PULSE row a park (counts only). Three parks without a name drop the row.
+LTE  LTE parks (HackRF Pro, up to 2 lines a class):
+       LTE,lo=1930,hi=1995,every=8,ms=100
+     lo..hi MHz (at most 200 MHz) must lie inside one of the class's BANDs,
+     which should reach past it so the band's floor shows. After each sweep
+     dwell of that band the carriers in lo..hi are estimated from the
+     points' mean levels (runs 8 dB over the band's 10th percentile): a run
+     of an LTE width (1.08, 2.7, 4.5, 9, 13.5, 18 MHz occupied) gives its
+     middle; other runs give their middle and the centres a 5 / 10 / 15 /
+     20 MHz carrier would have against either edge (at most 8 candidates a
+     class). One park every `every` s (3..60, default 8) on one candidate in
+     turn: PSDO is loaded, 1.92 Msps with the candidate at 0 Hz for ms
+     (20..500, default 100), ~1 s in all with both image switches. Two keys,
+     both structure, never power: (A) the cyclic prefix: y[n] y*[n-66.7 us]
+     folded over the 0.5 ms slot must show the LTE slot's CP windows (7
+     symbols, 138 / 137 samples apart) well above the fold's other
+     alignments; (B) the primary sync: a Zadoff-Chu root 25 / 29 / 34 on the
+     62 subcarriers around a centre within +-300 kHz of the candidate's,
+     whose phase pattern must be there (and the other roots' not), with the
+     energy spread over the 62, and again 5 ms later. Both keys on two parks
+     (the same root) name "LTE" (class CELL) at the centre the PSS was found
+     on; three parks without both drop it. Kept of the cell: the PSS root
+     index (one of three) only; no SSS, MIB, timing or cell identity. NR is
+     not named (no second key fits: its SS block sits anywhere on a 1.44 MHz
+     raster). One LTE row a park (measurements only).
+WLAN Wi-Fi OFDM parks (HackRF Pro, up to 3 lines a class):
+       WLAN,f=2437,ms=200,every=15
+     f the 20 MHz channel's centre (MHz), ms 50..1000 (200), every 5..50 s
+     (15). PSDO is loaded, 20 Msps with the channel at 0 Hz. A gate on 0.8 us
+     power blocks (10 dB over the floor after a quiet 3.2 us) catches bursts;
+     each caught preamble is checked for two keys: (1) the short training
+     field's 0.8 us periodicity (normalised lag-16 correlation >= 0.75 over
+     5.6 us, the 0.4 us lag under half of it) and (2) a valid legacy SIGNAL
+     field: channel from the long training field, BPSK, deinterleaved, K = 7
+     Viterbi; a legal rate, reserved bit 0, even parity, tail 0, length >= 1,
+     the re-encoded bits within 6 of 48. Named "Wi-Fi OFDM" (class WIFI) when
+     two or more bursts pass and they are at least half of those decoded;
+     three parks without drop it. Kept: rates and lengths as counts; nothing
+     after the SIGNAL symbol (no MAC address, network name or frame). One WOFDM
+     row a park.
 RX   receivers and built-in drone detectors a class asks for:
        RX,ble,wifi,droneid,rid,dji,rfcls,dect
      ble     BLE dwells without BLE rules
@@ -564,13 +603,32 @@ INTERFERENCE SCAN (SCAN lines)
   included), hum_clipped, floor_full (floor rises that found the 4 floor
   slots taken), emit_full (new emitters with no slot they could take). The
   HB cyc_ms of a scan class is the last pass time.
-  HB_RX with each HB (classes with RX,dect or PULSE lines): dect_rx (DECT
+  HB_RX with each HB (classes with RX,dect, PULSE, LTE or WLAN lines): dect_rx (DECT
   hit messages), dect_crc / dect_inv / dect_bad (A-field R-CRC good, good
   only inverted, bad), dect_pairs (bursts whole slots apart), dect_dwok
   (dwells that passed both keys), pulse_parks, pulse_named. PULSE a pulse
   park: name=, f_khz, ms, samples, cyc, floor, peak, clip, pulses, pre,
   es_ok, acq_ok, unchk, ms_bad, ssr_a, ssr_c, ssr_p2, ssr_s, dme_x, dme_y,
   full, w (width histogram, 0.25 us bins), pri (us x count, three).
+  HB_RX also: lte_parks, lte_a, lte_b (parks key A / key B held), lte_both,
+  lte_named (names), lte_drops (parks with a lost DMA buffer: no verdict),
+  lte_cands (the candidate table). LTE an LTE park: name= (LTE: named now;
+  LTE (again) / LTE (kept): named before; pending: one park with both keys;
+  dup: a carrier already named under another candidate; - none), f_khz (the
+  park's centre), ms, samples, drops, clip, lvl (cdBFS), a, cp (x1000), cp_pk
+  (x10), cp_win, acf (|R(L)|/R(0) x1000 at 16.7 / 33.3 / 50 / 66.7 / 83.3
+  us), b, root (0..2, -1 none), ras (x100 kHz from f_khz), cfo (Hz), pss
+  (x1000, at the peak / 5 ms away), oth, flat, coh (x1000), pmr (x10), cands,
+  cyc (M4 cycles of the analysis), table.
+  HB_RX also: wl_parks, wl_named, wl_sig_ok (valid L-SIGs, all parks).
+  WOFDM a Wi-Fi OFDM park: name=, f_khz, ms, samples, drops (DMA buffers the
+  preamble analysis overran: expected, not an error), floor, bursts, busy
+  (bursts skipped while one waited), stf (lag-16 correlation histogram <0.5 /
+  0.5-0.75 / 0.75-0.9 / >=0.9), torn (snapshots lost to a dropped buffer),
+  stf_fail (analysed, STF key failed; busy also counts bursts after 24
+  analyses), stf_ok, sig (valid / decoded), bad, rates
+  (6/9/12/18/24/36/48/54 Mb/s), dist (re-encoding distance 0..7), len_sum, cfo
+  (Hz), cyc (M4 cycles of the analyses).
 
 OPEN IN APP (PIVOT TO ANOTHER APP)
 ----------------------------------

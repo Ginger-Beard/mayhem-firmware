@@ -51,6 +51,8 @@
 #include "sigdet_vfy.hpp"
 #include "sigdet_feature.hpp"
 #include "sigdet_pulse_park.hpp"
+#include "sigdet_lte_park.hpp"
+#include "sigdet_wofdm_park.hpp"
 
 #include "utility.hpp"
 
@@ -64,7 +66,7 @@ class Message {
         /* Assign consecutive IDs. IDs are used to index array. */
 
         /* Fork-local IDs: a fixed block above upstream's, never renumbered when upstream adds
-         * IDs (theirs go before MAX, ours stay here). Ranges: Signature Detect 192..207,
+         * IDs (theirs go before MAX, ours stay here). Ranges: Signature Detect 192..207 (full: the next one goes to the spare 216..223),
          * RFI Hunt 208..211, GPS 212..215, spare 216..223. MessageHandlerMap (event_m0.cpp)
          * gives the block its own slots after upstream's, so the gap costs no RAM. */
         SignatureDetectConfig = 192,
@@ -81,6 +83,8 @@ class Message {
         SignatureDetectVerify = 203,
         SignatureDetectMeasure = 204,
         SignatureDetectPulse = 205,
+        SignatureDetectLte = 206,
+        SignatureDetectWofdm = 207,
         SignatureDetectFold = 208,
         GpsRxConfig = 212,
         GpsRxStatus = 213,
@@ -2384,6 +2388,8 @@ struct SignatureDetectConfigMessage : public Message {
     static constexpr uint8_t MODE_MEASURE = 10;      // 4 Msps measure park (PSDX, test builds only: sigdet_measure.hpp): meas, the request, copied while the M4 handles this message; one SignatureDetectMeasureMessage, then idle; channel: unused (the request's tag)
     static constexpr uint8_t MODE_MEASURE_SYNC = 11; // the extra SYNC pass over the last measure park's stored samples (PSDX, after its SignatureDetectMeasureMessage, no new park): meas_sync, copied while the M4 handles this message; one SignatureDetectMeasureMessage with sync_pass = 1, then idle
     static constexpr uint8_t MODE_PULSE = 12;        // 4 Msps pulse park (PSDM, sigdet_pulse_park.hpp): the signal at 0 Hz for vfy_ms, one SignatureDetectPulseMessage (counts only), then idle; channel: the app's tag
+    static constexpr uint8_t MODE_LTE = 13;          // 1.92 Msps LTE park (PSDO, HackRF Pro: sigdet_lte_park.hpp): the candidate centre at 0 Hz for vfy_ms, one SignatureDetectLteMessage (measurements only), then idle; channel: the app's tag
+    static constexpr uint8_t MODE_WOFDM = 14;        // 20 Msps Wi-Fi OFDM park (PSDO, HackRF Pro: sigdet_wofdm_park.hpp): the channel centre at 0 Hz for vfy_ms, one SignatureDetectWofdmMessage (counts only), then idle; channel: the app's tag
     static constexpr uint8_t FLAG_PASS_ALL = 0x01;   // BLE: forward every CRC valid advert, not only Remote ID (never in MODE_DSSS)
     static constexpr uint8_t FLAG_RESET_STATS = 0x02;
     static constexpr uint8_t FLAG_CONJUGATE = 0x04;    // bring-up aid: mirror the spectrum (I/Q swapped)
@@ -2664,6 +2670,26 @@ struct SignatureDetectPulseMessage : public Message {
     uint32_t cycles{0};  // M4 cycles the park's work took
     uint8_t tag{0};      // the config's channel
     sigdet::pulse::Result res{};
+};
+
+// LTE park (MODE_LTE, PSDO): its measurements and keys, once at the park's end (no cell identity). M4 -> M0.
+struct SignatureDetectLteMessage : public Message {
+    constexpr SignatureDetectLteMessage()
+        : Message{ID::SignatureDetectLte} {}
+
+    uint32_t t_ms{0};
+    uint8_t tag{0}; // the config's channel
+    sigdet::lte::Result res{};
+};
+
+// Wi-Fi OFDM park (MODE_WOFDM, PSDO): its counts, once at the park's end (no frame content). M4 -> M0.
+struct SignatureDetectWofdmMessage : public Message {
+    constexpr SignatureDetectWofdmMessage()
+        : Message{ID::SignatureDetectWofdm} {}
+
+    uint32_t t_ms{0};
+    uint8_t tag{0}; // the config's channel
+    sigdet::wofdm::Result res{};
 };
 
 // Measure park (MODE_MEASURE, PSDX): the feature vector, once at the park's end. M4 -> M0.

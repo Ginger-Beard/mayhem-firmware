@@ -1,0 +1,17 @@
+# Signature Detect signature class: Wi-Fi OFDM (802.11a/g/n/ac/ax) on the
+# 2.4 GHz channels 1, 6 and 11, from Wi-Fi OFDM parks (WLAN lines,
+# /SIGDET/README.TXT; HackRF Pro). Format: /SIGDET/README.TXT.
+#
+# Each park (PSDO, 20 Msps, 200 ms, ~1 s with the image switches) gates the
+# channel's bursts and looks at their preambles: the short training field
+# (0.8 us periodicity, cancelling at 0.4 us) and the legacy SIGNAL field,
+# decoded (channel from the long training field, BPSK, the K = 7 code) and
+# checked: a legal rate, the reserved bit, the parity, the tail. Named "Wi-Fi
+# OFDM" when at least two bursts of a park pass and they are at least half of
+# those decoded. Kept: the L-SIG rates and lengths as counts. Nothing after the
+# SIGNAL symbol is looked at: no MAC address, network name or frame content.
+# 802.11b (DSSS) beacons are the RX,wifi receiver's (not this class's).
+# For 5 GHz, add a line per channel centre, e.g. WLAN,f=5180 (three lines at most).
+WLAN,f=2412,ms=200,every=15
+WLAN,f=2437,ms=200,every=15
+WLAN,f=2462,ms=200,every=15

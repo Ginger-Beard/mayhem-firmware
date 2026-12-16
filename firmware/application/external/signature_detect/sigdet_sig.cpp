@@ -1032,6 +1032,59 @@ const char* SigParser::parse_line(const char* line, size_t len) {
         return nullptr;
     }
 
+    if (equals(tb, te, "WLAN")) {
+        if (c.nwlan >= kSigMaxWlan) return "over 3 WLAN rules";
+        WlanRule r{0, 200, 15};
+        uint32_t v = 0;
+        while (f.next()) {
+            if (!f.has_eq) return "no '=' in a field";
+            if (f.key("f")) {
+                if (!parse_mhz(f.vb, f.ve, r.f_khz, 400000)) return "bad f";
+            } else if (f.key("ms")) {
+                if (!parse_uint(f.vb, f.ve, 1000, v) || v < 50) return "ms not 50..1000";
+                r.ms = static_cast<uint16_t>(v);
+            } else if (f.key("every")) {
+                if (!parse_uint(f.vb, f.ve, 50, v) || v < 5) return "every not 5..50";
+                r.every_s = static_cast<uint16_t>(v);
+            } else if (f.key("valid") || f.key("label")) {
+                continue;
+            } else {
+                return "unknown key";
+            }
+        }
+        if (!r.f_khz) return "no f";
+        c.wlan[c.nwlan++] = r;
+        return nullptr;
+    }
+
+    if (equals(tb, te, "LTE")) {
+        if (c.nlte >= kSigMaxLte) return "over 2 LTE rules";
+        LteRule r{0, 0, 8, 100};
+        uint32_t v = 0;
+        while (f.next()) {
+            if (!f.has_eq) return "no '=' in a field";
+            if (f.key("lo")) {
+                if (!parse_mhz(f.vb, f.ve, r.lo_khz, 400000)) return "bad lo";
+            } else if (f.key("hi")) {
+                if (!parse_mhz(f.vb, f.ve, r.hi_khz, 400000)) return "bad hi";
+            } else if (f.key("ms")) {
+                if (!parse_uint(f.vb, f.ve, 500, v) || v < 20) return "ms not 20..500";
+                r.ms = static_cast<uint16_t>(v);
+            } else if (f.key("every")) {
+                if (!parse_uint(f.vb, f.ve, 60, v) || v < 3) return "every not 3..60";
+                r.every_s = static_cast<uint16_t>(v);
+            } else if (f.key("valid") || f.key("label")) {
+                continue;
+            } else {
+                return "unknown key";
+            }
+        }
+        if (!r.lo_khz || !r.hi_khz || r.hi_khz <= r.lo_khz) return "no lo..hi";
+        if (r.hi_khz - r.lo_khz > 200000) return "lo..hi over 200 MHz";
+        c.lte[c.nlte++] = r;
+        return nullptr;
+    }
+
     if (equals(tb, te, "RX")) {
         while (f.next()) {
             if (f.has_eq) return "RX: words only";

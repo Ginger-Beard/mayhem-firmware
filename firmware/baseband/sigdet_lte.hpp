@@ -1,0 +1,644 @@
+/*
+ * Copyright (C) 2026 PortaPack Mayhem contributors
+ *
+ * This file is part of PortaPack.
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2, or (at your option)
+ * any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program; see the file COPYING.  If not, write to
+ * the Free Software Foundation, Inc., 51 Franklin Street,
+ * Boston, MA 02110-1301, USA.
+ */
+
+/* The LTE park's analyser (PSDO MODE_LTE; the result and the keys:
+ * common/sigdet_lte_park.hpp). Header only, no ChibiOS: the host test runs it
+ * as it is (firmware/test/baseband/sigdet_lte_test.cpp).
+ *
+ * While the park runs (every DMA buffer, in the baseband thread): the first
+ * kCapture int8 IQ samples at 1.92 Msps are stored (10.33 ms: two PSS 5 ms
+ * apart whatever the start; 39.7 KB); every sample of the park goes into key
+ * A's slot fold P[n mod 960] += y[n] y*[n - 128] (int32, 7.7 KB) and the
+ * power and DC sums, ~30 cycles a sample (the M4 has ~104 at 1.92 Msps).
+ * Then the analysis, one piece per step() (one per DMA buffer, <~1.5 ms each,
+ * so the event thread runs between them):
+ *  - key A from the fold (prefix sums, the 960 alignments of the CP windows);
+ *  - the log's lags 16.7 / 33.3 / 50 / 83.3 us on the stored capture, one a step;
+ *  - pass 1, one 128-sample block a step: FFT256 of 256 samples, and for each
+ *    root (3) and raster offset (7: -300..+300 kHz) the 128 bins around the
+ *    offset times the template's spectrum, IFFT128: the PSS correlation at
+ *    every second sample (0.96 Msps). Each hypothesis keeps the sum of |c|^2
+ *    and its two highest peaks;
+ *  - pass 2, one candidate a step (the kMaxCands highest peak / mean): the
+ *    peak at the full rate with a fine frequency search (+-7.5 kHz in
+ *    1.25 kHz), the window's FFT128 there and 5 ms away, the roots' phase
+ *    patterns on the 62 subcarriers.
+ * Memory ~62 KB (capture 39,680, fold 7,680, templates 12,288, work 3 KB).
+ * Cycles (estimated; measured on the device in Result::cycles): pass 1
+ * ~0.3 M a block, ~45 M in all; pass 2 ~0.2 M a candidate. */
+
+#ifndef __SIGDET_LTE_HPP__
+#define __SIGDET_LTE_HPP__
+
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+
+#include "sigdet_lte_park.hpp"
+#include "sigdet_ms_dsp.hpp"
+
+namespace sigdet {
+namespace lte {
+
+class Analyser {
+   public:
+    static constexpr size_t kBlock = 128;
+    static constexpr size_t kBlocks = 155;
+    static constexpr size_t kCapture = kBlock * kBlocks; /* 19,840 samples, 10.33 ms */
+    static constexpr size_t kHalfFrame = 9600;           /* 5 ms */
+    static constexpr size_t kSlot = 960;                 /* 0.5 ms */
+    static constexpr int kNumRaster = 2 * kRasterMax + 1;
+    static constexpr int kRoots = 3;
+    static constexpr int kHyps = kNumRaster * kRoots;
+    static constexpr int kMaxCands = 4;
+    static constexpr float kPass1Min = 8.0f; /* a pass-1 peak / mean worth a pass 2 */
+    static constexpr size_t kChunk = 2048;   /* the lag sums work in pieces of at most this (a DMA buffer) */
+    static constexpr size_t kLagMax = 160;
+    static_assert(kLags[kNumLags - 1] == kLagMax && kLags[kLagLte] == kBlock, "lags");
+
+    Analyser() = default;
+    Analyser(const Analyser&) = delete;
+    Analyser& operator=(const Analyser&) = delete;
+
+    /* A new park of park_samples (at least the capture); the templates are made on the first one. */
+    void begin(uint32_t park_samples) {
+        if (!ready_) make_templates();
+        park_ = park_samples < kCapture ? static_cast<uint32_t>(kCapture) : park_samples;
+        total_ = 0;
+        n_ = 0;
+        sum_i_ = sum_q_ = 0;
+        pow_ = 0;
+        lag_n_ = 0;
+        std::memset(fold_, 0, sizeof(fold_));
+        phase_ = 0;
+        stage_ = kStCapture;
+        idx_ = 0;
+        ncand_ = 0;
+        cand_ = 0;
+        best_pss1_ = -1.0f;
+        best_p1_ = -1.0f;
+        for (auto& h : hyp_) h = Hyp{};
+        res_ = Result{};
+    }
+
+    /* n IQ pairs (int8, I first): the first kCapture are stored, every one of the park goes into the
+     * lag sums and the fold; true once the park is complete. */
+    bool feed(const int8_t* iq, size_t n) {
+        if (stage_ != kStCapture) return true;
+        while (n && total_ < park_) {
+            size_t c = n > kChunk ? kChunk : n;
+            if (c > park_ - total_) c = park_ - total_;
+            if (n_ < kCapture) {
+                const size_t s = c < kCapture - n_ ? c : kCapture - n_;
+                std::memcpy(cap_ + 2 * n_, iq, 2 * s);
+                n_ += s;
+            }
+            lags(iq, c);
+            total_ += static_cast<uint32_t>(c);
+            iq += 2 * c;
+            n -= c;
+        }
+        if (total_ < park_) return false;
+        stage_ = kStPrep;
+        return true;
+    }
+
+    bool capturing() const { return stage_ == kStCapture; }
+    bool done() const { return stage_ == kStDone; }
+    const Result& result() const { return res_; }
+    Result& result() { return res_; }
+
+    /* One piece of the analysis; true when the result is complete. */
+    bool step() {
+        switch (stage_) {
+            case kStCapture:
+                return false;
+            case kStPrep:
+                prep();
+                stage_ = kStKeyA;
+                return false;
+            case kStKeyA:
+                key_a();
+                stage_ = kStLagLog;
+                idx_ = 0;
+                return false;
+            case kStLagLog:
+                if (static_cast<size_t>(idx_) != kLagLte) lag_stored(static_cast<size_t>(idx_));
+                if (++idx_ >= static_cast<int>(kNumLags)) {
+                    stage_ = kStPass1;
+                    idx_ = 0;
+                }
+                return false;
+            case kStPass1:
+                pass1_block(static_cast<size_t>(idx_));
+                if (++idx_ >= static_cast<int>(kBlocks - 1)) {
+                    pick_candidates();
+                    stage_ = ncand_ ? kStPass2 : kStDone;
+                    cand_ = 0;
+                }
+                return stage_ == kStDone;
+            case kStPass2:
+                pass2(cand_);
+                if (++cand_ >= ncand_) stage_ = kStDone;
+                return stage_ == kStDone;
+            case kStDone:
+            default:
+                return true;
+        }
+    }
+
+   private:
+    enum Stage : uint8_t { kStCapture,
+                           kStPrep,
+                           kStKeyA,
+                           kStLagLog,
+                           kStPass1,
+                           kStPass2,
+                           kStDone };
+    struct Peak {
+        float v{0.0f};
+        int32_t t{-1};
+    };
+    struct Hyp {
+        float sum{0.0f};
+        uint32_t count{0};
+        Peak top[2]{};
+    };
+    struct Cand {
+        int8_t raster;
+        uint8_t root;
+        int32_t t;
+        float pmr;
+    };
+
+    using cpx = ms::cpx;
+
+    /* ---------------------------------------------------------- templates */
+    static int bin_of(int raster) { /* round(raster x 100 kHz / 7.5 kHz) */
+        const int num = raster * 40;
+        return num >= 0 ? (num + 1) / 3 : -((-num + 1) / 3);
+    }
+    static int frac_of(int raster) { /* the rest, in 2.5 kHz: -1, 0, +1 */
+        return raster * 40 - 3 * bin_of(raster);
+    }
+    static int zc_root(int nid2) { return nid2 == 0 ? 25 : (nid2 == 1 ? 29 : 34); }
+    /* subcarrier k (-31..-1, 1..31) of the PSS: index into zc_ (0..61) */
+    static int zc_index(int k) { return k < 0 ? k + 31 : k + 30; }
+
+    SIGDET_MS_COLD void make_templates() {
+        for (int r = 0; r < kRoots; r++) {
+            const int u = zc_root(r);
+            /* the 62 subcarriers -31..-1, 1..31 into a 128-point spectrum */
+            for (auto& z : work_) z = cpx{0.0f, 0.0f};
+            for (int n = 0; n < 62; n++) {
+                const int m = n < 31 ? n * (n + 1) : (n + 1) * (n + 2);
+                const int idx = (u * m) % 126; /* exp(-j pi u m / 63) = exp(-j 2 pi idx / 126) */
+                const float a = -ms::kTwoPi * static_cast<float>(idx) / 126.0f;
+                zc_[r][n] = cpx{ms::fcos(a), ms::fsin(a)};
+                const int k = n < 31 ? n - 31 : n - 30;
+                work_[(k + 128) & 127] = zc_[r][n];
+            }
+            fft_.run(work_, 128, true); /* p[n] = sum X[k] e^{+j 2 pi k n / 128} */
+            float e = 0.0f;
+            for (size_t n = 0; n < kBlock; n++) e += ms::cmag2(work_[n]);
+            const float g = 1.0f / std::sqrt(e);
+            for (size_t n = 0; n < kBlock; n++) pss_[r][n] = ms::cscale(work_[n], g);
+            /* pass 1: the spectrum of the zero-padded template turned by -2.5, 0, +2.5 kHz */
+            for (int fi = 0; fi < 3; fi++) {
+                const float w = ms::kTwoPi * 2500.0f * static_cast<float>(fi - 1) / static_cast<float>(kSampleRate);
+                for (size_t n = 0; n < 256; n++) {
+                    if (n < kBlock) {
+                        const float a = w * static_cast<float>(n);
+                        work_[n] = ms::cmul(pss_[r][n], cpx{ms::fcos(a), ms::fsin(a)});
+                    } else {
+                        work_[n] = cpx{0.0f, 0.0f};
+                    }
+                }
+                fft_.run(work_, 256, false);
+                for (int j = 0; j < 128; j++) {
+                    const cpx p = work_[(j - 64 + 256) & 255];
+                    tmpl_[r][fi][j] = cpx{p.re, -p.im}; /* conj */
+                }
+            }
+        }
+        ready_ = true;
+    }
+
+    /* ---------------------------------------------------------- the park's sums */
+    cpx y(size_t n) const { return cpx{static_cast<float>(cap_[2 * n]) - dc_.re, static_cast<float>(cap_[2 * n + 1]) - dc_.im}; }
+
+    /* Every sample of the park (real time, ~30 cycles a sample): the slot fold of the 66.7 us lag product
+     * y[n] y*[n-128] (the last kBlock samples of the previous chunk are kept), and the sums for R(0) and the DC.
+     * Integer per chunk (2048 x 2 x 128^2 < 2^31); a fold bin gets ~200 products a 100 ms park (int32 to ~10 s).
+     * The log's other lags come from the stored capture after the park (lag_stored). */
+    void lags(const int8_t* iq, size_t c) {
+        constexpr size_t H = kBlock;
+        std::memcpy(lin_ + 2 * H, iq, 2 * c);
+        int32_t si = 0, sq = 0;
+        uint32_t pw = 0;
+        /* the park's first kBlock samples have no history yet */
+        const size_t first = total_ >= H ? 0 : H - total_;
+        uint32_t ph = phase_;
+        int32_t* const fold = fold_;
+        const int8_t* x = lin_ + 2 * H;
+        const int8_t* d = lin_;
+        for (size_t k = 0; k < c; k++) {
+            const int32_t xi = x[2 * k], xq = x[2 * k + 1];
+            si += xi;
+            sq += xq;
+            pw += static_cast<uint32_t>(xi * xi + xq * xq);
+            if (k >= first) {
+                const int32_t di = d[2 * k], dq = d[2 * k + 1];
+                fold[2 * ph] += xi * di + xq * dq;
+                fold[2 * ph + 1] += xq * di - xi * dq;
+            }
+            if (++ph == kSlot) ph = 0;
+        }
+        phase_ = ph;
+        lag_n_ += c > first ? static_cast<uint32_t>(c - first) : 0;
+        sum_i_ += si;
+        sum_q_ += sq;
+        pow_ += pw;
+        /* keep the last H samples as the next chunk's history */
+        std::memmove(lin_, lin_ + 2 * c, 2 * H);
+    }
+
+    /* |R(L)| / R(0) of the stored capture (the log's lags other than 128), one lag a step */
+    void lag_stored(size_t li) {
+        const size_t L = kLags[li];
+        float re = 0.0f, im = 0.0f, e = 0.0f;
+        for (size_t n = 0; n + L < kCapture; n++) {
+            const cpx a = y(n + L), b = y(n);
+            re += a.re * b.re + a.im * b.im;
+            im += a.im * b.re - a.re * b.im;
+            e += ms::cmag2(b);
+        }
+        res_.acf_milli[li] = milli(e > 0.0f ? std::sqrt(re * re + im * im) / e : 0.0f);
+    }
+
+    void prep() {
+        /* the stored capture's own DC (the lags, pass 1 and 2) and its clipping */
+        int32_t ci = 0, cq = 0;
+        uint32_t clip = 0;
+        for (size_t k = 0; k < kCapture; k++) {
+            const int8_t a = cap_[2 * k], b = cap_[2 * k + 1];
+            ci += a;
+            cq += b;
+            clip += (a >= 127 || a <= -127 || b >= 127 || b <= -127) ? 1u : 0u;
+        }
+        const float invc = 1.0f / static_cast<float>(kCapture);
+        dc_ = cpx{static_cast<float>(ci) * invc, static_cast<float>(cq) * invc};
+        /* the park's R(0) of the DC-free samples */
+        const float inv = 1.0f / static_cast<float>(total_);
+        pdc_ = cpx{static_cast<float>(sum_i_) * inv, static_cast<float>(sum_q_) * inv};
+        r0_ = static_cast<float>(pow_) * inv - ms::cmag2(pdc_);
+        if (r0_ < 1e-6f) r0_ = 1e-6f;
+        res_.samples = total_;
+        res_.clip = static_cast<uint16_t>(clip > 0xFFFF ? 0xFFFF : clip);
+        const float lvl = static_cast<float>(pow_) * inv / (127.0f * 127.0f);
+        res_.level_cdb = static_cast<int16_t>(ms::iround(100.0f * ms::db10(lvl > 1e-9f ? lvl : 1e-9f)));
+    }
+
+    /* ---------------------------------------------------------- key A */
+    /* The LTE slot at 1.92 Msps: symbol l starts at kSym[l] (CP 10, then 9 x 6; 138 + 6 x 137 = 960). The lag
+     * product y[n] y*[n-128] holds the CP correlation for n in [start + 128, start + 128 + cp). */
+    static constexpr uint16_t kSymStart[7] = {0, 138, 275, 412, 549, 686, 823};
+    static constexpr uint8_t kSymCp[7] = {10, 9, 9, 9, 9, 9, 9};
+    static constexpr uint32_t kCpPerSlot = 64;
+
+    /* sum of the fold (prefix sums in pre) over [a, a + len), circular */
+    cpx win(const float*, uint32_t a, uint32_t len) const {
+        a %= kSlot;
+        const uint32_t e = a + len; /* exclusive */
+        auto at = [&](uint32_t i) {
+            cpx v{0.0f, 0.0f};
+            if (i) {
+                std::memcpy(&v.re, &fold_[2 * (i - 1)], sizeof(float));
+                std::memcpy(&v.im, &fold_[2 * (i - 1) + 1], sizeof(float));
+            }
+            return v;
+        };
+        if (e <= kSlot) return ms::csub(at(e), at(a));
+        return ms::cadd(ms::csub(at(kSlot), at(a)), at(e - kSlot));
+    }
+
+    void key_a() {
+        /* the fold to float prefix sums, in place (memcpy: no aliasing of int32 as float); the DC's share
+         * (|dc|^2 a product) off first */
+        float* pre = reinterpret_cast<float*>(fold_);
+        static_assert(sizeof(float) == sizeof(int32_t), "in place");
+        const uint32_t per_bin = lag_n_ / kSlot;
+        const float dc2 = ms::cmag2(pdc_);
+        float re = 0.0f, im = 0.0f;
+        for (size_t i = 0; i < kSlot; i++) {
+            re += static_cast<float>(fold_[2 * i]) - dc2 * static_cast<float>(per_bin);
+            im += static_cast<float>(fold_[2 * i + 1]);
+            std::memcpy(&fold_[2 * i], &re, sizeof(float));
+            std::memcpy(&fold_[2 * i + 1], &im, sizeof(float));
+        }
+        /* the whole fold is R(128) of the park (the log's 66.7 us lag) */
+        res_.acf_milli[kLagLte] = milli(lag_n_ ? std::sqrt(re * re + im * im) / (r0_ * static_cast<float>(lag_n_)) : 0.0f);
+        float best = 0.0f, sum = 0.0f;
+        uint32_t at = 0;
+        for (uint32_t p0 = 0; p0 < kSlot; p0++) {
+            cpx m{0.0f, 0.0f};
+            for (int l = 0; l < 7; l++) m = ms::cadd(m, win(pre, p0 + kSymStart[l] + kBlock, kSymCp[l]));
+            const float a = ms::cmag(m);
+            sum += a;
+            if (a > best) {
+                best = a;
+                at = p0;
+            }
+        }
+        /* the symbols at the best alignment: one burst (a pulse a little longer than 66.7 us) fills one window */
+        float wmax = 0.0f, w[7];
+        for (int l = 0; l < 7; l++) {
+            w[l] = ms::cmag(win(pre, at + kSymStart[l] + kBlock, kSymCp[l]));
+            if (w[l] > wmax) wmax = w[l];
+        }
+        uint8_t nwin = 0;
+        for (int l = 0; l < 7; l++) nwin += (w[l] >= 0.25f * wmax && wmax > 0.0f) ? 1 : 0;
+        const float norm = r0_ * static_cast<float>(kCpPerSlot) * static_cast<float>(per_bin ? per_bin : 1);
+        const float score = best / norm;
+        const float mean = sum / static_cast<float>(kSlot);
+        res_.cp_milli = milli(score);
+        res_.cp_pk_x10 = x10(mean > 0.0f ? best / mean : 0.0f);
+        res_.cp_win = nwin;
+        res_.key_a = (res_.cp_milli >= kCpMinMilli && res_.cp_pk_x10 >= kCpPeakX10 && nwin >= kCpMinWin) ? 1 : 0;
+    }
+
+    /* ---------------------------------------------------------- pass 1 */
+    static void add_peak(Hyp& h, float v, int32_t t) {
+        /* the two highest, at least 2 symbols apart (one per PSS) */
+        if (h.top[0].t >= 0 && (t - h.top[0].t < 256 && h.top[0].t - t < 256)) {
+            if (v > h.top[0].v) h.top[0] = Peak{v, t};
+            return;
+        }
+        if (h.top[1].t >= 0 && (t - h.top[1].t < 256 && h.top[1].t - t < 256)) {
+            if (v > h.top[1].v) h.top[1] = Peak{v, t};
+        } else if (v > h.top[1].v) {
+            h.top[1] = Peak{v, t};
+        } else {
+            return;
+        }
+        if (h.top[1].v > h.top[0].v) {
+            const Peak p = h.top[0];
+            h.top[0] = h.top[1];
+            h.top[1] = p;
+        }
+    }
+
+    void pass1_block(size_t b) {
+        const size_t t0 = b * kBlock;
+        for (size_t n = 0; n < 256; n++) work_[n] = y(t0 + n);
+        fft_.run(work_, 256, false);
+        for (int k = -kRasterMax; k <= kRasterMax; k++) {
+            const int m = bin_of(k), fi = frac_of(k) + 1;
+            for (int r = 0; r < kRoots; r++) {
+                const cpx* T = tmpl_[r][fi];
+                for (int j = 0; j < 128; j++) prod_[j] = ms::cmul(work_[(m + j - 64 + 256) & 255], T[j]);
+                fft_.run(prod_, 128, true);
+                Hyp& h = hyp_[(k + kRasterMax) * kRoots + r];
+                float s = 0.0f, best = 0.0f;
+                int bi = 0;
+                for (int i = 0; i < 64; i++) {
+                    const float v = ms::cmag2(prod_[i]);
+                    s += v;
+                    if (v > best) {
+                        best = v;
+                        bi = i;
+                    }
+                }
+                h.sum += s;
+                h.count += 64;
+                add_peak(h, best, static_cast<int32_t>(t0 + 2 * static_cast<size_t>(bi)));
+            }
+        }
+    }
+
+    void pick_candidates() {
+        ncand_ = 0;
+        for (int hi = 0; hi < kHyps; hi++) {
+            const Hyp& h = hyp_[hi];
+            if (!h.count || h.sum <= 0.0f) continue;
+            const float mean = h.sum / static_cast<float>(h.count);
+            for (const Peak& p : h.top) {
+                if (p.t < 0) continue;
+                const float pmr = p.v / mean;
+                if (pmr < kPass1Min) continue;
+                const Cand c{static_cast<int8_t>(hi / kRoots - kRasterMax), static_cast<uint8_t>(hi % kRoots), p.t, pmr};
+                /* in order, the kMaxCands highest */
+                int at = ncand_;
+                while (at > 0 && cands_[at - 1].pmr < pmr) at--;
+                if (at >= kMaxCands) continue;
+                for (int j = (ncand_ < kMaxCands ? ncand_ : kMaxCands - 1); j > at; j--) cands_[j] = cands_[j - 1];
+                cands_[at] = c;
+                if (ncand_ < kMaxCands) ncand_++;
+            }
+        }
+        res_.cands = static_cast<uint8_t>(ncand_);
+    }
+
+    /* ---------------------------------------------------------- pass 2 */
+    /* q[n] = conj(pss[n]) e^{-j 2 pi f n / fs} */
+    void make_q(int root, float f_hz, cpx* q) const {
+        const float w = -ms::kTwoPi * f_hz / static_cast<float>(kSampleRate);
+        const cpx step{ms::fcos(w), ms::fsin(w)};
+        cpx rot{1.0f, 0.0f};
+        for (size_t n = 0; n < kBlock; n++) {
+            const cpx p = pss_[root][n];
+            q[n] = ms::cmul(cpx{p.re, -p.im}, rot);
+            rot = ms::cmul(rot, step);
+        }
+    }
+    bool inside(int32_t t) const { return t >= 0 && static_cast<size_t>(t) + kBlock <= kCapture; }
+    float corr2(int32_t t, const cpx* q) const {
+        if (!inside(t)) return 0.0f;
+        float re = 0.0f, im = 0.0f;
+        const size_t t0 = static_cast<size_t>(t);
+        for (size_t n = 0; n < kBlock; n++) {
+            const cpx a = y(t0 + n);
+            re += a.re * q[n].re - a.im * q[n].im;
+            im += a.re * q[n].im + a.im * q[n].re;
+        }
+        return re * re + im * im;
+    }
+    float best_near(int32_t t, int span, const cpx* q, int32_t* at) const {
+        float best = -1.0f;
+        for (int d = -span; d <= span; d++) {
+            const float v = corr2(t + d, q);
+            if (v > best) {
+                best = v;
+                if (at) *at = t + d;
+            }
+        }
+        return best;
+    }
+    /* The window at t brought to 0 Hz (f) and to its 128 subcarriers (work_). */
+    void window_spectrum(int32_t t, float f_hz) {
+        const float w = -ms::kTwoPi * f_hz / static_cast<float>(kSampleRate);
+        const cpx step{ms::fcos(w), ms::fsin(w)};
+        cpx rot{1.0f, 0.0f};
+        for (size_t n = 0; n < kBlock; n++) {
+            work_[n] = inside(t) ? ms::cmul(y(static_cast<size_t>(t) + n), rot) : cpx{0.0f, 0.0f};
+            rot = ms::cmul(rot, step);
+        }
+        fft_.run(work_, 128, false);
+    }
+    /* The root's phase pattern in work_'s 62 PSS subcarriers: differential (sum Z_k Z*_{k+1} over the 60
+     * neighbour pairs over their energy; 1 for the root's PSS whatever the timing within the window, the
+     * load or a channel flat over a subcarrier), coherent (|sum Z_k|^2 / (62 sum |Z_k|^2)) and the spread of
+     * the energy ((sum |Z|^2)^2 / (62 sum |Z|^4): 1 flat, 1/62 one subcarrier; a narrow signal's few bins
+     * can line up in the differential by chance, a PSS fills the 62). */
+    void pattern(int root, float& diff, float& coh, float& flat) const {
+        cpx z[62];
+        float e = 0.0f, e2 = 0.0f;
+        cpx s{0.0f, 0.0f};
+        for (int i = 0; i < 62; i++) {
+            const int k = i < 31 ? i - 31 : i - 30;
+            z[i] = ms::cmulc(work_[(k + 128) & 127], zc_[root][i]);
+            const float m = ms::cmag2(z[i]);
+            e += m;
+            e2 += m * m;
+            s = ms::cadd(s, z[i]);
+        }
+        flat = e2 > 0.0f ? e * e / (62.0f * e2) : 0.0f;
+        cpx d{0.0f, 0.0f};
+        float de = 0.0f;
+        for (int i = 0; i + 1 < 62; i++) {
+            if (i == 30) continue; /* -1 and +1 are not neighbours (DC between) */
+            d = ms::cadd(d, ms::cmulc(z[i], z[i + 1]));
+            de += 0.5f * (ms::cmag2(z[i]) + ms::cmag2(z[i + 1]));
+        }
+        diff = de > 0.0f ? ms::cmag(d) / de : 0.0f;
+        coh = e > 0.0f ? ms::cmag2(s) / (62.0f * e) : 0.0f;
+    }
+
+    void pass2(int ci) {
+        const Cand& c = cands_[ci];
+        const float f0 = static_cast<float>(c.raster) * 100000.0f;
+        /* the fine frequency and the peak at the full rate */
+        float p1 = -1.0f, fbest = f0;
+        int32_t t1 = c.t;
+        for (int s = -6; s <= 6; s++) {
+            const float f = f0 + 1250.0f * static_cast<float>(s);
+            make_q(c.root, f, q_);
+            int32_t at = c.t;
+            const float v = best_near(c.t, 3, q_, &at);
+            if (v > p1) {
+                p1 = v;
+                fbest = f;
+                t1 = at;
+            }
+        }
+        /* the patterns at the peak: this root and the other two */
+        float d1 = 0.0f, coh = 0.0f, f1 = 0.0f, other = 0.0f;
+        window_spectrum(t1, fbest);
+        for (int r = 0; r < kRoots; r++) {
+            float d, h, fl;
+            pattern(r, d, h, fl);
+            if (r == c.root) {
+                d1 = d;
+                coh = h;
+                f1 = fl;
+            } else if (d > other) {
+                other = d;
+            }
+        }
+        /* the same root 5 ms away (whichever side is inside the capture) */
+        const int32_t t2c = inside(t1 + static_cast<int32_t>(kHalfFrame) + 3) ? t1 + static_cast<int32_t>(kHalfFrame) : t1 - static_cast<int32_t>(kHalfFrame);
+        make_q(c.root, fbest, q_);
+        int32_t t2 = t2c;
+        best_near(t2c, 3, q_, &t2);
+        float d2 = 0.0f, coh2 = 0.0f, f2 = 0.0f;
+        window_spectrum(t2, fbest);
+        pattern(c.root, d2, coh2, f2);
+
+        const uint16_t a1 = milli(d1), a2 = milli(d2), ao = milli(other), ac = milli(coh), af = milli(f1 < f2 ? f1 : f2);
+        const bool pass = a1 >= kPss1Milli && a2 >= kPss2Milli && 10u * a1 >= kOtherX10 * static_cast<uint32_t>(ao) && af >= kFlatMilli;
+        /* Every candidate is checked; reported: of those that pass, the one with the highest correlation peak
+         * (a Zadoff-Chu sequence shifted by whole subcarriers matches a time-shifted copy of itself: a
+         * hypothesis 13 subcarriers off can pass the pattern test on 49 of the 62, but its peak is lower);
+         * none passing, the one with the best pattern. */
+        if (pass) {
+            if (res_.key_b && p1 <= best_p1_) return;
+            best_p1_ = p1;
+        } else {
+            if (res_.key_b || d1 <= best_pss1_) return;
+            best_pss1_ = d1;
+        }
+        res_.root = c.root;
+        res_.raster = c.raster;
+        res_.cfo_hz = static_cast<int16_t>(ms::iround(fbest - f0));
+        res_.pmr1_x10 = x10(c.pmr);
+        res_.pss1_milli = a1;
+        res_.pss2_milli = a2;
+        res_.other_milli = ao;
+        res_.coh_milli = ac;
+        res_.flat_milli = af;
+        res_.key_b = pass ? 1 : 0;
+    }
+    static uint16_t x10(float v) {
+        const float s = v * 10.0f;
+        return static_cast<uint16_t>(s > 65535.0f ? 65535 : (s < 0.0f ? 0 : ms::iround(s)));
+    }
+    static uint16_t milli(float v) {
+        const float s = v * 1000.0f;
+        return static_cast<uint16_t>(s > 65535.0f ? 65535 : (s < 0.0f ? 0 : ms::iround(s)));
+    }
+
+    /* ---------------------------------------------------------- state */
+    alignas(4) int8_t cap_[2 * kCapture];
+    alignas(4) int8_t lin_[2 * (kBlock + kChunk)];
+    int32_t fold_[2 * kSlot];
+    cpx tmpl_[kRoots][3][128];
+    cpx pss_[kRoots][kBlock];
+    cpx zc_[kRoots][62];
+    cpx work_[256];
+    cpx prod_[128];
+    cpx q_[kBlock];
+    ms::Fft<256> fft_{};
+    Hyp hyp_[kHyps]{};
+    Cand cands_[kMaxCands]{};
+    Result res_{};
+    cpx dc_{0.0f, 0.0f};  /* the stored capture's */
+    cpx pdc_{0.0f, 0.0f}; /* the park's */
+    float r0_{1.0f};
+    float best_pss1_{-1.0f};
+    float best_p1_{-1.0f};
+    size_t n_{0};      /* stored */
+    uint32_t park_{0}; /* samples the park takes */
+    uint32_t total_{0};
+    int64_t sum_i_{0}, sum_q_{0};
+    uint64_t pow_{0};
+    uint32_t lag_n_{0};
+    uint32_t phase_{0}; /* the park's sample index mod kSlot */
+    int idx_{0};
+    int ncand_{0};
+    int cand_{0};
+    Stage stage_{kStCapture};
+    bool ready_{false};
+};
+
+}  // namespace lte
+}  // namespace sigdet
+
+#endif /*__SIGDET_LTE_HPP__*/

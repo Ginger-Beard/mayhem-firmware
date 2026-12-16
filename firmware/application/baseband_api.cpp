@@ -548,6 +548,21 @@ void set_signature_detect_pulse(uint8_t tag, uint16_t ms) {
     send_message(&message);
 }
 
+#ifdef PRALINE
+/* LTE park (PSDO): ms at 1.92 Msps, the candidate centre at 0 Hz; one SignatureDetectLteMessage. */
+void set_signature_detect_lte(uint8_t tag, uint16_t ms) {
+    SignatureDetectConfigMessage message{1920000, SignatureDetectConfigMessage::MODE_LTE, tag, 0};
+    message.vfy_ms = ms;
+    send_message(&message);
+}
+/* Wi-Fi OFDM park (PSDO): ms at 20 Msps, the channel centre at 0 Hz; one SignatureDetectWofdmMessage. */
+void set_signature_detect_wofdm(uint8_t tag, uint16_t ms) {
+    SignatureDetectConfigMessage message{20000000, SignatureDetectConfigMessage::MODE_WOFDM, tag, 0};
+    message.vfy_ms = ms;
+    send_message(&message);
+}
+#endif
+
 /* MODE_MEASURE (PSDX): the M4 copies the request while it handles the message (send_message waits). */
 void set_signature_detect_measure(const sigdet::fv::MeasureRequest& request) {
     SignatureDetectConfigMessage message{4000000, SignatureDetectConfigMessage::MODE_MEASURE, request.tag, 0};

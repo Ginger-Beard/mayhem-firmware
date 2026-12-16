@@ -1280,6 +1280,16 @@ void SignatureDetectView::next_phase(bool may_park) {
         refresh_status();
         return;
     }
+    if (may_park && lte_due_now()) {
+        start_lte();
+        refresh_status();
+        return;
+    }
+    if (may_park && wl_due_now()) {
+        start_wl();
+        refresh_status();
+        return;
+    }
     /* The new dwell starts now, after the old one's end processing: a sweep
      * dump (end_sweep(), debug "Dump" all) writes ~34 USB lines at ~10 ms
      * each, longer than a 300 ms dwell. Stamped before it (as it was), RF
@@ -2300,6 +2310,10 @@ void SignatureDetectView::on_frame_sync() {
         if (vfy_done_ || now - phase_t0_ >= phase_dwell_ms_) end_verify();
     } else if (phase_band_ == kPulse) {
         if (pulse_done_ || now - phase_t0_ >= phase_dwell_ms_) end_pulse();
+    } else if (phase_band_ == kLte) {
+        if (lte_done_ || now - phase_t0_ >= phase_dwell_ms_) end_lte();
+    } else if (phase_band_ == kWofdm) {
+        if (wl_done_ || now - phase_t0_ >= phase_dwell_ms_) end_wl();
 #if SIGDET_DEBUG
     } else if (phase_band_ == kMeas) {
         if ((meas_ && meas_->done && meas_->spass != 1) || now - phase_t0_ >= phase_dwell_ms_) end_measure();
@@ -3028,6 +3042,15 @@ void SignatureDetectView::load_class() {
     pat_load_pending_ = false;
     pulse_cursor_ = 0;
     pulse_cur_ = -1; /* a park under way belongs to the old class: its result is dropped */
+    lte_cur_ = -1;   /* the same for an LTE park */
+    lte_tab_.clear();
+    lte_last_s_ = 0;
+    wl_cur_ = -1; /* a Wi-Fi park under way: its result is dropped */
+    wl_cursor_ = 0;
+    for (size_t i = 0; i < kSigMaxWlan; i++) {
+        wl_last_s_[i] = 0;
+        wl_misses_[i] = 0;
+    }
     for (size_t i = 0; i < kSigMaxPulse; i++) {
         pulse_last_s_[i] = 0;
         pulse_misses_[i] = 0;
@@ -3153,6 +3176,7 @@ void SignatureDetectView::sig_dwell_end(uint16_t ms) {
         }
     }
     if (survey_on() && log_ && floor_known_) survey_dwell(band);
+    if (sig_ready() && sig_mem_->cls.nlte && rf_.has_work()) lte_dwell(band);
 }
 
 /* The survey's energy events of the sweep dwell just finished (sig_dwell_end):
@@ -3580,15 +3604,19 @@ void SignatureDetectView::heartbeat_row() {
      * keys; and the pulse parks' (PULSE lines): parks, parks that named. Counts only. */
     bool dect = false;
     for (size_t i = 0; i < pat_table_.size(); i++) dect = dect || pat_table_.entry(i).check == PAT_CHECK_DECT;
-    const bool pulse = sig_ready() && sig_mem_->cls.npulse;
+    const bool pulse = sig_ready() && (sig_mem_->cls.npulse || sig_mem_->cls.nlte || sig_mem_->cls.nwlan);
     if (dect || pulse) {
-        char(&row)[256] = row_buf<256>();
+        char(&row)[384] = row_buf<384>();
         Fmt f{row, sizeof(row)};
         row_begin(f, "HB_RX", "");
         f.s(",,").s(sig_name_.c_str(), Fmt::Esc::Csv).s(",,,,,,,,dect_rx=").d(static_cast<int32_t>(dect_rx_));
         f.s(";dect_crc=").d(static_cast<int32_t>(dect_crc_)).s(";dect_inv=").d(static_cast<int32_t>(dect_inv_)).s(";dect_bad=").d(static_cast<int32_t>(dect_bad_));
         f.s(";dect_pairs=").d(static_cast<int32_t>(dect_pairs_)).s(";dect_dwok=").d(static_cast<int32_t>(dect_dwok_));
         f.s(";pulse_parks=").d(static_cast<int32_t>(pulse_parks_)).s(";pulse_named=").d(static_cast<int32_t>(pulse_named_));
+        f.s(";lte_parks=").d(static_cast<int32_t>(lte_parks_)).s(";lte_a=").d(static_cast<int32_t>(lte_a_)).s(";lte_b=").d(static_cast<int32_t>(lte_b_));
+        f.s(";lte_both=").d(static_cast<int32_t>(lte_both_)).s(";lte_named=").d(static_cast<int32_t>(lte_named_)).s(";lte_drops=").d(static_cast<int32_t>(lte_drops_));
+        f.s(";lte_cands=").d(static_cast<int32_t>(lte_tab_.n));
+        f.s(";wl_parks=").d(static_cast<int32_t>(wl_parks_)).s(";wl_named=").d(static_cast<int32_t>(wl_named_)).s(";wl_sig_ok=").d(static_cast<int32_t>(wl_sig_ok_));
         log_line(row);
     }
 }
@@ -3642,6 +3670,10 @@ void SignatureDetectView::refresh_status() {
         f.s("VFY").d(vfy_cur_ >= 0 ? static_cast<int32_t>(vfy_.e[vfy_cur_].f_khz / 1000) : 0);
     else if (phase_band_ == kPulse)
         f.s("PLS").d(pulse_cur_ >= 0 && sig_ready() ? static_cast<int32_t>(sig_mem_->cls.pulse[pulse_cur_].f_khz / 1000) : 0);
+    else if (phase_band_ == kLte)
+        f.s("LTE").d(static_cast<int32_t>(lte_f_khz_ / 1000));
+    else if (phase_band_ == kWofdm)
+        f.s("WLAN").d(static_cast<int32_t>(wl_f_khz_ / 1000));
 #if SIGDET_DEBUG
     else if (phase_band_ == kMeas)
         f.s("MEAS").d(meas_ ? static_cast<int32_t>(meas_->f_khz / 1000) : 0);
@@ -4056,6 +4088,20 @@ void DetailView::refresh() {
             line(4).s("?: from docs, simulation only");
             lines_[4].color = Theme::getInstance()->fg_medium->foreground;
         }
+    } else if (e->kind == Kind::Pattern && e->pat == 0xFD) {
+        /* A Wi-Fi OFDM park's name (WLAN lines): what decided it. */
+        line(1).s("Wi-Fi park ").s(e->cls).s(" (20 Msps)");
+        line(2).s("f ").d(e->freq_khz / 1000).c('.').d(e->freq_khz % 1000 / 100).s(" MHz");
+        line(3).s("STF + valid L-SIG x").d(e->rate10);
+        line(5).s("Counts only, no frames");
+        lines_[5].color = Theme::getInstance()->fg_medium->foreground;
+    } else if (e->kind == Kind::Pattern && e->pat == 0xFE) {
+        /* An LTE park's name (LTE lines): what decided it. */
+        line(1).s("LTE park ").s(e->cls).s(" (1.92 Msps)");
+        line(2).s("f ").d(e->freq_khz / 1000).c('.').d(e->freq_khz % 1000 / 100).s(" MHz (PSS)");
+        line(3).s("CP 66.7 us + PSS root ").d(e->rate10);
+        line(5).s("Type only, no cell id");
+        lines_[5].color = Theme::getInstance()->fg_medium->foreground;
     } else if (e->kind == Kind::Pattern && e->pat == 0xFF) {
         /* A pulse park's name (PULSE lines): what decided it. */
         line(1).s("Pulse park ").s(e->cls).s(" (4 Msps)");
@@ -4296,6 +4342,10 @@ void DetailView::refresh() {
         Fmt f = line(11);
         if (e->kind == Kind::Pattern && e->pat == 0xFF)
             f.s("pulse park");
+        else if (e->kind == Kind::Pattern && e->pat == 0xFE)
+            f.s("LTE park");
+        else if (e->kind == Kind::Pattern && e->pat == 0xFD)
+            f.s("Wi-Fi OFDM park");
         else if (e->kind == Kind::Pattern)
             f.s("table entry ").d(e->pat).s(!main_.pat_table_.has_builtin() ? " (class file)" : (e->pat ? " (PATTERNS.TXT)" : " (built-in)"));
         else if (e->kind == Kind::Sig && (e->sources & SRC_RF))
@@ -4650,6 +4700,10 @@ void SignatureDetectView::switch_image(bool fox) {
         fox_image_ = !fox;
     }
 #endif
+    if (ofdm_image_) { /* PSDO is loaded: the same */
+        ofdm_image_ = false;
+        fox_image_ = !fox;
+    }
     if (fox == fox_image_) return;
     baseband::shutdown();
     baseband::run_image(fox ? spi_flash::image_tag_sigdet_meter : spi_flash::image_tag_signature_detect);
@@ -4719,7 +4773,7 @@ void SignatureDetectView::gw_look(const int16_t* src) {
  * and the cycle is in PSDT between two of its own dwells (the caller: no park, fox hunt view or
  * open map). */
 bool SignatureDetectView::gw_due(systime_t now) const {
-    return gw_every_ms_ && !gw_failed_ && now - gw_t0_ >= gw_every_ms_ && !fox_image_ && !fox_back_ && !track_ &&
+    return gw_every_ms_ && !gw_failed_ && now - gw_t0_ >= gw_every_ms_ && !fox_image_ && !fox_back_ && !track_ && !ofdm_image_ &&
 #if SIGDET_DEBUG
            !meas_image_ &&
 #endif
@@ -4949,6 +5003,283 @@ void SignatureDetectView::pulse_row(const sigdet::pulse::Result& r, uint32_t f_k
     for (size_t i = 0; i < sigdet::pulse::kWidthBins; i++) f.s(i ? "/" : "").d(r.width[i]);
     f.s(";pri=");
     for (size_t i = 0; i < 3; i++) f.s(i ? "/" : "").d(r.pri_us[i]).c('x').d(r.pri_n[i]);
+    log_line(row);
+}
+
+/* ---------------------------------------------------------------- LTE parks
+ * A class's LTE lines (sigdet_sig.hpp): candidate carrier centres from the
+ * sweep (sigdet_lte_cand.hpp), one park every `every` s on one of them, as a
+ * pulse park is run (PSDO loaded, from the frame handler): 1.92 Msps with the
+ * centre at 0 Hz (target = centre + fs/4: ReceiverModel puts the LO fs/4 below
+ * the target). The M4 measures the two keys (sigdet_lte_park.hpp) and keeps
+ * nothing of the cell but the PSS root index; the M0 names on two parks. */
+bool SignatureDetectView::ofdm_image_ok() const {
+    const auto* chunk = reinterpret_cast<const spi_flash::chunk_t*>(spi_flash::images.base());
+    while (chunk->tag) {
+        if (chunk->tag == spi_flash::image_tag_sigdet_ofdm) return true;
+        chunk = chunk->next();
+    }
+    return false;
+}
+
+/* As switch_image(), from UI event context only. */
+void SignatureDetectView::switch_ofdm_image() {
+    UIW_SITE(UIW_SD_IMG);
+    baseband::shutdown();
+    baseband::run_image(spi_flash::image_tag_sigdet_ofdm);
+    ofdm_image_ = true;
+#if SIGDET_DEBUG
+    meas_image_ = false;
+#endif
+    restart_counters();
+}
+
+/* One dwell of a band that covers an LTE line: its centres into the table. Out of line: the centres are
+ * not in sig_dwell_end's frame. */
+__attribute__((noinline)) void SignatureDetectView::lte_dwell(uint8_t band) {
+    const SigClass& c = sig_mem_->cls;
+    const BandDef& d = kBands[band];
+    const size_t npts = rf_.points();
+    if (npts < 8) return;
+    const uint32_t step = rf_.point_khz(1) - rf_.point_khz(0);
+    for (size_t i = 0; i < c.nlte; i++) {
+        const LteRule& r = c.lte[i];
+        if (r.lo_khz < d.lo_khz || r.hi_khz > d.hi_khz) continue; /* a band that holds the whole line */
+        uint32_t f[sigdet::ltecand::kMaxPer * 2];
+        const size_t n = sigdet::ltecand::centres(
+            [this](size_t x) { return static_cast<int32_t>(rf_.floor_at(x)) + rf_.mean_at(x); },
+            [this](size_t x) { return rf_.point_khz(static_cast<uint32_t>(x)); }, npts, step, r.lo_khz, r.hi_khz, f, sizeof(f) / sizeof(f[0]));
+        sigdet::ltecand::merge(lte_tab_, static_cast<uint8_t>(i), f, n);
+    }
+}
+
+/* A park is due: the class loaded with LTE lines and candidates, no Fox Hunt or map, `every` s since
+ * the last one (the class's shortest), the OFDM image in this firmware. */
+bool SignatureDetectView::lte_due_now() {
+    if (!sig_ready() || !sig_file_ || track_ || rf_paused_ || SigdetMapView::alive()) return false;
+    const SigClass& c = sig_mem_->cls;
+    if (!c.nlte || !lte_tab_.n) return false;
+    uint32_t every = 60;
+    for (size_t i = 0; i < c.nlte; i++)
+        if (c.lte[i].every_s < every) every = c.lte[i].every_s;
+    const uint32_t now = now_s();
+    if (lte_last_s_ && now - lte_last_s_ < every) return false;
+    return ofdm_image_ok();
+}
+
+void SignatureDetectView::start_lte() {
+    auto& t = lte_tab_;
+    int i = sigdet::ltecand::pick(t, now_s());
+    if (i < 0) i = 0; /* lte_due_now(): the table is not empty */
+    const sigdet::ltecand::Cand& c = t.c[i];
+    const uint16_t ms = c.rule < sig_mem_->cls.nlte ? sig_mem_->cls.lte[c.rule].ms : 100;
+    lte_cur_ = static_cast<int8_t>(i);
+    lte_f_khz_ = c.f_khz;
+    lte_slot_ = c.slot;
+    lte_tag_++;
+    lte_done_ = false;
+    lte_last_s_ = now_s() ? now_s() : 1;
+    phase_band_ = kLte;
+    phase_t0_ = chTimeNow();
+    /* both image switches, the park and its analysis (~0.4 s); three times the park in case the M4 runs behind */
+    phase_dwell_ms_ = static_cast<uint16_t>(3u * ms + 2500u);
+    receiver_model.set_sampling_rate(sigdet::lte::kSampleRate);
+    if (sweep_) sweep_->invalidate_rates();
+    switch_ofdm_image();
+    receiver_model.set_target_frequency(static_cast<rf::Frequency>(c.f_khz) * 1000 + sigdet::lte::kSampleRate / 4);
+    baseband::set_signature_detect_lte(lte_tag_, ms);
+}
+
+void SignatureDetectView::on_lte(const SignatureDetectLteMessage& message) {
+    UIW_SITE(UIW_SD_MSG);
+    if (phase_band_ != kLte || message.tag != lte_tag_) return;
+    lte_res_ = message.res;
+    lte_done_ = true;
+}
+
+/* The park is over: PSDT again, the verdict on the candidate, the name (if any) on the list, an LTE row. */
+void SignatureDetectView::end_lte() {
+    /* the cycle's 4 Msps dwells do not set the rate after a park (a sweep sets its own); set before PSDT starts */
+    receiver_model.set_sampling_rate(sampling_rate);
+    switch_image(false);
+    const uint32_t ms = chTimeNow() - phase_t0_;
+    const int8_t i = lte_cur_;
+    lte_cur_ = -1;
+    const char* verdict = lte_done_ ? "-" : "timeout";
+    if (i >= 0 && sig_ready() && i < static_cast<int8_t>(lte_tab_.n) && lte_tab_.c[i].slot == lte_slot_) {
+        sigdet::ltecand::Cand& c = lte_tab_.c[i];
+        lte_parks_++;
+        const sigdet::lte::Result& r = lte_res_;
+        if (lte_done_) {
+            lte_a_ += r.key_a ? 1 : 0;
+            lte_b_ += r.key_b ? 1 : 0;
+            lte_drops_ += r.drops ? 1 : 0;
+        }
+        const bool lte = lte_done_ && sigdet::lte::is_lte(r);
+        if (lte) lte_both_++;
+        const uint32_t located = static_cast<uint32_t>(static_cast<int32_t>(lte_f_khz_) + 100 * r.raster);
+        /* the same carrier already named under another candidate: this one only follows it */
+        bool dup = false;
+        for (size_t k = 0; lte && k < lte_tab_.n; k++)
+            dup = dup || (static_cast<int>(k) != i && lte_tab_.c[k].state == sigdet::ltecand::NAMED && sigdet::ltecand::dist(lte_tab_.c[k].f_khz, located) <= 100);
+        bool named_now = false;
+        const bool was_named = c.state == sigdet::ltecand::NAMED;
+        const uint8_t st = sigdet::ltecand::verdict(c, lte && !dup, r.root, located, now_s(), named_now);
+        const uint8_t mac[6] = {0, 0, 'L', 'T', c.slot, 0};
+        if (st == sigdet::ltecand::NAMED) {
+            if (named_now) lte_named_++;
+            verdict = named_now ? "LTE" : (lte ? "LTE (again)" : "LTE (kept)");
+            /* level: mean |x|^2 cdB re full scale (a list hint only) */
+            const int32_t db = r.level_cdb / 100;
+            if (lte) {
+                if (Entity* x = tracker_.ingest_pattern(mac, static_cast<int8_t>(db < -127 ? -127 : (db > 0 ? 0 : db)), now_s())) {
+                    x->pat = 0xFE; /* not a pattern table entry: an LTE park */
+                    x->freq_khz = c.f_khz;
+                    x->rate10 = c.root; /* the detail view's PSS root index */
+                    memset(x->label, 0, sizeof(x->label));
+                    const char* l = "LTE";
+                    for (size_t k = 0; l[k] && k + 1 < sizeof(x->label); k++) x->label[k] = l[k];
+                    memset(x->cls, 0, sizeof(x->cls));
+                    const char* cl = "CELL";
+                    for (size_t k = 0; cl[k] && k + 1 < sizeof(x->cls); k++) x->cls[k] = cl[k];
+                    tracker_.announce(*x, now_s());
+                    list_.set_dirty();
+                }
+            }
+        } else {
+            if (st == sigdet::ltecand::PENDING) verdict = "pending";
+            else if (dup) verdict = "dup";
+            if (was_named) { /* named before, three parks without both keys: gone */
+                tracker_.drop_pattern(mac);
+                list_.set_dirty();
+            }
+        }
+        if (lte_done_)
+            lte_row(r, lte_f_khz_, ms, verdict);
+        else
+            lte_row(sigdet::lte::Result{}, lte_f_khz_, ms, "timeout");
+    }
+    lte_done_ = false;
+    phase_t0_ = chTimeNow();
+    next_phase();
+}
+
+/* LTE: the park's measurements (sigdet_lte_park.hpp Result), never a cell identity. */
+void SignatureDetectView::lte_row(const sigdet::lte::Result& r, uint32_t f_khz, uint32_t ms, const char* verdict) {
+    if (!log_) return;
+    char(&row)[480] = row_buf<480>();
+    Fmt f{row, sizeof(row)};
+    row_begin(f, "LTE", "");
+    f.s(",,").s(sig_name_.c_str(), Fmt::Esc::Csv).s(",,,,,,,,name=").s(verdict);
+    f.s(";f_khz=").d(f_khz).s(";ms=").d(ms).s(";samples=").d(r.samples).s(";drops=").d(r.drops).s(";clip=").d(r.clip).s(";lvl=").d(r.level_cdb);
+    f.s(";a=").d(r.key_a).s(";cp=").d(r.cp_milli).s(";cp_pk=").d(r.cp_pk_x10).s(";cp_win=").d(r.cp_win).s(";acf=");
+    for (size_t k = 0; k < sigdet::lte::kNumLags; k++) f.s(k ? "/" : "").d(r.acf_milli[k]);
+    f.s(";b=").d(r.key_b).s(";root=").d(r.root == sigdet::lte::kNoRoot ? -1 : static_cast<int32_t>(r.root)).s(";ras=").d(r.raster).s(";cfo=").d(r.cfo_hz);
+    f.s(";pss=").d(r.pss1_milli).c('/').d(r.pss2_milli).s(";oth=").d(r.other_milli).s(";flat=").d(r.flat_milli).s(";coh=").d(r.coh_milli);
+    f.s(";pmr=").d(r.pmr1_x10).s(";cands=").d(r.cands).s(";cyc=").d(r.cycles).s(";table=").d(lte_tab_.n);
+    log_line(row);
+}
+
+/* ---------------------------------------------------------------- Wi-Fi OFDM parks
+ * A class's WLAN lines (sigdet_sig.hpp): each one's park every `every` s, in
+ * turn, as a pulse park is run (PSDO loaded, from the frame handler); 20 Msps
+ * with the channel centre at 0 Hz (target = centre + fs/4). The M4 analyses
+ * the preambles (sigdet_wofdm.hpp) and sends counts only. */
+bool SignatureDetectView::wl_due_now() {
+    if (!sig_ready() || !sig_file_ || track_ || rf_paused_ || SigdetMapView::alive()) return false;
+    const SigClass& c = sig_mem_->cls;
+    if (!c.nwlan || !ofdm_image_ok()) return false;
+    const uint32_t now = now_s();
+    for (size_t k = 0; k < c.nwlan; k++) {
+        const size_t i = (wl_cursor_ + k) % c.nwlan;
+        if (!wl_last_s_[i] || now - wl_last_s_[i] >= c.wlan[i].every_s) {
+            wl_cursor_ = static_cast<uint8_t>(i);
+            return true;
+        }
+    }
+    return false;
+}
+
+void SignatureDetectView::start_wl() {
+    const WlanRule& r = sig_mem_->cls.wlan[wl_cursor_];
+    wl_cur_ = static_cast<int8_t>(wl_cursor_);
+    wl_cursor_ = static_cast<uint8_t>((wl_cursor_ + 1) % sig_mem_->cls.nwlan);
+    wl_tag_++;
+    wl_done_ = false;
+    wl_f_khz_ = r.f_khz;
+    phase_band_ = kWofdm;
+    phase_t0_ = chTimeNow();
+    phase_dwell_ms_ = static_cast<uint16_t>(3u * r.ms + 2000u);
+    receiver_model.set_sampling_rate(sigdet::wofdm::kSampleRate);
+    if (sweep_) sweep_->invalidate_rates();
+    switch_ofdm_image();
+    receiver_model.set_target_frequency(static_cast<rf::Frequency>(r.f_khz) * 1000 + sigdet::wofdm::kSampleRate / 4);
+    baseband::set_signature_detect_wofdm(wl_tag_, r.ms);
+}
+
+void SignatureDetectView::on_wofdm(const SignatureDetectWofdmMessage& message) {
+    UIW_SITE(UIW_SD_MSG);
+    if (phase_band_ != kWofdm || message.tag != wl_tag_) return;
+    wl_res_ = message.res;
+    wl_done_ = true;
+}
+
+/* The park is over: PSDT again (4 Msps), the name (if any) on the list, a WOFDM row. */
+void SignatureDetectView::end_wl() {
+    receiver_model.set_sampling_rate(sampling_rate);
+    switch_image(false);
+    const uint32_t ms = chTimeNow() - phase_t0_;
+    const int8_t i = wl_cur_;
+    wl_cur_ = -1;
+    if (i >= 0 && sig_ready() && i < static_cast<int8_t>(sig_mem_->cls.nwlan)) {
+        wl_last_s_[i] = now_s() ? now_s() : 1;
+        wl_parks_++;
+        const uint8_t mac[6] = {0, 0, 'W', 'O', static_cast<uint8_t>(i), 0};
+        const bool named = wl_done_ && sigdet::wofdm::is_wifi_ofdm(wl_res_);
+        if (wl_done_) wl_sig_ok_ += wl_res_.sig_ok;
+        wl_row(wl_done_ ? wl_res_ : sigdet::wofdm::Result{}, wl_f_khz_, ms, named); /* a timeout: samples=0 */
+        if (named) {
+            wl_named_++;
+            wl_misses_[i] = 0;
+            if (Entity* x = tracker_.ingest_pattern(mac, -60, now_s())) {
+                x->pat = 0xFD; /* not a pattern table entry: a Wi-Fi OFDM park */
+                x->freq_khz = wl_f_khz_;
+                x->rate10 = wl_res_.sig_ok > 255 ? 255 : static_cast<uint8_t>(wl_res_.sig_ok);
+                memset(x->label, 0, sizeof(x->label));
+                const char* l = "Wi-Fi OFDM";
+                for (size_t k = 0; l[k] && k + 1 < sizeof(x->label); k++) x->label[k] = l[k];
+                memset(x->cls, 0, sizeof(x->cls));
+                const char* cl = "WIFI";
+                for (size_t k = 0; cl[k] && k + 1 < sizeof(x->cls); k++) x->cls[k] = cl[k];
+                tracker_.announce(*x, now_s());
+                list_.set_dirty();
+            }
+        } else if (wl_done_ && ++wl_misses_[i] >= 3) {
+            wl_misses_[i] = 0;
+            tracker_.drop_pattern(mac);
+            list_.set_dirty();
+        }
+    }
+    wl_done_ = false;
+    phase_t0_ = chTimeNow();
+    next_phase();
+}
+
+/* WOFDM: counts only (sigdet_wofdm_park.hpp), never frame content. */
+void SignatureDetectView::wl_row(const sigdet::wofdm::Result& r, uint32_t f_khz, uint32_t ms, bool named) {
+    if (!log_) return;
+    char(&row)[480] = row_buf<480>();
+    Fmt f{row, sizeof(row)};
+    row_begin(f, "WOFDM", "");
+    f.s(",,").s(sig_name_.c_str(), Fmt::Esc::Csv).s(",,,,,,,,name=").s(named ? "Wi-Fi OFDM" : "-");
+    f.s(";f_khz=").d(f_khz).s(";ms=").d(ms).s(";samples=").d(r.samples).s(";drops=").d(r.drops).s(";floor=").d(r.floor);
+    f.s(";bursts=").d(r.bursts).s(";busy=").d(r.busy).s(";torn=").d(r.torn).s(";stf_fail=").d(r.stf_fail).s(";stf=");
+    for (size_t k = 0; k < 4; k++) f.s(k ? "/" : "").d(r.stf_hist[k]);
+    f.s(";stf_ok=").d(r.stf_ok).s(";sig=").d(r.sig_ok).c('/').d(r.sig_seen).s(";bad=").d(r.sig_bad).s(";rates=");
+    for (size_t k = 0; k < 8; k++) f.s(k ? "/" : "").d(r.rate_hist[k]);
+    f.s(";dist=");
+    for (size_t k = 0; k < 8; k++) f.s(k ? "/" : "").d(r.dist_hist[k]);
+    f.s(";len_sum=").d(r.len_sum).s(";cfo=").d(r.cfo_hz).s(";cyc=").d(r.cycles);
     log_line(row);
 }
 

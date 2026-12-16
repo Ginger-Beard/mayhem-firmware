@@ -620,6 +620,17 @@ if(BOARD STREQUAL "PRALINE")
 	target_compile_definitions(baseband_sigdet_meter.elf PUBLIC "-DSIGDET_KEEP_SIZE=${SIGDET_KEEP_SIZE}")
 	target_link_options(baseband_sigdet_meter.elf PRIVATE "-Wl,--defsym=LD_M4_RAM_LEN=${SIGDET_M4_RAM}")
 
+	### Signature Detect OFDM parks (HackRF Pro): the LTE park (sigdet_lte.hpp:
+	### cyclic-prefix fold and PSS, ~62 KB), loaded for one park as PSDM is
+	### for a verification park. Keeps the same lent RAM as PSDT and PSDM.
+
+	set(MODE_CPPSRC
+		proc_sigdet_ofdm.cpp
+	)
+	DeclareTargets(PSDO sigdet_ofdm)
+	target_compile_definitions(baseband_sigdet_ofdm.elf PUBLIC "-DSIGDET_KEEP_SIZE=${SIGDET_KEEP_SIZE}")
+	target_link_options(baseband_sigdet_ofdm.elf PRIVATE "-Wl,--defsym=LD_M4_RAM_LEN=${SIGDET_M4_RAM}")
+
 	### Signature Detect measure park (HackRF Pro, test builds only: EXTAPP_DEBUG,
 	### application/external/external.cmake): the meter's 4-sums into the measure
 	### engine (sigdet_measure.hpp), one feature vector a park. A preview of the
@@ -637,6 +648,7 @@ if(BOARD STREQUAL "PRALINE")
 		target_compile_definitions(baseband_signature_detect.elf PRIVATE "SIGDET_BOOT_STAGE=1")
 		target_compile_definitions(baseband_sigdet_meter.elf PRIVATE "SIGDET_BOOT_STAGE=1")
 		target_compile_definitions(baseband_sigdet_measure.elf PRIVATE "SIGDET_BOOT_STAGE=1")
+		target_compile_definitions(baseband_sigdet_ofdm.elf PRIVATE "SIGDET_BOOT_STAGE=1")
 	endif()
 endif()
 
