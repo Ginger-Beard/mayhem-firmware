@@ -3043,6 +3043,7 @@ void SignatureDetectView::load_class() {
     pulse_cursor_ = 0;
     pulse_cur_ = -1; /* a park under way belongs to the old class: its result is dropped */
     lte_cur_ = -1;   /* the same for an LTE park */
+    lte_scan_park_ = false;
     lte_tab_.clear();
     lte_last_s_ = 0;
     wl_cur_ = -1; /* a Wi-Fi park under way: its result is dropped */
