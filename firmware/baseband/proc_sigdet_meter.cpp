@@ -83,6 +83,18 @@ void SigdetMeterProcessor::execute(const buffer_c8_t& buffer) {
                 mode_ = SignatureDetectConfigMessage::MODE_IDLE;
             }
         }
+    } else if (mode_ == SignatureDetectConfigMessage::MODE_PULSE) {
+        if (settle_left_) {
+            settle_left_--;
+            hop_skips_++;
+        } else {
+            pulse_.feed(reinterpret_cast<const int8_t*>(buffer.p), buffer.count);
+            pulse_cycles_ += DWT->CYCCNT - start;
+            if (pulse_.result().samples >= pulse_samples_) {
+                send_pulse();
+                mode_ = SignatureDetectConfigMessage::MODE_IDLE;
+            }
+        }
     }
 
     const uint32_t cycles = DWT->CYCCNT - start;
@@ -108,6 +120,15 @@ void SigdetMeterProcessor::apply_config() {
         vfy_cycles_ = 0;
         settle_left_ = settle_buffers;
         mode_ = SignatureDetectConfigMessage::MODE_VERIFY;
+        return;
+    }
+    if (req_mode_ == SignatureDetectConfigMessage::MODE_PULSE) {
+        pulse_.begin();
+        pulse_samples_ = static_cast<uint32_t>(req_ms_ ? req_ms_ : 500) * (sigdet::pulse::kSampleRate / 1000);
+        pulse_cycles_ = 0;
+        vfy_tag_ = req_channel_;
+        settle_left_ = settle_buffers;
+        mode_ = SignatureDetectConfigMessage::MODE_PULSE;
         return;
     }
     if (req_mode_ != SignatureDetectConfigMessage::MODE_METER) {
@@ -205,6 +226,18 @@ void SigdetMeterProcessor::send_verify() {
     m.t_ms = t_ms_;
     m.tag = vfy_tag_;
     m.cycles = vfy_cycles_;
+    push(m);
+}
+
+/* The pulse park's counts (sigdet_pulse_park.hpp: nothing of a frame is in them). */
+void SigdetMeterProcessor::send_pulse() {
+    const uint32_t start = DWT->CYCCNT;
+    SignatureDetectPulseMessage m{};
+    m.res = pulse_.finish();
+    pulse_cycles_ += DWT->CYCCNT - start;
+    m.t_ms = t_ms_;
+    m.tag = vfy_tag_;
+    m.cycles = pulse_cycles_;
     push(m);
 }
 

@@ -50,6 +50,7 @@
 #include "rfi_fold.hpp"
 #include "sigdet_vfy.hpp"
 #include "sigdet_feature.hpp"
+#include "sigdet_pulse_park.hpp"
 
 #include "utility.hpp"
 
@@ -79,6 +80,7 @@ class Message {
         SignatureDetectResume = 202,
         SignatureDetectVerify = 203,
         SignatureDetectMeasure = 204,
+        SignatureDetectPulse = 205,
         SignatureDetectFold = 208,
         GpsRxConfig = 212,
         GpsRxStatus = 213,
@@ -2381,6 +2383,7 @@ struct SignatureDetectConfigMessage : public Message {
     static constexpr uint8_t MODE_VERIFY = 9;        // 4 Msps verification park (PSDM only, sigdet_verify.hpp): verify=mod at the target over vfy_bw_hz for vfy_ms, one SignatureDetectVerifyMessage, then idle; channel: the app's tag
     static constexpr uint8_t MODE_MEASURE = 10;      // 4 Msps measure park (PSDX, test builds only: sigdet_measure.hpp): meas, the request, copied while the M4 handles this message; one SignatureDetectMeasureMessage, then idle; channel: unused (the request's tag)
     static constexpr uint8_t MODE_MEASURE_SYNC = 11; // the extra SYNC pass over the last measure park's stored samples (PSDX, after its SignatureDetectMeasureMessage, no new park): meas_sync, copied while the M4 handles this message; one SignatureDetectMeasureMessage with sync_pass = 1, then idle
+    static constexpr uint8_t MODE_PULSE = 12;        // 4 Msps pulse park (PSDM, sigdet_pulse_park.hpp): the signal at 0 Hz for vfy_ms, one SignatureDetectPulseMessage (counts only), then idle; channel: the app's tag
     static constexpr uint8_t FLAG_PASS_ALL = 0x01;   // BLE: forward every CRC valid advert, not only Remote ID (never in MODE_DSSS)
     static constexpr uint8_t FLAG_RESET_STATS = 0x02;
     static constexpr uint8_t FLAG_CONJUGATE = 0x04;    // bring-up aid: mirror the spectrum (I/Q swapped)
@@ -2650,6 +2653,17 @@ struct SignatureDetectVerifyMessage : public Message {
     uint32_t cycles{0};  // M4 cycles the park's work took (the mean load is cycles / (ms x 200 000))
     uint8_t tag{0};      // the config's channel
     sigdet::vfy::Report report{};
+};
+
+// Pulse park (MODE_PULSE, PSDM): its counts, once at the park's end (no frame content). M4 -> M0.
+struct SignatureDetectPulseMessage : public Message {
+    constexpr SignatureDetectPulseMessage()
+        : Message{ID::SignatureDetectPulse} {}
+
+    uint32_t t_ms{0};
+    uint32_t cycles{0};  // M4 cycles the park's work took
+    uint8_t tag{0};      // the config's channel
+    sigdet::pulse::Result res{};
 };
 
 // Measure park (MODE_MEASURE, PSDX): the feature vector, once at the park's end. M4 -> M0.

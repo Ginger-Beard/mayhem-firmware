@@ -146,6 +146,7 @@ void set_signature_detect_fsk(uint32_t sampling_rate, uint8_t tag, uint8_t flags
 /* Signature Detect's verification park (PSDM MODE_VERIFY): verify=mod over bw_hz for ms at the target
  * the receiver is tuned to; one SignatureDetectVerifyMessage (tag) at its end. */
 void set_signature_detect_verify(uint8_t tag, uint32_t bw_hz, uint16_t ms);
+void set_signature_detect_pulse(uint8_t tag, uint16_t ms);
 void set_signature_detect_measure(const sigdet::fv::MeasureRequest& request);
 void set_signature_detect_measure_sync(const sigdet::fv::SyncRequest& request);
 /* GPS receiver (the GPS app's baseband images): search, track, stop. */

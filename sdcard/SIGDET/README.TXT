@@ -245,8 +245,19 @@ GAIN the gains the class is used with (one line a class, build 26):
      On the HackRF Pro the LNA has three real settings (0 and 8: 0 dB, 16
      and 24: ~17 dB, 32 and 40: ~33 dB); use 0, 16 or 32 there.
 
+PULSE a pulse park (up to 2 a class): PULSE,f=1090,ms=500,every=15
+     f MHz (the signal is put at 0 Hz), ms 100..2000 (500), every 5..600 s
+     (30). PSDM is loaded for the park as for a verification park. The M4
+     counts and keeps nothing of a frame: Mode S preambles and 24-bit parity
+     (DF17/18 and DF11 checkable; other formats overlay the address and are
+     only counted), SSR P1-P3 pairs (8 / 21 us, P2), Mode S P1-P2-P6, DME
+     pairs (3.5 us pulses 12 / 30 / 36 us apart), a width histogram and the
+     three commonest repetition intervals. Named only from those counts at
+     the service's frequency: ADS-B / Mode S at 1090, SSR interrogator at
+     1030, DME/TACAN in 960-1215; anywhere else the park only measures. One
+     PULSE row a park (counts only). Three parks without a name drop the row.
 RX   receivers and built-in drone detectors a class asks for:
-       RX,ble,wifi,droneid,rid,dji,rfcls
+       RX,ble,wifi,droneid,rid,dji,rfcls,dect
      ble     BLE dwells without BLE rules
      wifi    Wi-Fi Remote ID dwells (channel 6, 1 Mb/s)
      droneid DJI DroneID dwells (every ~40 s)
@@ -254,6 +265,12 @@ RX   receivers and built-in drone detectors a class asks for:
      dji     DJI BLE adverts (presence) as detections
      rfcls   the sweep's drone classifiers (analog / digital video, ELRS,
              Crossfire, R9, FHSS, 2.4 GHz hoppers / toys) as detections
+     dect    DECT 6.0: "DECT base" and "DECT handset" pattern entries on the
+             five carriers (1.152 Mb/s at 4.608 Msps, 25 ms a carrier; two of
+             the 16 PAT entries). Named only when the S-field matches, the
+             A-field's R-CRC checks (on the M4: no A-field bits, so no base
+             identity, ever reach the app) and two bursts of a dwell are whole
+             DECT slots (416.7 us) apart. Counts: HB2 dect_*.
      Without rid / dji / rfcls those detectors list, log and beep nothing:
      Remote ID and DJI adverts then reach the survey as ordinary advertisers
      (BLE_SEEN with sd=FFFA for Remote ID). A class change drops every entry of

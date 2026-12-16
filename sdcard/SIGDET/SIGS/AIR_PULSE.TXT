@@ -1,0 +1,16 @@
+# Signature Detect signature class: aircraft pulse signals at 1 GHz, from pulse
+# parks (PULSE lines, README): 500 ms at 4 Msps with the signal at 0 Hz, counted
+# on the M4 (sigdet_pulse_park.hpp), counts only: no Mode S address, squawk,
+# position or call sign is kept or logged.
+#   1090 MHz: Mode S replies. Named ADS-B when an extended squitter (DF17/18)
+#   has a good 24-bit parity, Mode S on two good all-call replies (DF11).
+#   1030 MHz: SSR interrogations. Named when 0.8 us P1-P3 pairs 8 or 21 us
+#   apart come with their P2, or Mode S P1-P2-P6.
+# DME / TACAN ground stations reply on a channel of 962-1213 MHz: add your own
+# PULSE line on its frequency (named on 20 or more 3.5 us pairs 12 / 30 / 36 us
+# apart). Radar: a PULSE line elsewhere only measures (PULSE row: widths, PRI).
+# Each park loads PSDM and back (as a verification park): ~0.6 s every 15 s.
+# Gains: amp on, LNA 32, VGA 30 (the 1-1.7 GHz blocks of the phase-2 survey).
+GAIN,amp=1,lna=32,vga=30
+PULSE,f=1090,ms=500,every=15
+PULSE,f=1030,ms=500,every=30

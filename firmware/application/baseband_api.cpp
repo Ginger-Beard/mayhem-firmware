@@ -541,6 +541,13 @@ void set_signature_detect_verify(uint8_t tag, uint32_t bw_hz, uint16_t ms) {
     send_message(&message);
 }
 
+/* Pulse park (PSDM): ms at 4 Msps, the signal at 0 Hz; one SignatureDetectPulseMessage. */
+void set_signature_detect_pulse(uint8_t tag, uint16_t ms) {
+    SignatureDetectConfigMessage message{4000000, SignatureDetectConfigMessage::MODE_PULSE, tag, 0};
+    message.vfy_ms = ms;
+    send_message(&message);
+}
+
 /* MODE_MEASURE (PSDX): the M4 copies the request while it handles the message (send_message waits). */
 void set_signature_detect_measure(const sigdet::fv::MeasureRequest& request) {
     SignatureDetectConfigMessage message{4000000, SignatureDetectConfigMessage::MODE_MEASURE, request.tag, 0};

@@ -1007,6 +1007,31 @@ const char* SigParser::parse_line(const char* line, size_t len) {
         return nullptr;
     }
 
+    if (equals(tb, te, "PULSE")) {
+        if (c.npulse >= kSigMaxPulse) return "over 2 PULSE rules";
+        PulseRule r{0, 500, 30};
+        uint32_t v = 0;
+        while (f.next()) {
+            if (!f.has_eq) return "no '=' in a field";
+            if (f.key("f")) {
+                if (!parse_mhz(f.vb, f.ve, r.f_khz, 100)) return "bad f";
+            } else if (f.key("ms")) {
+                if (!parse_uint(f.vb, f.ve, 2000, v) || v < 100) return "ms not 100..2000";
+                r.ms = static_cast<uint16_t>(v);
+            } else if (f.key("every")) {
+                if (!parse_uint(f.vb, f.ve, 600, v) || v < 5) return "every not 5..600";
+                r.every_s = static_cast<uint16_t>(v);
+            } else if (f.key("valid") || f.key("label")) {
+                continue;
+            } else {
+                return "unknown key";
+            }
+        }
+        if (!r.f_khz) return "no f";
+        c.pulse[c.npulse++] = r;
+        return nullptr;
+    }
+
     if (equals(tb, te, "RX")) {
         while (f.next()) {
             if (f.has_eq) return "RX: words only";

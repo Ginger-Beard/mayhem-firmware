@@ -295,6 +295,7 @@ class SignatureDetectView : public View {
     static constexpr uint8_t kHum = 0xF7;     /* phase_band_ of a hum dwell of the interference scan (PSDT MODE_METER + FLAG_HUM) */
     static constexpr uint8_t kVfy = 0xF6;     /* phase_band_ of a verification park (PSDM MODE_VERIFY: sigdet_vfy_sched.hpp) */
     static constexpr uint8_t kMeas = 0xF5;    /* phase_band_ of a measure park (PSDX MODE_MEASURE, debug builds) */
+    static constexpr uint8_t kPulse = 0xF4;   /* phase_band_ of a pulse park (PSDM MODE_PULSE: the class's PULSE lines) */
     static constexpr uint8_t kSetupBands = 6;
 
     struct BandStat {
@@ -458,6 +459,18 @@ class SignatureDetectView : public View {
     uint8_t pat_ch_{0};
     uint16_t pat_dwell_last_{kPatDwellMs};
     uint32_t pat_hits_rx_{0}; /* hit messages received */
+    /* Pulse parks (PULSE lines): the next rule, each rule's last park (uptime
+     * s), the park under way, its result; parks without a name in a row per
+     * rule (3 drop its row). */
+    uint8_t pulse_cursor_{0};
+    int8_t pulse_cur_{-1};
+    uint8_t pulse_tag_{0};
+    bool pulse_done_{false};
+    uint32_t pulse_last_s_[kSigMaxPulse]{};
+    uint8_t pulse_misses_[kSigMaxPulse]{};
+    uint32_t pulse_parks_{0}, pulse_named_{0};
+    sigdet::pulse::Result pulse_res_{};
+    uint32_t pulse_cycles_{0};
     /* DECT dwells (RX,dect; sigdet_dect.hpp): the R-CRC-valid hits of the
      * dwell wait here and count for the pattern scan only if two of them are
      * whole slots apart. Counts only: no A-field bits reach the M0. */
@@ -959,6 +972,10 @@ class SignatureDetectView : public View {
     bool vfy_due_now();
     void start_verify();
     void end_verify();
+    bool pulse_due_now();
+    void start_pulse();
+    void end_pulse();
+    void pulse_row(const sigdet::pulse::Result& r, uint32_t f_khz, uint32_t ms, sigdet::pulse::Name name);
 #if SIGDET_DEBUG
     bool measure_image_ok() const;
     void switch_measure_image();
@@ -979,6 +996,7 @@ class SignatureDetectView : public View {
     void vfy_apply(const VfyEntry& x, bool dropped);
     void vfy_label(const VfyEntry& x, char* out, size_t cap) const;
     void on_verify(const SignatureDetectVerifyMessage& message);
+    void on_pulse(const SignatureDetectPulseMessage& message);
     void vfy_log(const VfyEntry& x, const char* cut, uint32_t ms, bool dropped);
     /* FSK rules (Z-Wave is one). */
     bool zw_on() const { return sig_ready() && sig_mem_->cls.nfskg && !rf_paused_; }
@@ -1068,6 +1086,11 @@ class SignatureDetectView : public View {
             this->on_measure(*static_cast<const SignatureDetectMeasureMessage*>(p));
         }};
 #endif
+    MessageHandlerRegistration message_handler_pulse{
+        Message::ID::SignatureDetectPulse,
+        [this](Message* const p) {
+            this->on_pulse(*static_cast<const SignatureDetectPulseMessage*>(p));
+        }};
     MessageHandlerRegistration message_handler_gps{
         Message::ID::GPSPosData,
         [this](Message* const p) {

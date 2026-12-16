@@ -1275,6 +1275,11 @@ void SignatureDetectView::next_phase(bool may_park) {
         refresh_status();
         return;
     }
+    if (may_park && pulse_due_now()) {
+        start_pulse();
+        refresh_status();
+        return;
+    }
     /* The new dwell starts now, after the old one's end processing: a sweep
      * dump (end_sweep(), debug "Dump" all) writes ~34 USB lines at ~10 ms
      * each, longer than a 300 ms dwell. Stamped before it (as it was), RF
@@ -2293,6 +2298,8 @@ void SignatureDetectView::on_frame_sync() {
         }
     } else if (phase_band_ == kVfy) {
         if (vfy_done_ || now - phase_t0_ >= phase_dwell_ms_) end_verify();
+    } else if (phase_band_ == kPulse) {
+        if (pulse_done_ || now - phase_t0_ >= phase_dwell_ms_) end_pulse();
 #if SIGDET_DEBUG
     } else if (phase_band_ == kMeas) {
         if ((meas_ && meas_->done && meas_->spass != 1) || now - phase_t0_ >= phase_dwell_ms_) end_measure();
@@ -3019,6 +3026,11 @@ void SignatureDetectView::load_class() {
     parser.~SigParser();
     pat_scan_.reset();
     pat_load_pending_ = false;
+    pulse_cursor_ = 0;
+    for (size_t i = 0; i < kSigMaxPulse; i++) {
+        pulse_last_s_[i] = 0;
+        pulse_misses_[i] = 0;
+    }
     for (size_t i = 0; i < m.cls.nbands; i++) {
         const SigBand& b = m.cls.bands[i];
         set_custom_band(static_cast<uint8_t>(BAND_X0 + i), b.lo_khz, b.hi_khz, b.points, b.dwell_cs, b.name);
@@ -3612,6 +3624,8 @@ void SignatureDetectView::refresh_status() {
         f.s("HUM").d(static_cast<int32_t>(hum_khz_ / 1000)).c('w').d(hum_win_); /* centre MHz, windows so far */
     else if (phase_band_ == kVfy)
         f.s("VFY").d(vfy_cur_ >= 0 ? static_cast<int32_t>(vfy_.e[vfy_cur_].f_khz / 1000) : 0);
+    else if (phase_band_ == kPulse)
+        f.s("PLS").d(pulse_cur_ >= 0 && sig_ready() ? static_cast<int32_t>(sig_mem_->cls.pulse[pulse_cur_].f_khz / 1000) : 0);
 #if SIGDET_DEBUG
     else if (phase_band_ == kMeas)
         f.s("MEAS").d(meas_ ? static_cast<int32_t>(meas_->f_khz / 1000) : 0);
@@ -4026,6 +4040,13 @@ void DetailView::refresh() {
             line(4).s("?: from docs, simulation only");
             lines_[4].color = Theme::getInstance()->fg_medium->foreground;
         }
+    } else if (e->kind == Kind::Pattern && e->pat == 0xFF) {
+        /* A pulse park's name (PULSE lines): what decided it. */
+        line(1).s("Pulse park ").s(e->cls).s(" (4 Msps)");
+        line(2).s("f ").d(e->freq_khz / 1000).c('.').d(e->freq_khz % 1000 / 100).s(" MHz");
+        line(3).s("Mode S parity / pulse timing");
+        line(5).s("Counts only, no ids");
+        lines_[5].color = Theme::getInstance()->fg_medium->foreground;
     } else if (e->kind == Kind::Pattern) {
         /* Class, channel, hit rate, the sync it matched. */
         const bool dect = e->pat < main_.pat_table_.size() && main_.pat_table_.entry(e->pat).check == PAT_CHECK_DECT;
@@ -4257,7 +4278,9 @@ void DetailView::refresh() {
     }
     {
         Fmt f = line(11);
-        if (e->kind == Kind::Pattern)
+        if (e->kind == Kind::Pattern && e->pat == 0xFF)
+            f.s("pulse park");
+        else if (e->kind == Kind::Pattern)
             f.s("table entry ").d(e->pat).s(!main_.pat_table_.has_builtin() ? " (class file)" : (e->pat ? " (PATTERNS.TXT)" : " (built-in)"));
         else if (e->kind == Kind::Sig && (e->sources & SRC_RF))
             f.s("NB rule ").d(e->why).c(' ');
@@ -4803,6 +4826,111 @@ bool SignatureDetectView::vfy_due_now() {
     if (!vfy_budget_ok(uptime_ms(), vfy_end_ms_, vfy_len_ms_, vfy_any_)) return false;
     if (!vfy_.pick(now_s())) return false;
     return fox_image_ok();
+}
+
+/* ---------------------------------------------------------------- pulse parks
+ * A class's PULSE lines (sigdet_sig.hpp): each one's park every `every` s, in
+ * turn, as a verification park is run (PSDM loaded, from the frame handler);
+ * 4 Msps with the signal at 0 Hz (the target fs/4 above it: ReceiverModel puts
+ * the LO fs/4 below the target). The M4 counts (sigdet_pulse_park.hpp) and keeps
+ * nothing of a frame; the M0 names from the counts and the frequency. */
+bool SignatureDetectView::pulse_due_now() {
+    if (!sig_ready() || !sig_file_ || track_ || rf_paused_ || SigdetMapView::alive()) return false;
+    const SigClass& c = sig_mem_->cls;
+    if (!c.npulse || !fox_image_ok()) return false;
+    const uint32_t now = now_s();
+    for (size_t k = 0; k < c.npulse; k++) {
+        const size_t i = (pulse_cursor_ + k) % c.npulse;
+        if (!pulse_last_s_[i] || now - pulse_last_s_[i] >= c.pulse[i].every_s) {
+            pulse_cursor_ = static_cast<uint8_t>(i);
+            return true;
+        }
+    }
+    return false;
+}
+
+void SignatureDetectView::start_pulse() {
+    const PulseRule& r = sig_mem_->cls.pulse[pulse_cursor_];
+    pulse_cur_ = static_cast<int8_t>(pulse_cursor_);
+    pulse_cursor_ = static_cast<uint8_t>((pulse_cursor_ + 1) % sig_mem_->cls.npulse);
+    pulse_tag_++;
+    pulse_done_ = false;
+    phase_band_ = kPulse;
+    phase_t0_ = chTimeNow();
+    phase_dwell_ms_ = r.ms + 1500; /* both image switches and the park */
+    receiver_model.set_sampling_rate(sampling_rate);
+    if (sweep_) sweep_->invalidate_rates();
+    switch_image(true);
+    receiver_model.set_target_frequency(static_cast<rf::Frequency>(r.f_khz) * 1000 + sampling_rate / 4);
+    baseband::set_signature_detect_pulse(pulse_tag_, r.ms);
+}
+
+void SignatureDetectView::on_pulse(const SignatureDetectPulseMessage& message) {
+    UIW_SITE(UIW_SD_MSG);
+    if (phase_band_ != kPulse || message.tag != pulse_tag_) return;
+    pulse_res_ = message.res;
+    pulse_cycles_ = message.cycles;
+    pulse_done_ = true;
+}
+
+/* The park is over: PSDT again, the name (if any) on the list, a PULSE row. */
+void SignatureDetectView::end_pulse() {
+    switch_image(false);
+    const uint32_t ms = chTimeNow() - phase_t0_;
+    const int8_t i = pulse_cur_;
+    pulse_cur_ = -1;
+    if (i >= 0 && sig_ready() && i < static_cast<int8_t>(sig_mem_->cls.npulse)) {
+        const PulseRule& r = sig_mem_->cls.pulse[i];
+        pulse_last_s_[i] = now_s() ? now_s() : 1;
+        pulse_parks_++;
+        const uint8_t mac[6] = {0, 0, 'P', 'U', static_cast<uint8_t>(i), 0};
+        const sigdet::pulse::Name name = pulse_done_ ? sigdet::pulse::name_of(pulse_res_, r.f_khz) : sigdet::pulse::NAME_NONE;
+        if (pulse_done_) pulse_row(pulse_res_, r.f_khz, ms, name);
+        if (name != sigdet::pulse::NAME_NONE) {
+            pulse_named_++;
+            pulse_misses_[i] = 0;
+            /* peak |x|^2 to dB re 2 x 128^2, 3 dB a bit (a list hint only) */
+            const uint32_t pk = pulse_res_.peak ? pulse_res_.peak : 1;
+            const int32_t db = (31 - __builtin_clz(pk) - 15) * 3;
+            if (Entity* x = tracker_.ingest_pattern(mac, static_cast<int8_t>(db < -127 ? -127 : (db > 0 ? 0 : db)), now_s())) {
+                x->pat = 0xFF; /* not a pattern table entry */
+                x->freq_khz = r.f_khz;
+                x->rate10 = 0;
+                memset(x->label, 0, sizeof(x->label));
+                const char* l = sigdet::pulse::name_label(name);
+                for (size_t k = 0; l[k] && k + 1 < sizeof(x->label); k++) x->label[k] = l[k];
+                memset(x->cls, 0, sizeof(x->cls));
+                const char* cls = name == sigdet::pulse::NAME_DME ? "NAV" : "AIR";
+                for (size_t k = 0; cls[k] && k + 1 < sizeof(x->cls); k++) x->cls[k] = cls[k];
+                tracker_.announce(*x, now_s());
+                list_.set_dirty();
+            }
+        } else if (pulse_done_ && ++pulse_misses_[i] >= 3) {
+            pulse_misses_[i] = 0;
+            tracker_.drop_pattern(mac);
+            list_.set_dirty();
+        }
+    }
+    pulse_done_ = false;
+    phase_t0_ = chTimeNow();
+    next_phase();
+}
+
+/* PULSE: counts only (sigdet_pulse_park.hpp Result), never frame content. */
+void SignatureDetectView::pulse_row(const sigdet::pulse::Result& r, uint32_t f_khz, uint32_t ms, sigdet::pulse::Name name) {
+    if (!log_) return;
+    char(&row)[400] = row_buf<400>();
+    Fmt f{row, sizeof(row)};
+    row_begin(f, "PULSE", "");
+    f.s(",,").s(sig_name_.c_str(), Fmt::Esc::Csv).s(",,,,,,,,name=").s(name == sigdet::pulse::NAME_NONE ? "-" : sigdet::pulse::name_label(name));
+    f.s(";f_khz=").d(f_khz).s(";ms=").d(ms).s(";samples=").d(r.samples).s(";cyc=").d(pulse_cycles_).s(";floor=").d(r.floor).s(";peak=").d(r.peak).s(";clip=").d(r.clip);
+    f.s(";pulses=").d(r.pulses).s(";pre=").d(r.pre).s(";es_ok=").d(r.es_ok).s(";acq_ok=").d(r.acq_ok).s(";unchk=").d(r.unchk).s(";ms_bad=").d(r.ms_bad);
+    f.s(";ssr_a=").d(r.ssr_a).s(";ssr_c=").d(r.ssr_c).s(";ssr_p2=").d(r.ssr_p2).s(";ssr_s=").d(r.ssr_s).s(";dme_x=").d(r.dme_x).s(";dme_y=").d(r.dme_y);
+    f.s(";full=").d(r.pend_full).s(";w=");
+    for (size_t i = 0; i < sigdet::pulse::kWidthBins; i++) f.s(i ? "/" : "").d(r.width[i]);
+    f.s(";pri=");
+    for (size_t i = 0; i < 3; i++) f.s(i ? "/" : "").d(r.pri_us[i]).c('x').d(r.pri_n[i]);
+    log_line(row);
 }
 
 /* The park: PSDM loaded (as for a Fox Hunt), 4 Msps at the row's frequency,

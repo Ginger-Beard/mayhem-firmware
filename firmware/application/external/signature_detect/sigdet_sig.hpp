@@ -126,6 +126,9 @@
  *     point spacing kHz (320 points a window), looks per window 1..8, FFT
  *     size 0 (auto) / 256..2048. A class with SCAN lines sweeps its scan
  *     ranges instead of bands (its BAND and NB lines are not swept).
+ *   PULSE,f=1090,ms=500,every=20   a pulse park (PulseRule below; up to
+ *     kSigMaxPulse): Mode S parity, SSR and DME timing counted on the M4,
+ *     counts only (no address, squawk or position).
  *   RX,ble,wifi,droneid,rid,dji,rfcls,dect   receivers and built-in drone
  *     detectors a class asks for: ble (BLE dwells without BLE rules), wifi
  *     (Wi-Fi Remote ID dwells), droneid (DJI DroneID dwells), rid (Remote ID,
@@ -162,6 +165,7 @@ constexpr size_t kSigMaxLines = 300;
 constexpr size_t kSigNameLen = 16;              /* class name (file stem) incl. the terminator */
 constexpr size_t kSigMaxFsk = 4;                /* FSK + ZW rules, and so dwells, a class */
 constexpr size_t kSigMaxScan = 2;               /* SCAN ranges (interference scan) */
+constexpr size_t kSigMaxPulse = 2;              /* PULSE lines (pulse parks in PSDM) */
 constexpr uint32_t kSigFullRateSpanKhz = 14000; /* a custom band this wide sweeps at 20 Msps (spec_an::Sweep) */
 /* Class files listed on the wheel after the built-in Drones entry. Each one is
  * an OptionsField entry on the M0 heap (std::pair<std::string, int32_t>: 28
@@ -422,6 +426,17 @@ struct SigGain {
     uint8_t vga; /* 0..62, steps of 2 */
 };
 
+/* PULSE,f=1090,ms=500,every=20: a pulse park (PSDM MODE_PULSE,
+ * sigdet_pulse_park.hpp) at f (MHz), ms long (100..2000, default 500), every
+ * `every` s (5..600, default 30). What is named comes from the counts and f
+ * (sigdet_pulse_name): Mode S parity at 1090, SSR interrogations at 1030,
+ * DME pairs in 960-1215; elsewhere (radar) the park only measures. */
+struct PulseRule {
+    uint32_t f_khz;
+    uint16_t ms;
+    uint16_t every_s;
+};
+
 /* One class as loaded (lives in the M4 RAM PSDT lends the app). */
 struct SigClass {
     char name[kSigNameLen];
@@ -441,6 +456,8 @@ struct SigClass {
     uint8_t scan_open;           /* open= of the SCAN lines (the last one given): where an interference finding opens (sigdet::OpenApp), 0 = not set; in the padding */
     ScanRange scan[kSigMaxScan]; /* a class with SCAN lines sweeps these ranges, not its bands */
     SigGain gain;                /* the GAIN line: the gains while the class is selected */
+    uint8_t npulse;
+    PulseRule pulse[kSigMaxPulse];
     SigReport report;
 };
 

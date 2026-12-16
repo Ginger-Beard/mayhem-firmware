@@ -28,6 +28,7 @@
 #include "sigdet_meter.hpp"
 #include "sigdet_morse.hpp"
 #include "sigdet_verify.hpp"
+#include "sigdet_pulse_park.hpp"
 
 #include "message.hpp"
 
@@ -105,6 +106,10 @@ class SigdetMeterProcessor : public BasebandProcessor {
     sigdet::cw::MorseRx morse_{};
     sigdet::vfy::Verifier verifier_{};
     uint8_t vfy_tag_{0};
+    /* MODE_PULSE: the pulse park (13 KB, on the image heap with the rest) */
+    sigdet::pulse::Analyser pulse_{};
+    uint32_t pulse_samples_{0}; /* the park's length */
+    uint32_t pulse_cycles_{0};
     uint32_t vfy_cycles_{0};
 
     /* Counters, baseband thread. */
@@ -136,6 +141,7 @@ class SigdetMeterProcessor : public BasebandProcessor {
     void send_fold();
     void send_morse(const sigdet::cw::Report& r);
     void send_verify();
+    void send_pulse();
     template <typename T>
     bool push(const T& message);
 
