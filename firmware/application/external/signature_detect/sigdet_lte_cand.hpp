@@ -68,7 +68,7 @@ struct Cand {
     uint8_t rule;    /* the class's LTE line */
     uint8_t state;
     uint8_t root;    /* the PSS root (N_ID_2) of PENDING / NAMED */
-    uint8_t misses;  /* NAMED: parks in a row without both keys */
+    uint8_t misses;  /* NAMED: parks in a row without both keys; PENDING: 1 once the pending place moved */
     uint8_t unseen;  /* the rule's dwells in a row without this centre */
     uint8_t slot;    /* the list entry's key byte (stable while it lives) */
     uint8_t pad[2];
@@ -207,18 +207,65 @@ inline void merge(Table& t, uint8_t r, const uint32_t* f, size_t nf) {
     }
 }
 
-/* The candidate to park next (-1 none): a PENDING one first, then a NAMED one due for its refresh, then the
- * others in turn. */
-inline int pick(Table& t, uint32_t now_s) {
-    if (!t.n) return -1;
+/* A candidate that must be parked next (-1 none): a PENDING one, then a NAMED one due for its refresh. */
+inline int pick_due(const Table& t, uint32_t now_s) {
     for (size_t i = 0; i < t.n; i++)
         if (t.c[i].state == PENDING) return static_cast<int>(i);
     for (size_t i = 0; i < t.n; i++)
         if (t.c[i].state == NAMED && (!t.c[i].last_s || now_s - t.c[i].last_s >= kRefreshS)) return static_cast<int>(i);
+    return -1;
+}
+
+/* The candidate to park next (-1 none): pick_due's, then the others in turn. */
+inline int pick(Table& t, uint32_t now_s) {
+    if (!t.n) return -1;
+    const int due = pick_due(t, now_s);
+    if (due >= 0) return due;
     if (t.cursor >= t.n) t.cursor = 0;
     const int i = t.cursor;
     t.cursor = static_cast<uint8_t>((t.cursor + 1) % t.n);
     return i;
+}
+
+/* The next point of a raster scan of lo..hi (an LTE line's scan=, kHz): the sweep's centres miss carriers
+ * that fill the band edge to edge, so the line's whole span is also parked in turn, step kHz apart (the
+ * park searches +-300 kHz: a step of 600 covers it). next: the scan's state (0 = start). */
+inline uint32_t scan_next(uint32_t& next, uint32_t lo_khz, uint32_t hi_khz, uint32_t step_khz) {
+    if (next < lo_khz || next > hi_khz || !step_khz) next = lo_khz;
+    const uint32_t f = next;
+    next += step_khz ? step_khz : 1;
+    return f;
+}
+
+/* A scan park found both keys at located_khz: the candidate it belongs to (one within kHeldKhz, any rule's
+ * entry for rule r), else a new IDLE one there (the table full: in place of the IDLE one parked longest ago;
+ * none IDLE: -1). The caller then gives it the park's verdict, as for a park on a candidate (an IDLE one
+ * becomes PENDING: parked again next, named if the second park agrees). */
+inline int adopt(Table& t, uint8_t r, uint32_t located_khz) {
+    for (size_t i = 0; i < t.n; i++)
+        if (t.c[i].rule == r && dist(t.c[i].f_khz, located_khz) <= kHeldKhz) return static_cast<int>(i);
+    int at = -1;
+    if (t.n < kMaxCand) {
+        at = t.n++;
+    } else {
+        for (size_t i = 0; i < t.n; i++)
+            if (t.c[i].state == IDLE && (at < 0 || t.c[i].last_s < t.c[at].last_s)) at = static_cast<int>(i);
+        if (at < 0) return -1;
+    }
+    /* the lowest key byte no other live candidate has (see merge) */
+    uint8_t slot = 0;
+    for (bool clash = true; clash; slot++) {
+        clash = false;
+        for (size_t i = 0; i < t.n; i++) clash = clash || (static_cast<int>(i) != at && t.c[i].slot == slot);
+        if (!clash) break;
+    }
+    Cand& c = t.c[at];
+    c = Cand{};
+    c.f_khz = located_khz;
+    c.rule = r;
+    c.slot = slot;
+    if (t.cursor >= t.n) t.cursor = 0;
+    return at;
 }
 
 /* A park's verdict on candidate i: lte (both keys), its root and where the PSS was (located_khz). Returns
@@ -227,18 +274,27 @@ inline uint8_t verdict(Cand& c, bool lte, uint8_t root, uint32_t located_khz, ui
     named_now = false;
     c.last_s = now_s ? now_s : 1;
     if (lte) {
-        c.misses = 0;
         if (c.state == NAMED) {
+            c.misses = 0;
             c.f_khz = located_khz;
             c.root = root;
         } else if (c.state == PENDING && c.root == root && dist(c.f_khz, located_khz) <= 100) {
             c.state = NAMED;
+            c.misses = 0;
             c.f_khz = located_khz;
             named_now = true;
+        } else if (c.state == PENDING && !c.misses) {
+            /* the second park disagrees: once, the newer place is pending instead (a park on a Zadoff-Chu
+             * alias whole subcarriers off the carrier finds the true PSS when parked there) */
+            c.misses = 1;
+            c.root = root;
+            c.f_khz = located_khz;
         } else if (c.state == PENDING) {
-            c.state = IDLE; /* two parks that disagree: back in turn with the others (no re-park loop) */
+            c.state = IDLE; /* still disagreeing: back in turn with the others (no re-park loop) */
+            c.misses = 0;
         } else {
             c.state = PENDING;
+            c.misses = 0;
             c.root = root;
             c.f_khz = located_khz;
         }
@@ -249,6 +305,7 @@ inline uint8_t verdict(Cand& c, bool lte, uint8_t root, uint32_t located_khz, ui
         }
     } else {
         c.state = IDLE;
+        c.misses = 0;
     }
     return c.state;
 }

@@ -271,9 +271,14 @@ TEST_CASE("lte: candidate centres from a sweep") {
         CHECK(t.c[0].state == NAMED);
         verdict(t.c[0], false, 0, 0, 50, nn);
         CHECK(t.c[0].state == IDLE);
-        /* a different root on the second park: not named, back in turn (idle) */
+        /* a different root on the second park: not named, pending once more there; a third that disagrees
+         * again: back in turn (idle) */
         verdict(t.c[1], true, 0, 1952500, 10, nn);
         verdict(t.c[1], true, 1, 1952500, 20, nn);
+        CHECK(t.c[1].state == PENDING);
+        CHECK(t.c[1].root == 1);
+        CHECK_FALSE(nn);
+        verdict(t.c[1], true, 2, 1952500, 30, nn);
         CHECK(t.c[1].state == IDLE);
         CHECK_FALSE(nn);
         CHECK(t.c[0].slot != t.c[1].slot);
@@ -281,4 +286,81 @@ TEST_CASE("lte: candidate centres from a sweep") {
         for (int i = 0; i < kUnseenDrop; i++) merge(t, 0, f1, 1);
         CHECK(t.n == 1);
     }
+}
+
+/* On the air (2026-12-16) the PCS and AWS downlinks filled their bands edge to edge: the sweep's runs gave
+ * centres from the run's edges only, none within the park's +-300 kHz of the LTE carriers found later by a
+ * raster scan (one AWS-1 and one AWS-3 carrier). This is that case, and the scan that reaches them. */
+TEST_CASE("lte: carriers edge to edge: the sweep's centres miss them, the line's scan reaches every centre") {
+    using namespace sigdet::ltecand;
+    const uint32_t lo = 2100000;
+    const double step = 100000.0 / 320;
+    auto freq = [&](size_t x) { return static_cast<uint32_t>(lo + x * step + step / 2); };
+    std::vector<int16_t> lv(320, -900);
+    for (size_t x = 0; x < lv.size(); x++) {
+        const double f = lo + x * step + step / 2;
+        if (f >= 2110000 && f <= 2180000) lv[x] = 1300 + static_cast<int16_t>((x * 37) % 200); /* a 70 MHz run, ragged */
+    }
+    uint32_t c[18];
+    const size_t n = centres([&](size_t x) { return int32_t(lv[x]); }, freq, lv.size(), 312, 2110000, 2199000, c, 18);
+    const uint32_t carriers[2] = {2132500, 2162500}; /* 10 MHz carriers inside the run, not at its edges */
+    for (uint32_t cf : carriers) {
+        bool near = false;
+        for (size_t i = 0; i < n; i++) near = near || dist(c[i], cf) <= 300;
+        CHECK_FALSE(near); /* the failure seen on the air: no park would search there */
+    }
+    /* the scan: every 100 kHz raster centre in lo..hi within 300 kHz of a point, one pass of the points */
+    uint32_t next = 0;
+    std::vector<uint32_t> pts;
+    for (int k = 0; k < 400; k++) {
+        const uint32_t f = scan_next(next, 2110000, 2199000, 600);
+        if (!pts.empty() && f == pts.front()) break;
+        pts.push_back(f);
+    }
+    CHECK(pts.size() == 149);
+    for (uint32_t r = 2110000; r <= 2199000; r += 100) {
+        uint32_t best = 0xFFFFFFFFu;
+        for (uint32_t p : pts) best = dist(p, r) < best ? dist(p, r) : best;
+        if (best > 300) FAIL_CHECK("raster centre " << r << " not covered");
+    }
+    /* a scan point with both keys at the carrier: a new candidate, pending; the next park there names it */
+    Table t{};
+    const uint32_t f1[1] = {2112500};
+    merge(t, 0, f1, 1);
+    int i = adopt(t, 0, 2162500);
+    REQUIRE(i == 1);
+    bool nn = false;
+    verdict(t.c[i], true, 1, 2162500, 100, nn);
+    CHECK(t.c[i].state == PENDING);
+    CHECK(pick_due(t, 101) == i);
+    verdict(t.c[i], true, 1, 2162500, 104, nn);
+    CHECK(t.c[i].state == NAMED);
+    CHECK(nn);
+    CHECK(t.c[0].slot != t.c[1].slot);
+    /* the same carrier from another scan point: the same candidate */
+    CHECK(adopt(t, 0, 2162700) == i);
+    /* a scan point on a Zadoff-Chu alias 13 subcarriers off: pending there, the park there finds the true
+     * centre (disagrees), pending at the true centre, then named */
+    i = adopt(t, 0, 2132305);
+    REQUIRE(i == 2);
+    verdict(t.c[i], true, 2, 2132305, 200, nn);
+    verdict(t.c[i], true, 2, 2132500, 204, nn);
+    CHECK(t.c[i].state == PENDING);
+    CHECK_FALSE(nn);
+    verdict(t.c[i], true, 2, 2132500, 208, nn);
+    CHECK(t.c[i].state == NAMED);
+    CHECK(nn);
+    /* a full table: a new place replaces the idle one parked longest ago, never a named or pending one */
+    Table u{};
+    for (uint32_t k = 0; k < kMaxCand; k++) {
+        const int j = adopt(u, 0, 2110000 + 1000 * k);
+        REQUIRE(j == static_cast<int>(k));
+        u.c[j].last_s = 10 + k;
+    }
+    u.c[0].state = NAMED;
+    u.c[1].state = PENDING;
+    const int j = adopt(u, 0, 2190000);
+    CHECK(j == 2);
+    for (uint32_t k = 0; k < kMaxCand; k++) u.c[k].state = NAMED;
+    CHECK(adopt(u, 0, 2195000) == -1);
 }

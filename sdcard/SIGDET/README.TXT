@@ -267,7 +267,12 @@ LTE  LTE parks (HackRF Pro, up to 2 lines a class):
      20 MHz carrier would have against either edge (at most 8 candidates a
      class). One park every `every` s (3..60, default 8) on one candidate in
      turn: PSDO is loaded, 1.92 Msps with the candidate at 0 Hz for ms
-     (20..500, default 100), ~1 s in all with both image switches. Two keys,
+     (20..500, default 100), ~1 s in all with both image switches.
+     scan=600 (100..3000 kHz, default none): every other turn parks the next
+     point of a raster over lo..hi instead (one park covers +-300 kHz): a
+     band filled edge to edge by carriers gives the sweep no centres near
+     them. A point with both keys becomes a candidate at the PSS, parked
+     again next. With several lines scanning, they scan in turn. Two keys,
      both structure, never power: (A) the cyclic prefix: y[n] y*[n-66.7 us]
      folded over the 0.5 ms slot must show the LTE slot's CP windows (7
      symbols, 138 / 137 samples apart) well above the fold's other
@@ -613,7 +618,8 @@ INTERFERENCE SCAN (SCAN lines)
   HB_RX also: lte_parks, lte_a, lte_b (parks key A / key B held), lte_both,
   lte_named (names), lte_drops (parks with a lost DMA buffer: no verdict),
   lte_cands (the candidate table). LTE an LTE park: name= (LTE: named now;
-  LTE (again) / LTE (kept): named before; pending: one park with both keys;
+  LTE (again) / LTE (kept): named before; pending: one park with both keys
+  (or a second whose PSS was elsewhere: pending there once more);
   dup: a carrier already named under another candidate; - none), f_khz (the
   park's centre), ms, samples, drops, clip, lvl (cdBFS), a, cp (x1000), cp_pk
   (x10), cp_win, acf (|R(L)|/R(0) x1000 at 16.7 / 33.3 / 50 / 66.7 / 83.3

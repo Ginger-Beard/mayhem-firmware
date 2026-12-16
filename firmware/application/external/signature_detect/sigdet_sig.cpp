@@ -1063,13 +1063,13 @@ const char* SigParser::parse_line(const char* line, size_t len) {
         uint32_t v = 0;
         while (f.next()) {
             if (!f.has_eq) return "no '=' in a field";
-#if defined(EXTAPP_DEBUG) && EXTAPP_DEBUG
-            /* test builds: a raster scan of lo..hi instead of the sweep's centres, and a dump of each park's capture */
-            if (f.key("scan")) {
+            if (f.key("scan")) { /* a raster scan of lo..hi beside the sweep's centres (kHz apart) */
                 if (!parse_uint(f.vb, f.ve, 3000, v) || v < 100) return "scan not 100..3000";
                 r.scan_khz = static_cast<uint16_t>(v);
                 continue;
             }
+#if defined(EXTAPP_DEBUG) && EXTAPP_DEBUG
+            /* test builds: each park's stored capture to the card */
             if (f.key("dump")) {
                 if (!parse_uint(f.vb, f.ve, 1, v)) return "dump not 0..1";
                 r.dump = static_cast<uint8_t>(v);

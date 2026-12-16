@@ -13,6 +13,13 @@
 # these blocks (and DSS carriers without an LTE PSS at their centre) are not
 # named.
 #
+# The sweep's centres miss carriers that fill a band edge to edge (both blocks
+# on the air here): scan=600 also parks every 600 kHz of each line's span,
+# every other turn (a pass of both spans 35-70 min at every=8). On the air
+# (2026-12-16, panel antenna): the PCS block here carried NR only (an NR SS
+# block on its raster, no LTE PSS anywhere in 1930-1995: not named, as
+# designed); LTE was found on AWS carriers.
+#
 # Bands 100 MHz wide on purpose: the empty spectrum at both ends (the PCS
 # uplink top and DECT 6.0 below 1930, the gap above 1995; below 2110 and the
 # AWS-4 / H block above 2180) gives the floor the carriers are measured from.
@@ -21,5 +28,5 @@
 # and offline on recorded LTE and NR downlinks; on the air: see the ledger.
 BAND,name=PCS,lo=1910,hi=2010,points=320,dwell=300
 BAND,name=AWS,lo=2100,hi=2200,points=320,dwell=300
-LTE,lo=1930,hi=1995,every=8,ms=100
-LTE,lo=2110,hi=2199,every=8,ms=100
+LTE,lo=1930,hi=1995,every=8,ms=100,scan=600
+LTE,lo=2110,hi=2199,every=8,ms=100,scan=600

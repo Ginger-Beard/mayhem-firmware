@@ -487,13 +487,19 @@ class SignatureDetectView : public View {
     uint8_t lte_slot_{0};
     sigdet::lte::Result lte_res_{};
     uint32_t lte_parks_{0}, lte_named_{0}, lte_both_{0}, lte_a_{0}, lte_b_{0}, lte_drops_{0};
+    /* LTE lines' scan= (sigdet_lte_cand.hpp scan_next): each line's next raster point, whose turn it is */
+    uint32_t lte_scan_next_khz_[kSigMaxLte]{};
+    uint8_t lte_scan_rule_{0};   /* the next line to scan */
+    bool lte_scan_turn_{false};  /* turns alternate: the sweep's candidates, a scan point */
+    bool lte_scan_park_{false};  /* the park in progress is a scan point (no candidate yet) */
+    uint8_t lte_park_rule_{0};   /* the park's line */
 #if SIGDET_DEBUG
-    /* test builds: an LTE line's scan= (a raster of lo..hi, never named) and dump= (each park's capture to the card) */
-    uint32_t lte_scan_next_khz_{0};
-    bool lte_scan_park_{false};
+    /* test builds: an LTE line's dump= (each park's capture to the card) */
     bool lte_dump_park_{false};
     uint16_t lte_dump_n_{0};    /* files written this session */
     int32_t lte_dump_last_{-1}; /* the current park's file number, -1 none, -2 the write failed */
+    const int8_t* lte_cap_{nullptr}; /* the park's capture in PSDO's RAM (the LTE message) */
+    uint32_t lte_cap_bytes_{0};
 #endif
     bool ofdm_image_{false}; /* PSDO loaded: the next switch_image() loads PSDT or PSDM */
     /* Wi-Fi OFDM parks (WLAN lines; PSDO, sigdet_wofdm_park.hpp): as the pulse parks. Counts only. */
@@ -1019,6 +1025,9 @@ class SignatureDetectView : public View {
     void end_lte();
     void lte_dwell(uint8_t band);
     void lte_row(const sigdet::lte::Result& r, uint32_t f_khz, uint32_t ms, const char* verdict);
+#if SIGDET_DEBUG
+    void lte_dump();
+#endif
     bool wl_due_now();
     void start_wl();
     void on_wofdm(const SignatureDetectWofdmMessage& message);

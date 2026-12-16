@@ -448,14 +448,17 @@ struct PulseRule {
  * the carriers the class's sweep finds in lo..hi (MHz, at most 200 MHz wide;
  * a BAND must cover it, wider than it so the band's floor shows): one park
  * of ms (20..500, default 100) every `every` s (3..60, default 8) on one
- * candidate centre in turn (sigdet_lte_cand.hpp). Named "LTE" when the
- * cyclic-prefix key and the PSS key both hold, on two parks. */
+ * candidate centre in turn (sigdet_lte_cand.hpp). scan=600: every other turn
+ * parks the next point of a raster over lo..hi instead (carriers that fill
+ * the band edge to edge give the sweep no centres); a point with both keys
+ * becomes a candidate at the PSS. Named "LTE" when the cyclic-prefix key and
+ * the PSS key both hold, on two parks. */
 struct LteRule {
     uint32_t lo_khz;
     uint32_t hi_khz;
     uint16_t every_s;
     uint16_t ms;
-    uint16_t scan_khz; /* test builds only (scan=): park every scan_khz from lo to hi in turn, not the sweep's centres; never names */
+    uint16_t scan_khz; /* scan= (100..3000, 0 none): also park every scan_khz of lo..hi in turn (sigdet_lte_cand.hpp scan_next) */
     uint8_t dump;      /* test builds only (dump=1): each park's stored capture to /LOGS/LTEDnnnn.C8 */
     uint8_t pad;
 };
