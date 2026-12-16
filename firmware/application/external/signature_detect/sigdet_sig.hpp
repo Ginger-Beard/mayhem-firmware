@@ -455,6 +455,9 @@ struct LteRule {
     uint32_t hi_khz;
     uint16_t every_s;
     uint16_t ms;
+    uint16_t scan_khz; /* test builds only (scan=): park every scan_khz from lo to hi in turn, not the sweep's centres; never names */
+    uint8_t dump;      /* test builds only (dump=1): each park's stored capture to /LOGS/LTEDnnnn.C8 */
+    uint8_t pad;
 };
 
 /* WLAN,f=2437,ms=200,every=10: a Wi-Fi OFDM park (PSDO MODE_WOFDM,

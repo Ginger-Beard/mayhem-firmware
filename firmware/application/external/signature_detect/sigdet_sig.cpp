@@ -1059,10 +1059,23 @@ const char* SigParser::parse_line(const char* line, size_t len) {
 
     if (equals(tb, te, "LTE")) {
         if (c.nlte >= kSigMaxLte) return "over 2 LTE rules";
-        LteRule r{0, 0, 8, 100};
+        LteRule r{0, 0, 8, 100, 0, 0, 0};
         uint32_t v = 0;
         while (f.next()) {
             if (!f.has_eq) return "no '=' in a field";
+#if defined(EXTAPP_DEBUG) && EXTAPP_DEBUG
+            /* test builds: a raster scan of lo..hi instead of the sweep's centres, and a dump of each park's capture */
+            if (f.key("scan")) {
+                if (!parse_uint(f.vb, f.ve, 3000, v) || v < 100) return "scan not 100..3000";
+                r.scan_khz = static_cast<uint16_t>(v);
+                continue;
+            }
+            if (f.key("dump")) {
+                if (!parse_uint(f.vb, f.ve, 1, v)) return "dump not 0..1";
+                r.dump = static_cast<uint8_t>(v);
+                continue;
+            }
+#endif
             if (f.key("lo")) {
                 if (!parse_mhz(f.vb, f.ve, r.lo_khz, 400000)) return "bad lo";
             } else if (f.key("hi")) {

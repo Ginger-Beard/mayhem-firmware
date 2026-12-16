@@ -5058,7 +5058,11 @@ __attribute__((noinline)) void SignatureDetectView::lte_dwell(uint8_t band) {
 bool SignatureDetectView::lte_due_now() {
     if (!sig_ready() || !sig_file_ || track_ || rf_paused_ || SigdetMapView::alive()) return false;
     const SigClass& c = sig_mem_->cls;
+#if SIGDET_DEBUG
+    if (!c.nlte || (!lte_tab_.n && !c.lte[0].scan_khz)) return false; /* a scan needs no candidates */
+#else
     if (!c.nlte || !lte_tab_.n) return false;
+#endif
     uint32_t every = 60;
     for (size_t i = 0; i < c.nlte; i++)
         if (c.lte[i].every_s < every) every = c.lte[i].every_s;
@@ -5069,6 +5073,29 @@ bool SignatureDetectView::lte_due_now() {
 
 void SignatureDetectView::start_lte() {
     auto& t = lte_tab_;
+#if SIGDET_DEBUG
+    lte_dump_last_ = -1;
+    const LteRule& r0 = sig_mem_->cls.lte[0];
+    lte_scan_park_ = r0.scan_khz != 0;
+    if (lte_scan_park_) {
+        /* test builds: the next raster point of lo..hi, no candidate (never named) */
+        if (lte_scan_next_khz_ < r0.lo_khz || lte_scan_next_khz_ > r0.hi_khz) lte_scan_next_khz_ = r0.lo_khz;
+        lte_cur_ = -1;
+        lte_f_khz_ = lte_scan_next_khz_;
+        lte_scan_next_khz_ += r0.scan_khz;
+        lte_slot_ = 0;
+        lte_dump_park_ = r0.dump != 0;
+    }
+    const int i = lte_scan_park_ ? 0 : sigdet::ltecand::pick(t, now_s());
+    const sigdet::ltecand::Cand& c = t.c[i < 0 ? 0 : i];
+    const uint16_t ms = lte_scan_park_ ? r0.ms : (c.rule < sig_mem_->cls.nlte ? sig_mem_->cls.lte[c.rule].ms : 100);
+    if (!lte_scan_park_) {
+        lte_dump_park_ = c.rule < sig_mem_->cls.nlte && sig_mem_->cls.lte[c.rule].dump;
+        lte_cur_ = static_cast<int8_t>(i < 0 ? 0 : i);
+        lte_f_khz_ = c.f_khz;
+        lte_slot_ = c.slot;
+    }
+#else
     int i = sigdet::ltecand::pick(t, now_s());
     if (i < 0) i = 0; /* lte_due_now(): the table is not empty */
     const sigdet::ltecand::Cand& c = t.c[i];
@@ -5076,6 +5103,7 @@ void SignatureDetectView::start_lte() {
     lte_cur_ = static_cast<int8_t>(i);
     lte_f_khz_ = c.f_khz;
     lte_slot_ = c.slot;
+#endif
     lte_tag_++;
     lte_done_ = false;
     lte_last_s_ = now_s() ? now_s() : 1;
@@ -5086,7 +5114,7 @@ void SignatureDetectView::start_lte() {
     receiver_model.set_sampling_rate(sigdet::lte::kSampleRate);
     if (sweep_) sweep_->invalidate_rates();
     switch_ofdm_image();
-    receiver_model.set_target_frequency(static_cast<rf::Frequency>(c.f_khz) * 1000 + sigdet::lte::kSampleRate / 4);
+    receiver_model.set_target_frequency(static_cast<rf::Frequency>(lte_f_khz_) * 1000 + sigdet::lte::kSampleRate / 4);
     baseband::set_signature_detect_lte(lte_tag_, ms);
 }
 
@@ -5095,6 +5123,26 @@ void SignatureDetectView::on_lte(const SignatureDetectLteMessage& message) {
     if (phase_band_ != kLte || message.tag != lte_tag_) return;
     lte_res_ = message.res;
     lte_done_ = true;
+#if SIGDET_DEBUG
+    /* test builds, dump=1: the park's stored capture (int8 I, Q at 1.92 Msps, the centre at 0 Hz) to the card
+     * while PSDO still holds it (the image is switched only in end_lte), through the shared row buffer */
+    if (lte_dump_park_ && message.cap && message.cap_bytes) {
+        char name[32];
+        Fmt{name, sizeof(name)}.s("/LOGS/LTED").d(static_cast<int32_t>(lte_dump_n_ / 1000) % 10).d(static_cast<int32_t>(lte_dump_n_ / 100) % 10).d(static_cast<int32_t>(lte_dump_n_ / 10) % 10).d(static_cast<int32_t>(lte_dump_n_ % 10)).s(".C8");
+        const uint32_t total = message.cap_bytes < 2u * sigdet::lte::kCaptureSamples ? message.cap_bytes : static_cast<uint32_t>(2u * sigdet::lte::kCaptureSamples);
+        File f;
+        bool ok = !f.create(std::filesystem::path{name, name + strlen(name)}).is_valid();
+        char(&buf)[480] = row_buf<480>();
+        for (uint32_t done = 0; ok && done < total;) {
+            const uint32_t k = total - done < sizeof(buf) ? total - done : static_cast<uint32_t>(sizeof(buf));
+            memcpy(buf, message.cap + done, k);
+            ok = !f.write(buf, k).is_error();
+            done += k;
+        }
+        lte_dump_last_ = ok ? static_cast<int32_t>(lte_dump_n_) : -2;
+        lte_dump_n_++;
+    }
+#endif
 }
 
 /* The park is over: PSDT again, the verdict on the candidate, the name (if any) on the list, an LTE row. */
@@ -5159,6 +5207,20 @@ void SignatureDetectView::end_lte() {
         else
             lte_row(sigdet::lte::Result{}, lte_f_khz_, ms, "timeout");
     }
+#if SIGDET_DEBUG
+    else if (lte_scan_park_) {
+        lte_parks_++;
+        if (lte_done_) {
+            lte_a_ += lte_res_.key_a ? 1 : 0;
+            lte_b_ += lte_res_.key_b ? 1 : 0;
+            lte_drops_ += lte_res_.drops ? 1 : 0;
+            lte_both_ += sigdet::lte::is_lte(lte_res_) ? 1 : 0;
+        }
+        lte_row(lte_done_ ? lte_res_ : sigdet::lte::Result{}, lte_f_khz_, ms, lte_done_ ? "scan" : "timeout");
+    }
+    lte_scan_park_ = false;
+    lte_dump_park_ = false;
+#endif
     lte_done_ = false;
     phase_t0_ = chTimeNow();
     next_phase();
@@ -5177,6 +5239,9 @@ void SignatureDetectView::lte_row(const sigdet::lte::Result& r, uint32_t f_khz, 
     f.s(";b=").d(r.key_b).s(";root=").d(r.root == sigdet::lte::kNoRoot ? -1 : static_cast<int32_t>(r.root)).s(";ras=").d(r.raster).s(";cfo=").d(static_cast<int32_t>(r.cfo_10hz) * 10).s(";cfo_a=").d(r.cfo_a_hz);
     f.s(";pss=").d(r.pss1_milli).c('/').d(r.pss2_milli).s(";oth=").d(r.other_milli).s(";flat=").d(r.flat_milli).s(";coh=").d(r.coh_milli);
     f.s(";pmr=").d(r.pmr1_x10).s(";cands=").d(r.cands).s(";cyc=").d(r.cycles).s(";table=").d(lte_tab_.n);
+#if SIGDET_DEBUG
+    if (lte_dump_last_ != -1) f.s(";dump=").d(lte_dump_last_);
+#endif
     log_line(row);
 }
 

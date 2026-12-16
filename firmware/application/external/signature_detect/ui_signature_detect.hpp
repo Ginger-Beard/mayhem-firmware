@@ -487,6 +487,14 @@ class SignatureDetectView : public View {
     uint8_t lte_slot_{0};
     sigdet::lte::Result lte_res_{};
     uint32_t lte_parks_{0}, lte_named_{0}, lte_both_{0}, lte_a_{0}, lte_b_{0}, lte_drops_{0};
+#if SIGDET_DEBUG
+    /* test builds: an LTE line's scan= (a raster of lo..hi, never named) and dump= (each park's capture to the card) */
+    uint32_t lte_scan_next_khz_{0};
+    bool lte_scan_park_{false};
+    bool lte_dump_park_{false};
+    uint16_t lte_dump_n_{0};    /* files written this session */
+    int32_t lte_dump_last_{-1}; /* the current park's file number, -1 none, -2 the write failed */
+#endif
     bool ofdm_image_{false}; /* PSDO loaded: the next switch_image() loads PSDT or PSDM */
     /* Wi-Fi OFDM parks (WLAN lines; PSDO, sigdet_wofdm_park.hpp): as the pulse parks. Counts only. */
     uint8_t wl_cursor_{0};

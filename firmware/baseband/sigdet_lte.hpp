@@ -63,6 +63,7 @@ class Analyser {
     static constexpr size_t kBlock = 128;
     static constexpr size_t kBlocks = 155;
     static constexpr size_t kCapture = kBlock * kBlocks; /* 19,840 samples, 10.33 ms */
+    static_assert(kCapture == kCaptureSamples, "the capture's size (sigdet_lte_park.hpp)");
     static constexpr size_t kHalfFrame = 9600;           /* 5 ms */
     static constexpr size_t kSlot = 960;                 /* 0.5 ms */
     static constexpr int kNumRaster = 2 * kRasterMax + 1;
@@ -130,6 +131,9 @@ class Analyser {
     bool done() const { return stage_ == kStDone; }
     const Result& result() const { return res_; }
     Result& result() { return res_; }
+    /* the stored capture (int8 I, Q; bytes): unchanged until the next begin() + feed() */
+    const int8_t* capture() const { return cap_; }
+    size_t capture_bytes() const { return 2 * n_; }
 
     /* One piece of the analysis; true when the result is complete. */
     bool step() {

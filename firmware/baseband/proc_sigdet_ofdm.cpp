@@ -147,6 +147,8 @@ void SigdetOfdmProcessor::send_lte() {
     SignatureDetectLteMessage m{};
     m.res = lte_.result();
     m.res.cycles = lte_cycles_;
+    m.cap = lte_.capture(); /* the M0's test builds may copy it to the card before the next park */
+    m.cap_bytes = static_cast<uint32_t>(lte_.capture_bytes());
     m.t_ms = t_ms_;
     m.tag = tag_;
     push(m);

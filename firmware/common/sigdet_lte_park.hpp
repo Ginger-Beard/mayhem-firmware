@@ -60,6 +60,7 @@ constexpr uint16_t kLags[kNumLags] = {32, 64, 96, 128, 160};
 constexpr size_t kLagLte = 3; /* index of 128 (66.7 us) */
 constexpr int kRasterMax = 3; /* the PSS search covers the centre +-kRasterMax x 100 kHz */
 constexpr uint8_t kNoRoot = 0xFF;
+constexpr size_t kCaptureSamples = 19840; /* the park's stored capture (10.33 ms; baseband/sigdet_lte.hpp) */
 
 /* Key thresholds (host tested: firmware/test/baseband/sigdet_lte_test.cpp) */
 constexpr uint16_t kCpMinMilli = 150;   /* A: the CP correlation at the best slot alignment, 0.150 of R(0) */
