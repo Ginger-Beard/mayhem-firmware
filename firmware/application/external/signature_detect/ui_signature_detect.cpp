@@ -1444,7 +1444,7 @@ void SignatureDetectView::start_ble(bool from_sweep) {
     }
     /* The rate switch, again on every dwell while the last one could not
      * be programmed (I2C error): not silently on a wrong sample clock. */
-    if (from_sweep || !portapack::clock_manager.sampling_frequency_ok()) {
+    if (from_sweep || !portapack::clock_manager.sampling_frequency_ok() || receiver_model.sampling_rate() != sampling_rate) {
         receiver_model.set_sampling_rate(sampling_rate);
         if (sweep_) sweep_->invalidate_rates();
     }
@@ -1469,7 +1469,7 @@ void SignatureDetectView::start_wifi(bool from_sweep) {
     ble_since_wifi_ = 0;
     phase_band_ = kWifi;
     phase_dwell_ms_ = tune::kWifiDwellMs;
-    if (from_sweep || !portapack::clock_manager.sampling_frequency_ok()) { /* see start_ble() */
+    if (from_sweep || !portapack::clock_manager.sampling_frequency_ok() || receiver_model.sampling_rate() != sampling_rate) { /* see start_ble() */
         receiver_model.set_sampling_rate(sampling_rate);
         if (sweep_) sweep_->invalidate_rates();
     }
@@ -1496,8 +1496,13 @@ void SignatureDetectView::start_pattern(bool from_sweep) {
     pat_dwell_last_ = pe.dwell_ms;
     phase_band_ = kPat;
     phase_dwell_ms_ = pe.dwell_ms;
-    if (from_sweep || !portapack::clock_manager.sampling_frequency_ok()) { /* see start_ble() */
-        receiver_model.set_sampling_rate(sampling_rate);
+    dect_nhits_ = 0;
+    dect_slots_.reset();
+    /* DECT entries run at 4.608 Msps (4 samples a bit at 1.152 Mb/s); every
+     * other dwell after one switches back (start_ble() and the others). */
+    const uint32_t rate = pe.rate == kPatRate1152k ? sigdet::dect::kSampleRate : sampling_rate;
+    if (from_sweep || !portapack::clock_manager.sampling_frequency_ok() || receiver_model.sampling_rate() != rate) { /* see start_ble() */
+        receiver_model.set_sampling_rate(rate);
         if (sweep_) sweep_->invalidate_rates();
     }
     receiver_model.set_target_frequency(static_cast<rf::Frequency>(pe.ch_khz[c]) * 1000);
@@ -1505,14 +1510,24 @@ void SignatureDetectView::start_pattern(bool from_sweep) {
                           (reset_pending_ ? SignatureDetectConfigMessage::FLAG_RESET_STATS : 0);
     reset_pending_ = false;
     const uint8_t pat_flags = (pe.invert ? SignatureDetectConfigMessage::PAT_INVERT : 0) |
+                              (pe.check == PAT_CHECK_DECT ? SignatureDetectConfigMessage::PAT_DECT : 0) |
                               static_cast<uint8_t>(pe.rate << SignatureDetectConfigMessage::PAT_RATE_SHIFT);
-    baseband::set_signature_detect_pattern(sampling_rate, pattern_tag(e, c), flags, pe.sync, pe.sync_bits, pe.max_errors, pe.payload_bits, pat_flags);
+    baseband::set_signature_detect_pattern(rate, pattern_tag(e, c), flags, pe.sync, pe.sync_bits, pe.max_errors, pe.payload_bits, pat_flags);
 }
 
 /* The pattern dwell is over: at the end of an entry's pass the scan says
  * whether it is (still) there; its entity is created, refreshed or dropped. */
 void SignatureDetectView::end_pattern(uint16_t ms) {
     const size_t e = pat_entry_;
+    /* DECT: the dwell's R-CRC-valid bursts count only with the second key,
+     * two of them whole slots apart. */
+    if (e < pat_table_.size() && pat_table_.entry(e).check == PAT_CHECK_DECT && dect_nhits_) {
+        if (dect_slots_.pairs()) {
+            dect_dwok_++;
+            for (size_t i = 0; i < dect_nhits_; i++) pat_scan_.hit(dect_hits_[i].tag, dect_hits_[i].rssi_cdb);
+        }
+        dect_nhits_ = 0;
+    }
     const auto ev = pat_scan_.end_dwell(e, pat_ch_, ms);
     if (ev == PatternScan::EV_NONE) return;
     const uint8_t mac[6] = {0, 0, 'P', 'T', static_cast<uint8_t>(e), 0};
@@ -1537,6 +1552,24 @@ void SignatureDetectView::end_pattern(uint16_t ms) {
 
 void SignatureDetectView::on_pattern_hit(const SignatureDetectPatternHitMessage& message) {
     pat_hits_rx_++;
+    const size_t te = tag_entry(message.tag);
+    if (te < pat_table_.size() && pat_table_.entry(te).check == PAT_CHECK_DECT) {
+        /* Counted, never listed by itself: end_pattern() decides. A hit of an
+         * earlier dwell (tag not this dwell's) is counted and dropped. */
+        dect_rx_++;
+        if (message.check == sigdet::dect::CHECK_OK) {
+            dect_crc_++;
+            if (phase_band_ == kPat && message.tag == pattern_tag(pat_entry_, pat_ch_)) {
+                dect_pairs_ += dect_slots_.add(message.end_sample);
+                if (dect_nhits_ < kDectHitsMax) dect_hits_[dect_nhits_++] = DectHit{message.tag, message.rssi_cdb};
+            }
+        } else if (message.check == sigdet::dect::CHECK_INV) {
+            dect_inv_++;
+        } else {
+            dect_bad_++;
+        }
+        return; /* no payload (the M4 keeps the A-field), no DDPAT row */
+    }
     pat_scan_.hit(message.tag, message.rssi_cdb);
     if (raw_usb_) {
         /* "DDPAT,t_ms,tag,rssi_cdb,errors,phase,payload_bits,PAYLOADHEX" */
@@ -1827,7 +1860,7 @@ void SignatureDetectView::start_hum(bool rate_switch) {
     hum_scan_pass_ = scan_ ? scan_->pass() : 0;
     hum_gen_ = scan_gen_;
     hum_dwells_++;
-    if (rate_switch || !portapack::clock_manager.sampling_frequency_ok()) { /* see start_ble() */
+    if (rate_switch || !portapack::clock_manager.sampling_frequency_ok() || receiver_model.sampling_rate() != sampling_rate) { /* see start_ble() */
         receiver_model.set_sampling_rate(sampling_rate);
         if (sweep_) sweep_->invalidate_rates();
     }
@@ -3463,7 +3496,7 @@ void SignatureDetectView::heartbeat_row() {
         "drops", "drops_ble", "drops_sweep", "drops_switch", "drops_pat", "drops_wifi", "qf", "qf_rid", "fsk_syncs", "fsk_ok", "fsk_bad", "m0_stack_free_w", "rid_skip", "wifi_frames", "wifi_fcs_ok", "wifi_fcs_bad", "wifi_beacon", "wifi_probe", "wifi_action",
         "wifi_rid", "pat_hits", "pat_rx", "did_cands", "did_dets", "slices", "stalls", "partial", "i2c_faults", "i2c_recov",
         "clk_err", "entities", "heap_core", "heap_free", "rows", "lost", "log_err", "bytes", "srv_drop", "srv_ble", "srv_nrg", "usb_drop",
-        "lna", "vga", "amp", "fsk_nochk", "fsk_rx", "gain_drops"};
+        "lna", "vga", "amp", "fsk_nochk", "fsk_rx", "gain_drops", "dect_rx", "dect_crc", "dect_inv", "dect_bad", "dect_pairs", "dect_dwok"};
     const I v[] = {I(now_s()), cycle_ms_, m.cpu_pct, I(m.aa_hits), I(m.ok), I(m.crc_bad), I(m.rid_ok), I(m.rid_fwd), I(m.other_fwd),
                    I(w_other_dup_.total), I(w_other_qf_.total), I(m.vendor_ok), I(w_drops_.total), I(w_drops_ble_.total), I(w_drops_sweep_.total),
                    I(w_drops_switch_.total), I(w_drops_pat_.total), I(w_drops_wifi_.total), I(w_qf_.total), I(w_qf_rid_.total), I(m.fsk_syncs), I(m.fsk_ok), I(m.fsk_bad + m.fsk_qf), I(get_free_stack_space()), I(rid_skip_), I(m.wifi_frames), I(m.wifi_fcs_ok),
@@ -3472,7 +3505,8 @@ void SignatureDetectView::heartbeat_row() {
                    I(portapack::clock_manager.sampling_frequency_errors()), I(tracker_.size()), I(chCoreStatus()), I(heap_free),
                    I(log_rows_ + 2), I(log_lost_), I(log_errs_), I(log_bytes_), sig_mem_ ? I(sig_mem_->budget.dropped()) : 0,
                    sig_mem_ ? I(sig_mem_->ble.used()) : 0, sig_mem_ ? I(sig_mem_->nrg.used()) : 0, I(usb_dropped_),
-                   I(receiver_model.lna()), I(receiver_model.vga()), I(receiver_model.rf_amp()), I(m.fsk_nochk), I(fsk_rx_), I(gain_drops_)};
+                   I(receiver_model.lna()), I(receiver_model.vga()), I(receiver_model.rf_amp()), I(m.fsk_nochk), I(fsk_rx_), I(gain_drops_),
+                   I(dect_rx_), I(dect_crc_), I(dect_inv_), I(dect_bad_), I(dect_pairs_), I(dect_dwok_)};
     static_assert(sizeof(kKeys) / sizeof(kKeys[0]) == sizeof(v) / sizeof(v[0]), "heartbeat keys");
     /* Two rows (HB: system, BLE, drops; HB2: Wi-Fi, pattern, DroneID,
      * sweep, bus, memory, log), each well under 512 bytes. */
@@ -3994,7 +4028,8 @@ void DetailView::refresh() {
         }
     } else if (e->kind == Kind::Pattern) {
         /* Class, channel, hit rate, the sync it matched. */
-        line(1).s("Pattern scan ").s(e->cls).s(" (1M GFSK)");
+        const bool dect = e->pat < main_.pat_table_.size() && main_.pat_table_.entry(e->pat).check == PAT_CHECK_DECT;
+        line(1).s("Pattern scan ").s(e->cls).s(dect ? " (1.152M GFSK)" : " (1M GFSK)");
         line(2).s("f ").d(e->freq_khz / 1000).c('.').d(e->freq_khz % 1000 / 100).s(" MHz  hits ").d1(e->rate10).s("/s");
         if (e->pat < main_.pat_table_.size()) {
             const PatternEntry& pe = main_.pat_table_.entry(e->pat);
@@ -4005,7 +4040,7 @@ void DetailView::refresh() {
             Fmt f = line(4);
             for (size_t c = 0; c < pe.nch; c++) f.s(c ? " " : "ch ").d(pe.ch_khz[c] / 1000);
         }
-        line(5).s("Presence only, no position");
+        line(5).s(dect ? "S-field, R-CRC, slots; no ids" : "Presence only, no position");
         lines_[5].color = Theme::getInstance()->fg_medium->foreground;
     } else if (e->kind == Kind::BleVendor) {
         /* Name (model), why it matched, address type, PDUs seen. */
@@ -4251,7 +4286,7 @@ void SignatureDetectView::start_zw(bool rate_switch, bool keep) {
     phase_dwell_ms_ = alone ? (groups > 1 ? 2500 : 5000) : kZwDwellMs;
     if (keep && groups <= 1) return;
     if (groups) fsk_cursor_ = static_cast<uint8_t>((fsk_cursor_ + 1) % groups);
-    if (rate_switch || !portapack::clock_manager.sampling_frequency_ok()) { /* see start_ble() */
+    if (rate_switch || !portapack::clock_manager.sampling_frequency_ok() || receiver_model.sampling_rate() != sampling_rate) { /* see start_ble() */
         receiver_model.set_sampling_rate(sampling_rate);
         if (sweep_) sweep_->invalidate_rates();
     }

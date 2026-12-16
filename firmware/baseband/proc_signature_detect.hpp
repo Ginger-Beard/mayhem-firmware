@@ -25,6 +25,7 @@
 
 #include "spec_an_engine.hpp"
 #include "sigdet_dsp.hpp"
+#include "sigdet_dect.hpp"
 #include "sigdet_meter.hpp"
 #include "sigdet_fsk_rx.hpp"
 #include "sigdet_dsss.hpp"
@@ -152,6 +153,8 @@ class SignatureDetectProcessor : public BasebandProcessor {
     uint8_t req_flags_{0};
     int8_t req_slice_{0};
     sigdet::PatternConfig req_pattern_{};
+    bool req_pat_dect_{false}; /* PAT_DECT of the request: the hits' payload is a DECT A-field */
+    bool pat_dect_{false};     /* ... of the dwell running */
 
     uint8_t mode_{SignatureDetectConfigMessage::MODE_IDLE};
     bool pass_all_{false};

@@ -126,11 +126,14 @@
  *     point spacing kHz (320 points a window), looks per window 1..8, FFT
  *     size 0 (auto) / 256..2048. A class with SCAN lines sweeps its scan
  *     ranges instead of bands (its BAND and NB lines are not swept).
- *   RX,ble,wifi,droneid,rid,dji,rfcls   receivers and built-in drone
+ *   RX,ble,wifi,droneid,rid,dji,rfcls,dect   receivers and built-in drone
  *     detectors a class asks for: ble (BLE dwells without BLE rules), wifi
  *     (Wi-Fi Remote ID dwells), droneid (DJI DroneID dwells), rid (Remote ID,
  *     BLE and Wi-Fi, as detections), dji (DJI BLE presence), rfcls (the
- *     sweep's drone classifiers). BLE dwells run with BLE rules (or ble),
+ *     sweep's drone classifiers), dect (two pattern entries, "DECT base" and
+ *     "DECT handset", on the DECT 6.0 carriers at 1.152 Mb/s: named only when
+ *     the A-field's R-CRC checks and two bursts of a dwell are whole slots
+ *     apart; sigdet_dect.hpp; they count as two of the 16 PAT rules). BLE dwells run with BLE rules (or ble),
  *     pattern dwells with PAT rules, sweeps with BAND or NB rules. Without
  *     rid / dji / rfcls those detectors list, log and beep nothing (Remote ID
  *     and DJI adverts then reach the survey as ordinary advertisers).

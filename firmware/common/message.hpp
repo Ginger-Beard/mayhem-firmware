@@ -2393,7 +2393,8 @@ struct SignatureDetectConfigMessage : public Message {
     static constexpr uint8_t SEARCH_SHIFT = 4;         // MODE_DSSS flags bits 4-5: search phases - 1 (1..3 = 2..4), 0 = the image's default (bring-up)
     static constexpr uint8_t SEARCH_MASK = 0x30;
     static constexpr uint8_t PAT_INVERT = 0x01;   // pat_flags bit 0: negative deviation
-    static constexpr uint8_t PAT_RATE_SHIFT = 1;  // pat_flags bits 1-2: sigdet::PatternRate (only 0, 1 Mb/s, is built)
+    static constexpr uint8_t PAT_RATE_SHIFT = 1;  // pat_flags bits 1-2: sigdet::PatternRate (0, 1 Mb/s, and 3, DECT's 1.152 Mb/s at 4.608 Msps, are built)
+    static constexpr uint8_t PAT_DECT = 0x08;     // pat_flags bit 3: the payload is a DECT A-field: the M4 checks its R-CRC (hit check) and sends no payload bits
 
     constexpr SignatureDetectConfigMessage(
         uint32_t sampling_rate,
@@ -2747,6 +2748,8 @@ struct SignatureDetectPatternHitMessage : public Message {
     uint8_t errors{0};    // sync bits wrong
     uint8_t phase{0};     // sample phase, 0..3
     uint8_t payload_bits{0};
+    uint32_t end_sample{0};  // demodulator's sample count (wrapping) at the last sync bit: burst timing
+    uint8_t check{0};        // PAT_DECT dwells: sigdet::dect::Check of the A-field (payload 0), else 0
 };
 
 struct TetraBurstMessage : public Message {

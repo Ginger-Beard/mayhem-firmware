@@ -42,6 +42,7 @@
 #include "sigdet_demo.hpp"
 #include "sigdet_rf.hpp"
 #include "sigdet_pattern.hpp"
+#include "sigdet_dect.hpp"
 #include "sigdet_usbq.hpp"
 #include "sigdet_sig.hpp"
 #include "sigdet_survey.hpp"
@@ -457,6 +458,18 @@ class SignatureDetectView : public View {
     uint8_t pat_ch_{0};
     uint16_t pat_dwell_last_{kPatDwellMs};
     uint32_t pat_hits_rx_{0}; /* hit messages received */
+    /* DECT dwells (RX,dect; sigdet_dect.hpp): the R-CRC-valid hits of the
+     * dwell wait here and count for the pattern scan only if two of them are
+     * whole slots apart. Counts only: no A-field bits reach the M0. */
+    struct DectHit {
+        uint8_t tag;
+        int16_t rssi_cdb;
+    };
+    static constexpr size_t kDectHitsMax = sigdet::dect::SlotPairs::kKeep;
+    DectHit dect_hits_[kDectHitsMax]{};
+    uint8_t dect_nhits_{0};
+    sigdet::dect::SlotPairs dect_slots_{};
+    uint32_t dect_rx_{0}, dect_crc_{0}, dect_inv_{0}, dect_bad_{0}, dect_pairs_{0}, dect_dwok_{0};
     uint16_t partial_{0};     /* sweeps missing a slice (the M4 dropped a reply) */
     uint32_t dwell_seq_{0};   /* sweep dwells since the start: DDSWP / DDLK seq */
     uint8_t dwell_sweeps_{0}; /* complete sweeps of this dwell, kept or not (kDiscardLooks) */

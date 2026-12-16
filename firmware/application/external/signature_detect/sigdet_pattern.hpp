@@ -93,10 +93,25 @@ struct PatternEntry {
     uint8_t sync_bits;
     uint8_t max_errors;
     uint8_t payload_bits;
-    uint8_t rate; /* sigdet::PatternRate: 0 = 1 Mb/s */
+    uint8_t rate; /* sigdet::PatternRate: 0 = 1 Mb/s, 3 = 1.152 Mb/s (DECT, 4.608 Msps) */
     bool invert;
     uint16_t dwell_ms;
+    uint8_t check; /* PAT_CHECK_*: what confirms a hit beyond the sync word */
 };
+
+/* PatternEntry::check */
+enum : uint8_t {
+    PAT_CHECK_NONE = 0, /* the sync word alone (PATTERNS.TXT, PAT lines) */
+    PAT_CHECK_DECT = 1, /* DECT (RX,dect): the A-field's R-CRC on the M4 and the slot timing (sigdet_dect.hpp) */
+};
+constexpr uint8_t kPatRate1152k = 3; /* sigdet::PatternRate::R1152K */
+/* A DECT dwell: two frames of a base's dummy bearer and a little. */
+constexpr uint16_t kPatDectDwellMs = 25;
+
+/* The two DECT entries of RX,dect: the base (RFP) and handset (PP) S-fields
+ * on the DECT 6.0 carriers, the A-field (64 bits) as payload, checked on the
+ * M4 (sigdet_dect.hpp). */
+void dect_pattern_entry(PatternEntry& e, bool handset);
 
 /* Per entry detection state. */
 struct PatternState {

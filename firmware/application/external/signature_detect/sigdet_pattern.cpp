@@ -20,6 +20,7 @@
  */
 
 #include "sigdet_pattern.hpp"
+#include "sigdet_dect.hpp"
 
 #include <cstring>
 
@@ -43,7 +44,8 @@ const PatternEntry kBuiltin = {
     0,
     0,
     false,
-    kPatDwellMs};
+    kPatDwellMs,
+    PAT_CHECK_NONE};
 
 bool is_space(char c) {
     return c == ' ' || c == '\t';
@@ -357,6 +359,25 @@ PatternScan::Event PatternScan::end_dwell(size_t entry, size_t channel, uint16_t
         return EV_DROP;
     }
     return EV_NONE;
+}
+
+void dect_pattern_entry(PatternEntry& e, bool handset) {
+    e = PatternEntry{};
+    const char* name = handset ? "DECT handset" : "DECT base";
+    for (size_t i = 0; name[i] && i + 1 < sizeof(e.name); i++) e.name[i] = name[i];
+    const char cls[] = "DECT";
+    for (size_t i = 0; cls[i] && i + 1 < sizeof(e.cls); i++) e.cls[i] = cls[i];
+    static_assert(sigdet::dect::kUsCarriers <= kPatMaxChannels, "DECT carriers in one entry");
+    e.nch = static_cast<uint8_t>(sigdet::dect::kUsCarriers);
+    for (size_t i = 0; i < sigdet::dect::kUsCarriers; i++) e.ch_khz[i] = sigdet::dect::kUsCarriersKhz[i];
+    e.sync = handset ? sigdet::dect::kSfieldPp : sigdet::dect::kSfieldRfp;
+    e.sync_bits = sigdet::dect::kSfieldBits;
+    e.max_errors = sigdet::dect::kSfieldErrors;
+    e.payload_bits = sigdet::dect::kAfieldBits;
+    e.rate = kPatRate1152k;
+    e.invert = false;
+    e.dwell_ms = kPatDectDwellMs;
+    e.check = PAT_CHECK_DECT;
 }
 
 } /* namespace ui::external_app::signature_detect */

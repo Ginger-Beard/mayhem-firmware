@@ -625,6 +625,7 @@ void SignatureDetectProcessor::apply_config() {
 #endif
     if (mode == SignatureDetectConfigMessage::MODE_GFSK_PATTERN) {
         pattern_rx().configure(req_pattern_);
+        pat_dect_ = req_pat_dect_;
         settle_left_ = hop_settle_buffers;
         since_hop_ = 0;
         pat_window_count_ = 0;
@@ -850,8 +851,18 @@ void SignatureDetectProcessor::on_hit(const sigdet::PatternHit& hit) {
     }
     pat_window_count_++;
     hit_message.t_ms = t_ms_;
-    hit_message.payload_hi = static_cast<uint32_t>(hit.payload >> 32);
-    hit_message.payload_lo = static_cast<uint32_t>(hit.payload);
+    hit_message.end_sample = hit.end_sample;
+    if (pat_dect_) {
+        /* A DECT A-field: only whether its R-CRC checks goes on; its bits (the
+         * tail carries the base's identity) stay here. */
+        hit_message.check = sigdet::dect::check_afield(hit.payload);
+        hit_message.payload_hi = 0;
+        hit_message.payload_lo = 0;
+    } else {
+        hit_message.check = sigdet::dect::CHECK_NONE;
+        hit_message.payload_hi = static_cast<uint32_t>(hit.payload >> 32);
+        hit_message.payload_lo = static_cast<uint32_t>(hit.payload);
+    }
     hit_message.rssi_cdb = hit.rssi_cdb;
     hit_message.tag = hit.tag;
     hit_message.errors = hit.errors;
@@ -1103,6 +1114,7 @@ void SignatureDetectProcessor::on_message(const Message* const message) {
                 req_pattern_.invert = (m.pat_flags & SignatureDetectConfigMessage::PAT_INVERT) != 0;
                 req_pattern_.rate = static_cast<sigdet::PatternRate>((m.pat_flags >> SignatureDetectConfigMessage::PAT_RATE_SHIFT) & 3);
                 req_pattern_.tag = m.channel;
+                req_pat_dect_ = (m.pat_flags & SignatureDetectConfigMessage::PAT_DECT) != 0;
             }
 #ifdef PRALINE
             if (m.mode == SignatureDetectConfigMessage::MODE_FSK) {

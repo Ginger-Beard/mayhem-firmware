@@ -1022,7 +1022,17 @@ const char* SigParser::parse_line(const char* line, size_t len) {
                 c.rx |= RX_DJI;
             else if (f.key("rfcls"))
                 c.rx |= RX_RFCLS;
-            else
+            else if (f.key("dect")) {
+                /* DECT: two pattern entries (base, handset), checked on the M4 */
+                if (!pat_) return "no pattern table";
+                PatternEntry e;
+                for (int handset = 0; handset < 2; handset++) {
+                    dect_pattern_entry(e, handset != 0);
+                    if (!pat_->add(e)) return "over 16 PAT rules";
+                }
+                c.rx |= RX_PAT;
+                c.report.pat += 2;
+            } else
                 return "unknown RX";
         }
         return nullptr;

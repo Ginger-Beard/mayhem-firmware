@@ -882,7 +882,8 @@ class GfskDemod : public GfskFrontEnd<GfskDemod> {
  * packet power from pw_ over the sync and payload. All state is in the
  * object, so a packet may straddle any number of execute() calls.
  *
- * Bit rates: only 1 Mb/s (4 samples a bit) is built. The rate is a
+ * Bit rates: only 4 samples a bit is built: 1 Mb/s at 4 Msps, and 1.152 Mb/s
+ * (DECT) at 4.608 Msps. The rate is a
  * parameter so 2 Mb/s (2 samples a bit: a wider channel filter, stride 2)
  * and 250 kb/s (16 samples a bit: integrate the discriminator over 4 groups,
  * stride 16) can be added in scan() without changing the interface;
@@ -892,6 +893,8 @@ enum class PatternRate : uint8_t {
     R1M = 0,   /* 1 Mb/s, 4 samples a bit (built) */
     R2M = 1,   /* reserved */
     R250K = 2, /* reserved */
+    R1152K = 3, /* DECT: 1.152 Mb/s, the same 4 samples a bit at 4.608 Msps (built: nothing
+                 * here depends on the sample rate, the M0 sets it; sigdet_dect.hpp) */
 };
 
 constexpr size_t kPatternMaxBits = 64;
@@ -943,7 +946,7 @@ class PatternDemod : public GfskFrontEnd<PatternDemod> {
      * receiver then finds nothing. Resets everything but the counters. */
     bool configure(const PatternConfig& c) {
         cfg_ = c;
-        ok_ = c.rate == PatternRate::R1M && c.sync_bits >= kPatternMinBits && c.sync_bits <= kPatternMaxBits &&
+        ok_ = (c.rate == PatternRate::R1M || c.rate == PatternRate::R1152K) && c.sync_bits >= kPatternMinBits && c.sync_bits <= kPatternMaxBits &&
               c.payload_bits <= kPatternMaxBits;
         const uint8_t emax = pattern_max_errors(c.sync_bits);
         if (cfg_.max_errors > emax) cfg_.max_errors = emax;
