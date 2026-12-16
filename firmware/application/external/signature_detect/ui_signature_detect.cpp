@@ -5082,7 +5082,7 @@ void SignatureDetectView::start_lte() {
     phase_band_ = kLte;
     phase_t0_ = chTimeNow();
     /* both image switches, the park and its analysis (~0.4 s); three times the park in case the M4 runs behind */
-    phase_dwell_ms_ = static_cast<uint16_t>(3u * ms + 4000u); /* the analysis ~1.3 s (pass 1 tries 105 hypotheses) */
+    phase_dwell_ms_ = static_cast<uint16_t>(3u * ms + 4000u); /* the analysis ~1.7 s (pass 1 tries 140 hypotheses) */
     receiver_model.set_sampling_rate(sigdet::lte::kSampleRate);
     if (sweep_) sweep_->invalidate_rates();
     switch_ofdm_image();

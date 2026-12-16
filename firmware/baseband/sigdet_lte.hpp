@@ -243,9 +243,9 @@ class Analyser {
         ready_ = true;
     }
 
-    /* Pass 1's templates for this park: the spectrum of the zero-padded PSS turned by -2.5, 0, +2.5 kHz plus
-     * the offset key A's fold measured (fa_, modulo one subcarrier): with the 100 kHz raster and whole
-     * subcarriers of offset every hypothesis is a whole number of 7.5 kHz bins away from one of the three. */
+    /* Pass 1's templates for this park, one per root: the spectrum of the zero-padded PSS turned by frac_, the
+     * part of key A's offset (fa_, modulo one subcarrier) beyond whole 7.5 kHz bins: every hypothesis
+     * F = fa_ + 15 kHz n is then a whole number of bins (b0_ + 2 n) from it. */
     SIGDET_MS_COLD void make_tmpl() {
         b0_ = ms::iround(fa_ / 7500.0f);
         frac_ = fa_ - 7500.0f * static_cast<float>(b0_);
