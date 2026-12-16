@@ -289,7 +289,10 @@ class Analyser {
                 lt = t;
             }
         }
-        if (lt < 0) return;
+        if (lt < 0) { /* no LTF: counted with the STF failures (the analyses' cap counts both) */
+            if (res_.stf_fail < 0xFFFF) res_.stf_fail++;
+            return;
+        }
         /* fine offset from the two copies (64 apart) */
         cpx cl;
         lagcorr(static_cast<size_t>(lt), 64, 64, &cl);

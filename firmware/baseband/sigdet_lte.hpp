@@ -67,7 +67,9 @@ class Analyser {
     static constexpr size_t kSlot = 960;                 /* 0.5 ms */
     static constexpr int kNumRaster = 2 * kRasterMax + 1;
     static constexpr int kRoots = 3;
-    static constexpr int kHyps = kNumRaster * kRoots;
+    static constexpr int kCfoSteps = 2;                 /* pass 1 also at +-15, +-30 kHz (whole subcarriers) */
+    static constexpr int kNumCfo = 2 * kCfoSteps + 1;
+    static constexpr int kHyps = kNumRaster * kNumCfo * kRoots;
     static constexpr int kMaxCands = 4;
     static constexpr float kPass1Min = 8.0f; /* a pass-1 peak / mean worth a pass 2 */
     static constexpr size_t kChunk = 2048;   /* the lag sums work in pieces of at most this (a DMA buffer) */
@@ -80,7 +82,7 @@ class Analyser {
 
     /* A new park of park_samples (at least the capture); the templates are made on the first one. */
     void begin(uint32_t park_samples) {
-        if (!ready_) make_templates();
+        if (!ready_) make_zc();
         park_ = park_samples < kCapture ? static_cast<uint32_t>(kCapture) : park_samples;
         total_ = 0;
         n_ = 0;
@@ -95,6 +97,8 @@ class Analyser {
         cand_ = 0;
         best_pss1_ = -1.0f;
         best_p1_ = -1.0f;
+        hcount_ = 0;
+        fa_ = 0.0f;
         for (auto& h : hyp_) h = Hyp{};
         res_ = Result{};
     }
@@ -137,6 +141,10 @@ class Analyser {
                 return false;
             case kStKeyA:
                 key_a();
+                stage_ = kStTmpl;
+                return false;
+            case kStTmpl:
+                make_tmpl();
                 stage_ = kStLagLog;
                 idx_ = 0;
                 return false;
@@ -157,7 +165,18 @@ class Analyser {
                 return stage_ == kStDone;
             case kStPass2:
                 pass2(cand_);
-                if (++cand_ >= ncand_) stage_ = kStDone;
+                if (++cand_ >= ncand_) {
+                    stage_ = (res_.key_b && res_.key_a) ? kStRefine : kStDone;
+                    idx_ = -kAliasSc;
+                    ref_best_ = -1.0f;
+                }
+                return stage_ == kStDone;
+            case kStRefine:
+                refine(idx_);
+                if (++idx_ > kAliasSc) {
+                    finish_refine();
+                    stage_ = kStDone;
+                }
                 return stage_ == kStDone;
             case kStDone:
             default:
@@ -169,9 +188,11 @@ class Analyser {
     enum Stage : uint8_t { kStCapture,
                            kStPrep,
                            kStKeyA,
+                           kStTmpl,
                            kStLagLog,
                            kStPass1,
                            kStPass2,
+                           kStRefine,
                            kStDone };
     struct Peak {
         float v{0.0f};
@@ -179,11 +200,11 @@ class Analyser {
     };
     struct Hyp {
         float sum{0.0f};
-        uint32_t count{0};
         Peak top[2]{};
     };
     struct Cand {
         int8_t raster;
+        int8_t cfo; /* whole subcarriers */
         uint8_t root;
         int32_t t;
         float pmr;
@@ -203,7 +224,7 @@ class Analyser {
     /* subcarrier k (-31..-1, 1..31) of the PSS: index into zc_ (0..61) */
     static int zc_index(int k) { return k < 0 ? k + 31 : k + 30; }
 
-    SIGDET_MS_COLD void make_templates() {
+    SIGDET_MS_COLD void make_zc() {
         for (int r = 0; r < kRoots; r++) {
             const int u = zc_root(r);
             /* the 62 subcarriers -31..-1, 1..31 into a 128-point spectrum */
@@ -221,9 +242,17 @@ class Analyser {
             for (size_t n = 0; n < kBlock; n++) e += ms::cmag2(work_[n]);
             const float g = 1.0f / std::sqrt(e);
             for (size_t n = 0; n < kBlock; n++) pss_[r][n] = ms::cscale(work_[n], g);
-            /* pass 1: the spectrum of the zero-padded template turned by -2.5, 0, +2.5 kHz */
+        }
+        ready_ = true;
+    }
+
+    /* Pass 1's templates for this park: the spectrum of the zero-padded PSS turned by -2.5, 0, +2.5 kHz plus
+     * the offset key A's fold measured (fa_, modulo one subcarrier): with the 100 kHz raster and whole
+     * subcarriers of offset every hypothesis is a whole number of 7.5 kHz bins away from one of the three. */
+    SIGDET_MS_COLD void make_tmpl() {
+        for (int r = 0; r < kRoots; r++) {
             for (int fi = 0; fi < 3; fi++) {
-                const float w = ms::kTwoPi * 2500.0f * static_cast<float>(fi - 1) / static_cast<float>(kSampleRate);
+                const float w = ms::kTwoPi * (2500.0f * static_cast<float>(fi - 1) + fa_) / static_cast<float>(kSampleRate);
                 for (size_t n = 0; n < 256; n++) {
                     if (n < kBlock) {
                         const float a = w * static_cast<float>(n);
@@ -239,7 +268,6 @@ class Analyser {
                 }
             }
         }
-        ready_ = true;
     }
 
     /* ---------------------------------------------------------- the park's sums */
@@ -383,6 +411,16 @@ class Analyser {
         res_.cp_pk_x10 = x10(mean > 0.0f ? best / mean : 0.0f);
         res_.cp_win = nwin;
         res_.key_a = (res_.cp_milli >= kCpMinMilli && res_.cp_pk_x10 >= kCpPeakX10 && nwin >= kCpMinWin) ? 1 : 0;
+        /* the frequency offset modulo one subcarrier: the CP product's phase is 2 pi f Tu (Tu = 1/15 kHz); used
+         * when the fold has CP structure at all, else 0 */
+        fa_ = 0.0f;
+        if (res_.cp_pk_x10 >= kCpPeakX10) {
+            cpx m{0.0f, 0.0f};
+            for (int l = 0; l < 7; l++) m = ms::cadd(m, win(pre, at + kSymStart[l] + kBlock, kSymCp[l]));
+            fa_ = ms::fast_atan2(m.im, m.re) / ms::kTwoPi * 15000.0f;
+        }
+        res_.cfo_a_hz = static_cast<int16_t>(ms::iround(fa_));
+        slot_at_ = at;
     }
 
     /* ---------------------------------------------------------- pass 1 */
@@ -410,13 +448,16 @@ class Analyser {
         const size_t t0 = b * kBlock;
         for (size_t n = 0; n < 256; n++) work_[n] = y(t0 + n);
         fft_.run(work_, 256, false);
+        hcount_ += 64;
         for (int k = -kRasterMax; k <= kRasterMax; k++) {
-            const int m = bin_of(k), fi = frac_of(k) + 1;
+            const int fi = frac_of(k) + 1;
+            for (int c = -kCfoSteps; c <= kCfoSteps; c++) {
+            const int m = bin_of(k) + 2 * c; /* 15 kHz = two bins */
             for (int r = 0; r < kRoots; r++) {
                 const cpx* T = tmpl_[r][fi];
                 for (int j = 0; j < 128; j++) prod_[j] = ms::cmul(work_[(m + j - 64 + 256) & 255], T[j]);
                 fft_.run(prod_, 128, true);
-                Hyp& h = hyp_[(k + kRasterMax) * kRoots + r];
+                Hyp& h = hyp_[((k + kRasterMax) * kNumCfo + (c + kCfoSteps)) * kRoots + r];
                 float s = 0.0f, best = 0.0f;
                 int bi = 0;
                 for (int i = 0; i < 64; i++) {
@@ -428,8 +469,8 @@ class Analyser {
                     }
                 }
                 h.sum += s;
-                h.count += 64;
                 add_peak(h, best, static_cast<int32_t>(t0 + 2 * static_cast<size_t>(bi)));
+            }
             }
         }
     }
@@ -438,13 +479,14 @@ class Analyser {
         ncand_ = 0;
         for (int hi = 0; hi < kHyps; hi++) {
             const Hyp& h = hyp_[hi];
-            if (!h.count || h.sum <= 0.0f) continue;
-            const float mean = h.sum / static_cast<float>(h.count);
+            if (!hcount_ || h.sum <= 0.0f) continue;
+            const float mean = h.sum / static_cast<float>(hcount_);
             for (const Peak& p : h.top) {
                 if (p.t < 0) continue;
                 const float pmr = p.v / mean;
                 if (pmr < kPass1Min) continue;
-                const Cand c{static_cast<int8_t>(hi / kRoots - kRasterMax), static_cast<uint8_t>(hi % kRoots), p.t, pmr};
+                const int hk = hi / kRoots;
+                const Cand c{static_cast<int8_t>(hk / kNumCfo - kRasterMax), static_cast<int8_t>(hk % kNumCfo - kCfoSteps), static_cast<uint8_t>(hi % kRoots), p.t, pmr};
                 /* in order, the kMaxCands highest */
                 int at = ncand_;
                 while (at > 0 && cands_[at - 1].pmr < pmr) at--;
@@ -535,11 +577,12 @@ class Analyser {
     void pass2(int ci) {
         const Cand& c = cands_[ci];
         const float f0 = static_cast<float>(c.raster) * 100000.0f;
+        const float fc = f0 + 15000.0f * static_cast<float>(c.cfo) + fa_; /* the hypothesis' frequency */
         /* the fine frequency and the peak at the full rate */
-        float p1 = -1.0f, fbest = f0;
+        float p1 = -1.0f, fbest = fc;
         int32_t t1 = c.t;
         for (int s = -6; s <= 6; s++) {
-            const float f = f0 + 1250.0f * static_cast<float>(s);
+            const float f = fc + 1250.0f * static_cast<float>(s);
             make_q(c.root, f, q_);
             int32_t at = c.t;
             const float v = best_near(c.t, 3, q_, &at);
@@ -588,6 +631,8 @@ class Analyser {
         res_.root = c.root;
         res_.raster = c.raster;
         res_.cfo_hz = static_cast<int16_t>(ms::iround(fbest - f0));
+        win_f_ = fbest;
+        win_t_ = t1;
         res_.pmr1_x10 = x10(c.pmr);
         res_.pss1_milli = a1;
         res_.pss2_milli = a2;
@@ -596,6 +641,44 @@ class Analyser {
         res_.flat_milli = af;
         res_.key_b = pass ? 1 : 0;
     }
+    /* A Zadoff-Chu sequence moved by whole subcarriers matches a time-moved copy of itself, so the pattern
+     * test can pass at a hypothesis some subcarriers off the carrier's centre. Where the PSS is: of the whole-
+     * subcarrier moves of the passing peak's frequency within the search (+-kAliasSc), the one with the
+     * highest correlation at a window start within +-70 samples that lies on key A's symbol grid (an alias
+     * is the sequence moved in time: its window is off the real symbols). One move a step; the root is
+     * unchanged; only when key A holds. */
+    static constexpr int kAliasSc = 22; /* +-330 kHz */
+    /* A window start on key A's symbol grid: the useful part of one of the slot's seven symbols (+-2). */
+    bool on_grid(int32_t t) const {
+        for (int l = 0; l < 7; l++) {
+            const int32_t g = static_cast<int32_t>((slot_at_ + kSymStart[l] + kSymCp[l]) % kSlot);
+            int32_t dd = (t - g) % static_cast<int32_t>(kSlot);
+            if (dd < 0) dd += kSlot;
+            if (dd <= 2 || dd >= static_cast<int32_t>(kSlot) - 2) return true;
+        }
+        return false;
+    }
+    void refine(int d) {
+        const float f = win_f_ + 15000.0f * static_cast<float>(d);
+        if (f > 330000.0f || f < -330000.0f) return;
+        make_q(res_.root, f, q_);
+        for (int32_t t = win_t_ - 70; t <= win_t_ + 70; t++) {
+            if (!on_grid(t)) continue; /* an alias's window is off the real symbol (key A holds: the grid is real) */
+            const float v = corr2(t, q_);
+            if (v > ref_best_) {
+                ref_best_ = v;
+                ref_f_ = f;
+            }
+        }
+    }
+    void finish_refine() {
+        if (ref_best_ <= 0.0f) return;
+        /* the raster centre nearest the PSS (|offset| < 50 kHz: the receiver's error is far less) */
+        const int k = ms::iround(ref_f_ / 100000.0f);
+        res_.raster = static_cast<int8_t>(k < -kRasterMax - 1 ? -kRasterMax - 1 : (k > kRasterMax + 1 ? kRasterMax + 1 : k));
+        res_.cfo_hz = static_cast<int16_t>(ms::iround(ref_f_ - 100000.0f * static_cast<float>(res_.raster)));
+    }
+
     static uint16_t x10(float v) {
         const float s = v * 10.0f;
         return static_cast<uint16_t>(s > 65535.0f ? 65535 : (s < 0.0f ? 0 : ms::iround(s)));
@@ -624,6 +707,13 @@ class Analyser {
     float r0_{1.0f};
     float best_pss1_{-1.0f};
     float best_p1_{-1.0f};
+    float fa_{0.0f};       /* key A's offset modulo a subcarrier (Hz) */
+    float win_f_{0.0f};    /* the reported candidate's frequency and peak (for the refinement) */
+    int32_t win_t_{0};
+    float ref_best_{-1.0f};
+    float ref_f_{0.0f};
+    uint32_t slot_at_{0}; /* key A's best slot alignment (the park's sample index mod 960) */
+    uint32_t hcount_{0};   /* pass-1 correlation values each hypothesis summed */
     size_t n_{0};      /* stored */
     uint32_t park_{0}; /* samples the park takes */
     uint32_t total_{0};

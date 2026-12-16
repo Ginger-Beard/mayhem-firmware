@@ -33,8 +33,9 @@
  *     a gated carrier, noise, NR 30 / 60 kHz, Wi-Fi or GFSK does not.
  *  B  LTE primary sync, from the first 10.33 ms stored: the Zadoff-Chu
  *     root 25, 29 or 34 on the 62 subcarriers around the carrier centre,
- *     searched at the centre +-300 kHz (the 100 kHz raster) with a fine
- *     frequency search; at the best place the window's 62 subcarriers must
+ *     searched at the centre +-300 kHz (the 100 kHz raster), +-30 kHz of
+ *     whole-subcarrier offset around the fold's offset (key A's CP phase gives
+ *     the offset modulo 15 kHz) and a fine search; at the best place the window's 62 subcarriers must
  *     carry the root's phase pattern (pss1: the differential correlation
  *     sum_k Z_k Z*_{k+1}, Z_k = Y_k X*_k, normalised by the window's own
  *     energy in those subcarriers: robust to load, timing and multipath),
@@ -83,7 +84,7 @@ struct Result {
     uint8_t key_b{0};
     uint8_t root{kNoRoot}; /* N_ID_2 (0, 1, 2 = ZC roots 25, 29, 34) of the best PSS candidate */
     int8_t raster{0};      /* its centre: the park's centre + raster x 100 kHz */
-    int16_t cfo_hz{0};     /* fine offset of that candidate (the receiver's and the cell's) */
+    int16_t cfo_hz{0};     /* that candidate's offset from its raster centre (the receiver's and the cell's error) */
     uint16_t pmr1_x10{0};  /* pass 1: its correlation peak / mean, x 10 */
     uint16_t pss1_milli{0}; /* differential match of its root at the peak, x 1000 */
     uint16_t pss2_milli{0}; /* the same 5 ms away */
@@ -92,6 +93,8 @@ struct Result {
     uint16_t flat_milli{0}; /* the lower of the two windows' spread over the 62 subcarriers */
     uint8_t cands{0};       /* pass-1 candidates checked */
     uint8_t pad{0};
+    int16_t cfo_a_hz{0};    /* key A's fold phase as an offset, modulo 15 kHz (+-7.5 kHz) */
+    uint16_t pad2{0};
     uint32_t cycles{0}; /* M4 cycles of the analysis */
 };
 

@@ -5082,7 +5082,7 @@ void SignatureDetectView::start_lte() {
     phase_band_ = kLte;
     phase_t0_ = chTimeNow();
     /* both image switches, the park and its analysis (~0.4 s); three times the park in case the M4 runs behind */
-    phase_dwell_ms_ = static_cast<uint16_t>(3u * ms + 2500u);
+    phase_dwell_ms_ = static_cast<uint16_t>(3u * ms + 4000u); /* the analysis ~1.3 s (pass 1 tries 105 hypotheses) */
     receiver_model.set_sampling_rate(sigdet::lte::kSampleRate);
     if (sweep_) sweep_->invalidate_rates();
     switch_ofdm_image();
@@ -5174,7 +5174,7 @@ void SignatureDetectView::lte_row(const sigdet::lte::Result& r, uint32_t f_khz, 
     f.s(";f_khz=").d(f_khz).s(";ms=").d(ms).s(";samples=").d(r.samples).s(";drops=").d(r.drops).s(";clip=").d(r.clip).s(";lvl=").d(r.level_cdb);
     f.s(";a=").d(r.key_a).s(";cp=").d(r.cp_milli).s(";cp_pk=").d(r.cp_pk_x10).s(";cp_win=").d(r.cp_win).s(";acf=");
     for (size_t k = 0; k < sigdet::lte::kNumLags; k++) f.s(k ? "/" : "").d(r.acf_milli[k]);
-    f.s(";b=").d(r.key_b).s(";root=").d(r.root == sigdet::lte::kNoRoot ? -1 : static_cast<int32_t>(r.root)).s(";ras=").d(r.raster).s(";cfo=").d(r.cfo_hz);
+    f.s(";b=").d(r.key_b).s(";root=").d(r.root == sigdet::lte::kNoRoot ? -1 : static_cast<int32_t>(r.root)).s(";ras=").d(r.raster).s(";cfo=").d(r.cfo_hz).s(";cfo_a=").d(r.cfo_a_hz);
     f.s(";pss=").d(r.pss1_milli).c('/').d(r.pss2_milli).s(";oth=").d(r.other_milli).s(";flat=").d(r.flat_milli).s(";coh=").d(r.coh_milli);
     f.s(";pmr=").d(r.pmr1_x10).s(";cands=").d(r.cands).s(";cyc=").d(r.cycles).s(";table=").d(lte_tab_.n);
     log_line(row);
