@@ -428,7 +428,7 @@ struct SigGain {
 
 /* PULSE,f=1090,ms=500,every=20: a pulse park (PSDM MODE_PULSE,
  * sigdet_pulse_park.hpp) at f (MHz), ms long (100..2000, default 500), every
- * `every` s (5..600, default 30). What is named comes from the counts and f
+ * `every` s (5..50, default 30: a listed entry expires after 60 s). What is named comes from the counts and f
  * (sigdet_pulse_name): Mode S parity at 1090, SSR interrogations at 1030,
  * DME pairs in 960-1215; elsewhere (radar) the park only measures. */
 struct PulseRule {

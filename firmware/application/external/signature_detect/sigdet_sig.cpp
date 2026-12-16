@@ -1019,7 +1019,7 @@ const char* SigParser::parse_line(const char* line, size_t len) {
                 if (!parse_uint(f.vb, f.ve, 2000, v) || v < 100) return "ms not 100..2000";
                 r.ms = static_cast<uint16_t>(v);
             } else if (f.key("every")) {
-                if (!parse_uint(f.vb, f.ve, 600, v) || v < 5) return "every not 5..600";
+                if (!parse_uint(f.vb, f.ve, 50, v) || v < 5) return "every not 5..50"; /* an entry expires after 60 s */
                 r.every_s = static_cast<uint16_t>(v);
             } else if (f.key("valid") || f.key("label")) {
                 continue;

@@ -471,6 +471,7 @@ class SignatureDetectView : public View {
     uint32_t pulse_parks_{0}, pulse_named_{0};
     sigdet::pulse::Result pulse_res_{};
     uint32_t pulse_cycles_{0};
+    uint32_t pulse_f_khz_{0}; /* the park's frequency, kept at its start (a class change may come in between) */
     /* DECT dwells (RX,dect; sigdet_dect.hpp): the R-CRC-valid hits of the
      * dwell wait here and count for the pattern scan only if two of them are
      * whole slots apart. Counts only: no A-field bits reach the M0. */

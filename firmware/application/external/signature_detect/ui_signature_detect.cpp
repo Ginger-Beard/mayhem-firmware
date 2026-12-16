@@ -3027,6 +3027,7 @@ void SignatureDetectView::load_class() {
     pat_scan_.reset();
     pat_load_pending_ = false;
     pulse_cursor_ = 0;
+    pulse_cur_ = -1; /* a park under way belongs to the old class: its result is dropped */
     for (size_t i = 0; i < kSigMaxPulse; i++) {
         pulse_last_s_[i] = 0;
         pulse_misses_[i] = 0;
@@ -3581,7 +3582,7 @@ void SignatureDetectView::heartbeat_row() {
     for (size_t i = 0; i < pat_table_.size(); i++) dect = dect || pat_table_.entry(i).check == PAT_CHECK_DECT;
     const bool pulse = sig_ready() && sig_mem_->cls.npulse;
     if (dect || pulse) {
-        char(&row)[200] = row_buf<200>();
+        char(&row)[256] = row_buf<256>();
         Fmt f{row, sizeof(row)};
         row_begin(f, "HB_RX", "");
         f.s(",,").s(sig_name_.c_str(), Fmt::Esc::Csv).s(",,,,,,,,dect_rx=").d(static_cast<int32_t>(dect_rx_));
@@ -4872,7 +4873,10 @@ void SignatureDetectView::start_pulse() {
     pulse_done_ = false;
     phase_band_ = kPulse;
     phase_t0_ = chTimeNow();
-    phase_dwell_ms_ = r.ms + 1500; /* both image switches and the park */
+    pulse_f_khz_ = r.f_khz;
+    /* both image switches and the park; three times the park in case the M4
+     * runs behind (it then skips DMA buffers and the park takes longer) */
+    phase_dwell_ms_ = static_cast<uint16_t>(3u * r.ms + 1500u);
     receiver_model.set_sampling_rate(sampling_rate);
     if (sweep_) sweep_->invalidate_rates();
     switch_image(true);
@@ -4895,7 +4899,7 @@ void SignatureDetectView::end_pulse() {
     const int8_t i = pulse_cur_;
     pulse_cur_ = -1;
     if (i >= 0 && sig_ready() && i < static_cast<int8_t>(sig_mem_->cls.npulse)) {
-        const PulseRule& r = sig_mem_->cls.pulse[i];
+        const PulseRule r{pulse_f_khz_, 0, 0}; /* the park's own frequency, not the rule now in slot i */
         pulse_last_s_[i] = now_s() ? now_s() : 1;
         pulse_parks_++;
         const uint8_t mac[6] = {0, 0, 'P', 'U', static_cast<uint8_t>(i), 0};
@@ -4934,7 +4938,7 @@ void SignatureDetectView::end_pulse() {
 /* PULSE: counts only (sigdet_pulse_park.hpp Result), never frame content. */
 void SignatureDetectView::pulse_row(const sigdet::pulse::Result& r, uint32_t f_khz, uint32_t ms, sigdet::pulse::Name name) {
     if (!log_) return;
-    char(&row)[400] = row_buf<400>();
+    char(&row)[480] = row_buf<480>();
     Fmt f{row, sizeof(row)};
     row_begin(f, "PULSE", "");
     f.s(",,").s(sig_name_.c_str(), Fmt::Esc::Csv).s(",,,,,,,,name=").s(name == sigdet::pulse::NAME_NONE ? "-" : sigdet::pulse::name_label(name));

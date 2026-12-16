@@ -122,7 +122,7 @@ enum Name : uint8_t {
     NAME_NONE = 0,
     NAME_ADSB,  /* DF17/18 parity good at 1090 */
     NAME_MODES, /* DF11 parity good at 1090 */
-    NAME_SSR,   /* mode A/C interrogations (P1-P3 8 / 21 us with P2) or Mode S P1-P2-P6 at 1030 */
+    NAME_SSR,   /* 1030 interrogations (SSR, TCAS, IFF): mode A/C (P1-P3 8 / 21 us with P2) or Mode S P1-P2-P6 at 1030 */
     NAME_DME,   /* 3.5 us pairs 12 / 30 / 36 us apart in 960-1215 */
 };
 
@@ -145,7 +145,7 @@ inline const char* name_label(Name n) {
         case NAME_MODES:
             return "Mode S";
         case NAME_SSR:
-            return "SSR interrogator";
+            return "1030 interrogator";
         case NAME_DME:
             return "DME/TACAN";
         default:
@@ -170,17 +170,60 @@ class Analyser {
         for (auto& m : mag_) m = 0;
     }
 
+    /* Per sample: |x|^2 into the ring, the floor's block sums, the pulse
+     * state; the running values stay in registers, and a pulse's end calls
+     * out (end_pulse) with them written back. */
     void feed(const int8_t* iq, size_t count) {
-        for (size_t i = 0; i < count; i++) {
+        uint32_t n = n_, fl = floor_, acc = floor_acc_, cnt = floor_cnt_, pk = peak_, pk_at = peak_at_, big = res_.peak;
+        bool inp = in_pulse_;
+        uint32_t lim = fl ? 4 * fl : 0xFFFFFFFFu, thr = fl ? kThreshold * fl : 0xFFFFFFFFu;
+        for (size_t i = 0; i < count; i++, n++) {
             const int32_t re = iq[2 * i], im = iq[2 * i + 1];
-            const uint32_t m = static_cast<uint32_t>(re * re + im * im);
-            if (re == 127 || re == -128 || im == 127 || im == -128) res_.clip++;
-            if (m > res_.peak) res_.peak = m;
-            mag_[n_ & kRingMask] = static_cast<uint16_t>(m > 65535 ? 65535 : m);
-            step(m);
-            n_++;
+            const uint32_t m = static_cast<uint32_t>(re * re + im * im); /* <= 32768 */
+            mag_[n & kRingMask] = static_cast<uint16_t>(m);
+            if (m > big) big = m;
+            if (m >= 16129 && (re == 127 || re == -128 || im == 127 || im == -128)) res_.clip++;
+            if (m < lim) {
+                acc += m;
+                cnt++;
+            }
+            if ((n & 1023) == 1023) {
+                if (cnt) {
+                    const uint32_t mean = acc / cnt;
+                    fl = fl ? (7 * fl + mean + 7) / 8 : (mean ? mean : 1);
+                    lim = 4 * fl;
+                    thr = kThreshold * fl;
+                }
+                acc = 0;
+                cnt = 0;
+            }
+            if (!inp) {
+                if (m > thr) {
+                    inp = true;
+                    pk = m;
+                    pk_at = n;
+                }
+            } else if (m > pk) {
+                pk = m;
+                pk_at = n;
+            } else if ((m < thr && m * 4 < pk) || n - pk_at > 2048) { /* the end, or a carrier, not a pulse */
+                n_ = n;
+                floor_ = fl;
+                peak_ = pk;
+                peak_at_ = pk_at;
+                end_pulse(n);
+                inp = false;
+            }
         }
-        res_.samples = n_;
+        n_ = n;
+        floor_ = fl;
+        floor_acc_ = acc;
+        floor_cnt_ = cnt;
+        peak_ = pk;
+        peak_at_ = pk_at;
+        in_pulse_ = inp;
+        res_.peak = big;
+        res_.samples = n;
         flush(false);
     }
 
@@ -200,39 +243,8 @@ class Analyser {
         uint16_t w; /* samples at or above half amplitude */
     };
 
-    /* Floor: mean of the samples below 4x the floor in 1024 sample blocks;
-     * the first block seeds it with its plain mean. */
-    void step(uint32_t m) {
-        if (!floor_ || m < 4 * floor_) {
-            floor_acc_ += m;
-            floor_cnt_++;
-        }
-        if ((n_ & 1023) == 1023) {
-            if (floor_cnt_) {
-                const uint32_t mean = floor_acc_ / floor_cnt_;
-                floor_ = floor_ ? (7 * floor_ + mean + 7) / 8 : (mean ? mean : 1);
-            }
-            floor_acc_ = 0;
-            floor_cnt_ = 0;
-        }
-        if (!floor_) return;
-        const uint32_t thr = kThreshold * floor_;
-        if (!in_pulse_) {
-            if (m > thr) {
-                in_pulse_ = true;
-                peak_ = m;
-                peak_at_ = n_;
-            }
-        } else if (m > peak_) {
-            peak_ = m;
-            peak_at_ = n_;
-        } else if (m < thr && m * 4 < peak_) {
-            end_pulse(n_);
-        } else if (n_ - peak_at_ > 2048) { /* a carrier, not a pulse */
-            end_pulse(n_);
-        }
-    }
-
+    /* Floor: mean of the samples below 4x the floor in 1024 sample blocks
+     * (feed); the first block seeds it with its plain mean. */
     uint32_t at(uint32_t n) const { return mag_[n & kRingMask]; }
 
     void end_pulse(uint32_t now) {

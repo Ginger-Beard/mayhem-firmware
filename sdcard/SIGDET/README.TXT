@@ -246,14 +246,14 @@ GAIN the gains the class is used with (one line a class, build 26):
      and 24: ~17 dB, 32 and 40: ~33 dB); use 0, 16 or 32 there.
 
 PULSE a pulse park (up to 2 a class): PULSE,f=1090,ms=500,every=15
-     f MHz (the signal is put at 0 Hz), ms 100..2000 (500), every 5..600 s
+     f MHz (the signal is put at 0 Hz), ms 100..2000 (500), every 5..50 s
      (30). PSDM is loaded for the park as for a verification park. The M4
      counts and keeps nothing of a frame: Mode S preambles and 24-bit parity
      (DF17/18 and DF11 checkable; other formats overlay the address and are
      only counted), SSR P1-P3 pairs (8 / 21 us, P2), Mode S P1-P2-P6, DME
      pairs (3.5 us pulses 12 / 30 / 36 us apart), a width histogram and the
      three commonest repetition intervals. Named only from those counts at
-     the service's frequency: ADS-B / Mode S at 1090, SSR interrogator at
+     the service's frequency: ADS-B / Mode S at 1090, 1030 interrogator at
      1030, DME/TACAN in 960-1215; anywhere else the park only measures. One
      PULSE row a park (counts only). Three parks without a name drop the row.
 RX   receivers and built-in drone detectors a class asks for:
