@@ -5095,8 +5095,13 @@ void SignatureDetectView::start_lte() {
      * next point of a line's scan (scan=), the lines' scans in turn */
     int i = sigdet::ltecand::pick_due(t, now_s());
     int sr = -1;
-    /* then an NR candidate pending or due (nr=15 lines; their own table) */
-    const int ni = i < 0 ? sigdet::ltecand::pick_due_nr(nr_tab_, now_s()) : -1;
+    /* then an NR candidate pending or due (nr=15 lines; their own table), at most every other park while the
+     * scan or LTE candidates are waiting for their turns */
+    bool scans = false;
+    for (size_t k = 0; k < cls.nlte; k++) scans = scans || cls.lte[k].scan_khz;
+    const bool nr_turn = !nr_last_ || (!scans && !t.n);
+    const int ni = (i < 0 && nr_turn) ? sigdet::ltecand::pick_due_nr(nr_tab_, now_s()) : -1;
+    nr_last_ = ni >= 0;
     nr_cur_ = -1;
     if (i < 0 && ni < 0) {
         for (size_t k = 0; k < cls.nlte; k++) {
@@ -5358,7 +5363,7 @@ const char* SignatureDetectView::nr_end() {
      * the candidate parked, if another, had no SS block of its own in this park */
     int holder = -1;
     for (size_t q = 0; seen && q < nr_tab_.n; q++)
-        if (nr_tab_.c[q].state != sigdet::ltecand::IDLE && nr_tab_.c[q].f_khz == ss) holder = static_cast<int>(q);
+        if (nr_tab_.c[q].state != sigdet::ltecand::IDLE && nr_tab_.c[q].f_khz == ss && (holder < 0 || static_cast<int>(q) == nr_cur_)) holder = static_cast<int>(q);
     if (cur_ok && holder >= 0 && holder != nr_cur_) {
         bool nn = false;
         sigdet::ltecand::Cand& o = nr_tab_.c[nr_cur_];
@@ -5372,7 +5377,7 @@ const char* SignatureDetectView::nr_end() {
     } else if (cur_ok) {
         k = nr_cur_;
     } else if (seen) {
-        k = sigdet::ltecand::adopt_nr(nr_tab_, lte_park_rule_, ss);
+        k = holder >= 0 ? holder : sigdet::ltecand::adopt_nr(nr_tab_, lte_park_rule_, ss);
     }
     const char* v = dss ? "dss" : (keys && !raster ? "off-raster" : (seen ? "seen" : "-"));
     if (k < 0) return v;

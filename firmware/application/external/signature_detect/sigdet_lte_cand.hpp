@@ -347,8 +347,13 @@ inline bool lte_near(const Table& lte, uint32_t f_khz) {
 /* The NR candidate at ss_khz (exactly, any line's: one candidate an SS_REF), else a new IDLE one there (full:
  * in place of the IDLE one parked longest ago; none IDLE: -1). */
 inline int adopt_nr(Table& t, uint8_t r, uint32_t ss_khz) {
-    for (size_t i = 0; i < t.n; i++)
-        if (t.c[i].f_khz == ss_khz) return static_cast<int>(i);
+    int idle = -1;
+    for (size_t i = 0; i < t.n; i++) {
+        if (t.c[i].f_khz != ss_khz) continue;
+        if (t.c[i].state != IDLE) return static_cast<int>(i); /* a live one first */
+        if (idle < 0) idle = static_cast<int>(i);
+    }
+    if (idle >= 0) return idle;
     int at = -1;
     if (t.n < kMaxCand) {
         at = t.n++;

@@ -660,4 +660,9 @@ TEST_CASE("nr15: the sync raster, the NR candidates and their two-park name") {
     CHECK(t.c[0].slot != t.c[1].slot);
     /* one candidate an SS_REF, whichever line found it */
     CHECK(adopt_nr(t, 1, ss + 1200) == j);
+    /* a live candidate before an idle one at the same SS_REF */
+    t.c[0].f_khz = ss + 2400; /* idle (dropped above) */
+    t.c[j].f_khz = ss + 2400;
+    t.c[j].state = PENDING;
+    CHECK(adopt_nr(t, 0, ss + 2400) == j);
 }

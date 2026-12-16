@@ -497,6 +497,7 @@ class SignatureDetectView : public View {
     sigdet::ltecand::Table nr_tab_{};
     int8_t nr_cur_{-1};          /* the park in progress is on this NR candidate (-1 none) */
     uint8_t nr_slot_{0};
+    bool nr_last_{false};        /* the last park was an NR candidate's: the next turn is the others' */
     uint32_t nr_parks_{0}, nr_key_{0}, nr_seen_{0}, nr_named_{0}, nr_dss_{0}, nr_offr_{0};
 #if SIGDET_DEBUG
     /* test builds: an LTE line's dump= (each park's capture to the card) */
