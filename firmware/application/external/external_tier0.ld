@@ -127,9 +127,11 @@ MEMORY
     ram_external_app_vdl2_rx               (rwx) : org = 0xAE160000, len = 32k
     ram_external_app_horus_rx              (rwx) : org = 0xAE170000, len = 32k
     ram_external_app_wspr_rx               (rwx) : org = 0xAE180000, len = 32k
-    ram_external_app_gps                   (rwx) : org = 0xAE190000, len = 32k
-    ram_external_app_rfi_hunt              (rwx) : org = 0xAE1A0000, len = 32k
-    ram_external_app_signature_detect      (rwx) : org = 0xAE1B0000, len = 32k
+    ram_external_app_fileshare             (rwx) : org = 0xAE190000, len = 32k
+    ram_external_app_dab_rx                (rwx) : org = 0xAE1A0000, len = 32k
+    ram_external_app_gps                   (rwx) : org = 0xAE1B0000, len = 32k
+    ram_external_app_rfi_hunt              (rwx) : org = 0xAE1C0000, len = 32k
+    ram_external_app_signature_detect      (rwx) : org = 0xAE1D0000, len = 32k
 }
 
 SECTIONS
@@ -757,6 +759,18 @@ SECTIONS
         KEEP(*(.external_app.app_wspr_rx.application_information));
         */external/wspr_rx/*(*ui*external_app*wspr_rx*);
     } > ram_external_app_wspr_rx
+
+    .external_app_fileshare : ALIGN(4) SUBALIGN(4)
+    {
+        KEEP(*(.external_app.app_fileshare.application_information));
+        */external/fileshare/*(*ui*external_app*fileshare*);
+    } > ram_external_app_fileshare
+
+    .external_app_dab_rx : ALIGN(4) SUBALIGN(4)
+    {
+        KEEP(*(.external_app.app_dab_rx.application_information));
+        */external/dab_rx/*(*ui*external_app*dab_rx*);
+    } > ram_external_app_dab_rx
 
     .external_app_gps : ALIGN(4) SUBALIGN(4)
     {

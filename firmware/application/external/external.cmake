@@ -480,6 +480,11 @@ set(EXTCPPSRC
 	external/gps/gps_follow.cpp
 	external/gps/ui_gps_follow.cpp
 
+	#fileshare
+	external/fileshare/main.cpp
+	external/fileshare/ui_file_share.cpp
+	external/fileshare/md5.cpp
+
 	#horus rx
 	external/horus_rx/main.cpp
 	external/horus_rx/ui_horus_rx.cpp
@@ -492,6 +497,13 @@ set(EXTCPPSRC
 	external/rfi_hunt/ui_rfi_bear.cpp
 	external/rfi_hunt/ui_rfi_log.cpp
 	external/rfi_hunt/rfi_pos.cpp
+
+	#dab_rx: see the size check below
+	external/dab_rx/main.cpp
+	external/dab_rx/ui_dab.cpp
+	external/dab_rx/dab_si.cpp
+	external/dab_rx/dab_pad.cpp
+	${COMMON}/dab/dab_common.cpp
 )
 
 set(EXTAPPLIST
@@ -602,10 +614,17 @@ set(EXTAPPLIST
 	subghz_chat
 	signature_detect
 	gps
+	fileshare
 	horus_rx
 	rfi_hunt
+	dab_rx
 )
 
+
+# On non-PRALINE targets, PAD/DLS is omitted to fit the 40 KB m4_code bank.
+if(NOT BOARD STREQUAL "PRALINE")
+	list(REMOVE_ITEM EXTCPPSRC external/dab_rx/dab_pad.cpp)
+endif()
 
 # External apps are linked into application.elf and sorted into their own regions by
 # section name (see external_tier*.ld). GCC's interprocedural passes can give an app
@@ -658,4 +677,14 @@ endif()
 option(SIGDET_GW_RELOAD "Signature Detect: gateware reload at entry and every 2 min (HackRF Pro)" ${SIGDET_GW_RELOAD_DEFAULT})
 if(SIGDET_GW_RELOAD)
 	add_compile_definitions(SIGDET_GW_RELOAD=1)
+endif()
+
+if(NOT BOARD STREQUAL "PRALINE")
+	set_source_files_properties(
+		external/dab_rx/main.cpp
+		external/dab_rx/ui_dab.cpp
+		external/dab_rx/dab_si.cpp
+		${COMMON}/dab/dab_common.cpp
+		PROPERTIES COMPILE_OPTIONS "-fno-ipa-cp;-fno-ipa-sra;-fno-partial-inlining;-fmerge-all-constants"
+	)
 endif()

@@ -214,7 +214,13 @@ class Message {
         HorusRxStatus = 127,
         WSPRPacket = 128,
         WSPRRxStatus = 129,
+        WFMStereoStatus = 130,
+        WFMRdsReset = 131,
         WSPRRestart = 132,
+        DabConfigure = 133,
+        DabFib = 134,
+        DabPad = 135,
+        DabStatus = 136,
         MAX
     };
     /* The fork's block (see the top of ID). Upstream reaching it fails the build here. */
@@ -902,14 +908,16 @@ class WFMConfigureMessage : public Message {
         const fir_taps_real<64> audio_filter,
         const size_t deviation,
         const iir_biquad_config_t audio_hpf_config,
-        const iir_biquad_config_t audio_deemph_config)
+        const iir_biquad_config_t audio_deemph_config,
+        const bool stereo = false)
         : Message{ID::WFMConfigure},
           decim_0_filter(decim_0_filter),
           decim_1_filter(decim_1_filter),
           audio_filter(audio_filter),
           deviation{deviation},
           audio_hpf_config(audio_hpf_config),
-          audio_deemph_config(audio_deemph_config) {
+          audio_deemph_config(audio_deemph_config),
+          stereo{stereo} {
     }
 
     const fir_taps_real<24> decim_0_filter;
@@ -918,6 +926,32 @@ class WFMConfigureMessage : public Message {
     const size_t deviation;
     const iir_biquad_config_t audio_hpf_config;
     const iir_biquad_config_t audio_deemph_config;
+    const bool stereo;
+};
+
+class WFMStereoStatusMessage : public Message {
+   public:
+    constexpr WFMStereoStatusMessage(
+        const bool locked,
+        const uint8_t blend_pct)
+        : Message{ID::WFMStereoStatus},
+          locked{locked},
+          blend_pct{blend_pct} {
+    }
+
+    const bool locked;
+    const uint8_t blend_pct;
+};
+
+class WFMRdsResetMessage : public Message {
+   public:
+    constexpr WFMRdsResetMessage(
+        const uint32_t generation)
+        : Message{ID::WFMRdsReset},
+          generation{generation} {
+    }
+
+    const uint32_t generation;
 };
 
 class WFMAMConfigureMessage : public Message {
@@ -2058,10 +2092,16 @@ class MorseRXfreqMessage : public Message {
 
 class MorseRXConfigureMessage : public Message {
    public:
-    constexpr MorseRXConfigureMessage(uint8_t mode)
+    constexpr MorseRXConfigureMessage(uint8_t mode, bool sidetone_enabled = false, uint16_t sidetone_freq = 800)
         : Message{ID::MorseRXConfig},
-          mode{mode} {}
+          mode{mode},
+          sidetone_enabled{sidetone_enabled},
+          sidetone_freq{sidetone_freq} {}
     uint8_t mode = 0;
+    // Replace the demodulated audio with a clean keyed tone so CW is audible by
+    // ear (sidetone/BFO), gated on the decoder's on/off state.
+    bool sidetone_enabled = false;
+    uint16_t sidetone_freq = 800;
 };
 
 class TXDisabledMessage : public Message {
@@ -2947,4 +2987,105 @@ struct GpsRxStatusMessage : public Message {
     void* gal_nav{nullptr};
 };
 
+/* DAB/DAB+ receiver messages. The M4 runs demodulation, FEC and the codec; the
+ * M0 runs FIG parsing, the service database and the UI. Only control, FIB and
+ * PAD bytes and status cross; PCM stays on the M4. Over the 2 KB queue, FIBs
+ * are 12 x 32 bytes per 96 ms frame (~4 kB/s) and PAD a few kB/s. */
+
+/* size_cu 0 means FIC only: acquire and decode the ensemble, no audio. */
+struct DabConfigureMessage : public Message {
+    constexpr DabConfigureMessage(
+        uint16_t start_cu,
+        uint16_t size_cu,
+        uint8_t protection_level,
+        bool protection_option_b,
+        bool is_dab_plus,
+        uint32_t carrier_hz,
+        bool restart = false)
+        : Message(Message::ID::DabConfigure),
+          start_cu(start_cu),
+          size_cu(size_cu),
+          protection_level(protection_level),
+          protection_option_b(protection_option_b),
+          is_dab_plus(is_dab_plus),
+          restart(restart),
+          carrier_hz(carrier_hz) {
+    }
+
+    uint16_t start_cu;
+    uint16_t size_cu;
+    uint8_t protection_level;
+    bool protection_option_b;
+    bool is_dab_plus;
+    /* Re-acquire from a null hunt: the block was retuned or the lock is lost. */
+    bool restart;
+    /* Block centre, 0 if unknown. One crystal clocks tuner and sampler, so the
+     * measured carrier offset as a fraction of this is the sample clock's. */
+    uint32_t carrier_hz;
+};
+
+/* A FIB that passed its CRC. */
+struct DabFibMessage : public Message {
+    constexpr DabFibMessage(const uint8_t* bytes)
+        : Message(Message::ID::DabFib),
+          payload{} {
+        for (size_t i = 0; i < 32; i++)
+            payload[i] = bytes[i];
+    }
+
+    std::array<uint8_t, 32> payload;
+};
+
+/* Lifted out before decoding, so DLS and slideshow survive when the codec
+ * tier cannot play the audio. */
+struct DabPadMessage : public Message {
+    static constexpr size_t max_payload = 128;
+
+    constexpr DabPadMessage(const uint8_t* bytes, uint8_t length)
+        : Message(Message::ID::DabPad),
+          length(length),
+          payload{} {
+        for (size_t i = 0; i < length && i < max_payload; i++)
+            payload[i] = bytes[i];
+    }
+
+    uint8_t length;
+    std::array<uint8_t, max_payload> payload;
+};
+
+/* Once per 96 ms frame, and once a frame's worth of samples while hunting. */
+struct DabStatusMessage : public Message {
+    enum class Sync : uint8_t {
+        Searching = 0,
+        Locked = 2,
+    };
+
+    constexpr DabStatusMessage(
+        Sync sync,
+        uint8_t fib_errors,
+        uint16_t constellation_r4,
+        uint16_t null_dip_ratio,
+        uint16_t msc_state,
+        uint8_t units_decoded,
+        uint8_t audio_dry)
+        : Message(Message::ID::DabStatus),
+          sync(sync),
+          fib_errors(fib_errors),
+          constellation_r4(constellation_r4),
+          null_dip_ratio(null_dip_ratio),
+          msc_state(msc_state),
+          units_decoded(units_decoded),
+          audio_dry(audio_dry) {}
+
+    Sync sync;
+    uint8_t fib_errors;         // failed FIBs out of the 12 in this frame
+    uint16_t constellation_r4;  // FIC DQPSK tightness, thousandths: noise ~20, good 600+
+    uint16_t null_dip_ratio;    // reference power over null power, (S+N)/N
+    /* Bit 0 a subchannel runs, bit 1 DAB+, bit 2 its audio is a format the
+     * decoder cannot play, bits 4-10 its size in CU, bits 11-15 its start /
+     * 32: a change means a new station. */
+    uint16_t msc_state;
+    uint8_t units_decoded;  // audio units decoded since the last report
+    uint8_t audio_dry;      // audio DMA transfers concealed since the last report
+};
 #endif /*__MESSAGE_H__*/
