@@ -625,7 +625,7 @@ INTERFERENCE SCAN (SCAN lines)
   preamble analysis overran: expected, not an error), floor, bursts, busy
   (bursts skipped while one waited), stf (lag-16 correlation histogram <0.5 /
   0.5-0.75 / 0.75-0.9 / >=0.9), torn (snapshots lost to a dropped buffer),
-  stf_fail (analysed, STF key failed; busy also counts bursts after 24
+  stf_fail (analysed, STF key failed; busy also counts bursts after 64
   analyses), stf_ok, sig (valid / decoded), bad, rates
   (6/9/12/18/24/36/48/54 Mb/s), dist (re-encoding distance 0..7), len_sum, cfo
   (Hz), cyc (M4 cycles of the analyses).

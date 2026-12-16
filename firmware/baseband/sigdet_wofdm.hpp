@@ -77,7 +77,7 @@ class Analyser {
     static constexpr size_t kFloorBufs = 8;
     static constexpr uint32_t kOnX = 10;   /* 10 dB over the floor */
     static constexpr int kQuiet = 4;       /* blocks under 3 dB over the floor before a start */
-    static constexpr uint16_t kMaxAnalyses = 24; /* stage B runs a park at most (two name it) */
+    static constexpr uint16_t kMaxAnalyses = 64; /* stage B runs a park at most (~1.3 ms each; on air most bursts at 2.4 GHz are not OFDM) */
 
     Analyser() = default;
     Analyser(const Analyser&) = delete;
