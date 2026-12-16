@@ -130,14 +130,19 @@ void chHeapInit(MemoryHeap *heapp, void *buf, size_t size) {
  * @api
  */
 void *chHeapAlloc(MemoryHeap *heapp, size_t size) {
-  union heap_header *qp, *hp, *fp, *pp;
+  union heap_header *qp, *hp, *fp;
+#if !defined(LPC43XX_M4)
+  union heap_header *pp;
+#endif
 
   if (heapp == NULL)
     heapp = &default_heap;
 
   size = MEM_ALIGN_NEXT(size);
   qp = &heapp->h_free;
+#if !defined(LPC43XX_M4)
   pp = NULL;
+#endif
   H_LOCK(heapp);
 
   while (qp->h.u.next != NULL) {
@@ -162,7 +167,9 @@ void *chHeapAlloc(MemoryHeap *heapp, size_t size) {
       H_UNLOCK(heapp);
       return (void *)(hp + 1);
     }
+#if !defined(LPC43XX_M4)
     pp = qp;
+#endif
     qp = hp;
   }
 
@@ -172,7 +179,11 @@ void *chHeapAlloc(MemoryHeap *heapp, size_t size) {
      it grows in place from the core instead of a new block being carved
      above it, so the two together serve the request. Without this a heap
      with, say, 9 KB free at the top and 7 KB of core fails an 8.7 KB
-     request. Only for a heap fed by the core allocator (the default heap). */
+     request. Only for a heap fed by the core allocator (the default heap).
+     M0 only: a baseband image allocates at its start and frees nothing, so
+     on the M4 this never runs; its bytes stay out of the images (the HackRF
+     One's FT8 app and image were 48 bytes over their 40 KB with them). */
+#if !defined(LPC43XX_M4)
   if ((pp != NULL) && (heapp->h_provider == chCoreAlloc)) {
     void *p;
     chSysLock();
@@ -186,6 +197,7 @@ void *chHeapAlloc(MemoryHeap *heapp, size_t size) {
       return (void *)(qp + 1);
     }
   }
+#endif
 
   H_UNLOCK(heapp);
 

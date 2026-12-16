@@ -133,6 +133,7 @@ void *chCoreAllocI(size_t size) {
  *
  * @iclass
  */
+#if !defined(LPC43XX_M4) /* the M0's chHeapAlloc only */
 void *chCoreAllocAtI(void *p, size_t size) {
 
   chDbgCheckClassI();
@@ -143,6 +144,7 @@ void *chCoreAllocAtI(void *p, size_t size) {
   nextmem += size;
   return p;
 }
+#endif
 
 /**
  * @brief   Core memory status.
