@@ -131,7 +131,7 @@
  *     counts only (no address, squawk or position).
  *   LTE,lo=1930,hi=1995,every=8,ms=100   LTE parks (LteRule below; up to
  *     kSigMaxLte): the cyclic prefix and the PSS on the M4 (PSDO), measurements
- *     only (the PSS root index; no cell identity).
+ *     only (the PSS root index; no cell identity). nr=15: NR SS blocks too.
  *   WLAN,f=2437,ms=200,every=15   a Wi-Fi OFDM park (WlanRule below; up to
  *     kSigMaxWlan): STF and L-SIG on the M4 (PSDO), counts only.
  *   RX,ble,wifi,droneid,rid,dji,rfcls,dect   receivers and built-in drone
@@ -452,7 +452,12 @@ struct PulseRule {
  * parks the next point of a raster over lo..hi instead (carriers that fill
  * the band edge to edge give the sweep no centres); a point with both keys
  * becomes a candidate at the PSS. Named "LTE" when the cyclic-prefix key and
- * the PSS key both hold, on two parks. */
+ * the PSS key both hold, on two parks. nr=15: every park of the line also looks
+ * for an NR SS block at 15 kHz SCS (bands below 3 GHz): named "NR" when key A,
+ * the NR PSS and SSS structure at a sync raster point, no LTE PSS in the park
+ * and no LTE carrier within 9 MHz hold on two parks with the same SS_REF and
+ * PSS index (sigdet_lte_cand.hpp verdict_nr). An LTE carrier with an NR SS
+ * block (DSS) stays "LTE". */
 struct LteRule {
     uint32_t lo_khz;
     uint32_t hi_khz;
@@ -460,7 +465,7 @@ struct LteRule {
     uint16_t ms;
     uint16_t scan_khz; /* scan= (100..3000, 0 none): also park every scan_khz of lo..hi in turn (sigdet_lte_cand.hpp scan_next) */
     uint8_t dump;      /* test builds only (dump=1): each park's stored capture to /LOGS/LTEDnnnn.C8 */
-    uint8_t pad;
+    uint8_t nr;        /* nr=15: each park also searches for an NR SS block at 15 kHz SCS; named "NR" (0: off) */
 };
 
 /* WLAN,f=2437,ms=200,every=10: a Wi-Fi OFDM park (PSDO MODE_WOFDM,

@@ -2388,9 +2388,10 @@ struct SignatureDetectConfigMessage : public Message {
     static constexpr uint8_t MODE_MEASURE = 10;      // 4 Msps measure park (PSDX, test builds only: sigdet_measure.hpp): meas, the request, copied while the M4 handles this message; one SignatureDetectMeasureMessage, then idle; channel: unused (the request's tag)
     static constexpr uint8_t MODE_MEASURE_SYNC = 11; // the extra SYNC pass over the last measure park's stored samples (PSDX, after its SignatureDetectMeasureMessage, no new park): meas_sync, copied while the M4 handles this message; one SignatureDetectMeasureMessage with sync_pass = 1, then idle
     static constexpr uint8_t MODE_PULSE = 12;        // 4 Msps pulse park (PSDM, sigdet_pulse_park.hpp): the signal at 0 Hz for vfy_ms, one SignatureDetectPulseMessage (counts only), then idle; channel: the app's tag
-    static constexpr uint8_t MODE_LTE = 13;          // 1.92 Msps LTE park (PSDO, HackRF Pro: sigdet_lte_park.hpp): the candidate centre at 0 Hz for vfy_ms, one SignatureDetectLteMessage (measurements only), then idle; channel: the app's tag
+    static constexpr uint8_t MODE_LTE = 13;          // 1.92 Msps LTE park (PSDO, HackRF Pro: sigdet_lte_park.hpp): the candidate centre at 0 Hz for vfy_ms, one SignatureDetectLteMessage (measurements only), then idle; channel: the app's tag; flags FLAG_NR15: also the NR (15 kHz SCS) SS block search
     static constexpr uint8_t MODE_WOFDM = 14;        // 20 Msps Wi-Fi OFDM park (PSDO, HackRF Pro: sigdet_wofdm_park.hpp): the channel centre at 0 Hz for vfy_ms, one SignatureDetectWofdmMessage (counts only), then idle; channel: the app's tag
     static constexpr uint8_t FLAG_PASS_ALL = 0x01;   // BLE: forward every CRC valid advert, not only Remote ID (never in MODE_DSSS)
+    static constexpr uint8_t FLAG_NR15 = 0x01;       // MODE_LTE: after the LTE keys, the NR (15 kHz SCS) SS block search when key A holds
     static constexpr uint8_t FLAG_RESET_STATS = 0x02;
     static constexpr uint8_t FLAG_CONJUGATE = 0x04;    // bring-up aid: mirror the spectrum (I/Q swapped)
     static constexpr uint8_t FLAG_WIFI_LEGACY = 0x08;  // MODE_DSSS bench aid: also forward French / legacy DJI drone IEs (raw)

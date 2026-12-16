@@ -9,9 +9,14 @@
 # primary sync (a Zadoff-Chu root on the 62 subcarriers at the carrier
 # centre, twice, 5 ms apart). Both keys on two parks name "LTE" at the centre
 # the PSS was found on. Kept of the cell: the PSS root index (one of three)
-# only; no cell identity, no timing, no system information. NR carriers in
-# these blocks (and DSS carriers without an LTE PSS at their centre) are not
-# named.
+# only; no cell identity, no timing, no system information.
+#
+# nr=15: each park also looks for an NR SS block at 15 kHz SCS (the NR PSS at
+# a point of the sync raster, its SSS two symbols later as a BPSK structure,
+# key A, no LTE PSS in the park, no LTE carrier within 9 MHz); two parks with
+# the same SS_REF and PSS index name "NR" at the SS_REF. A DSS carrier (LTE
+# with an NR SS block) is named LTE only, with an NR note. SS blocks off the
+# sync raster (non-standalone cells) are not named.
 #
 # The sweep's centres miss carriers that fill a band edge to edge (both blocks
 # on the air here): scan=600 also parks every 600 kHz of each line's span,
@@ -28,5 +33,5 @@
 # and offline on recorded LTE and NR downlinks; on the air: see the ledger.
 BAND,name=PCS,lo=1910,hi=2010,points=320,dwell=300
 BAND,name=AWS,lo=2100,hi=2200,points=320,dwell=300
-LTE,lo=1930,hi=1995,every=8,ms=100,scan=600
-LTE,lo=2110,hi=2199,every=8,ms=100,scan=600
+LTE,lo=1930,hi=1995,every=8,ms=100,scan=600,nr=15
+LTE,lo=2110,hi=2199,every=8,ms=100,scan=600,nr=15

@@ -310,6 +310,126 @@ inline uint8_t verdict(Cand& c, bool lte, uint8_t root, uint32_t located_khz, ui
     return c.state;
 }
 
+/* ------------------------------------------------------------ NR (15 kHz SCS) SS blocks
+ * A line with nr=15: every park of the line also searches its capture for an NR SS block (PSDO,
+ * sigdet_lte_park.hpp is_nr15: key A, the NR PSS and SSS structure at a raster point, no LTE PSS in the
+ * park). A park that finds one gives its SS_REF (the park's centre + 100 kHz j + 50 kHz); here it must lie
+ * on the sync raster below 3 GHz (38.101-1 5.4.3.1: N x 1200 kHz + M x 50 kHz, M = 1, 3, 5) with the SS
+ * block inside the line's span. Band-specific GSCN subsets are not checked. NR candidates live in their own
+ * table (the LTE table and its verdicts are unchanged) at their SS_REF; a park on one is centred 50 kHz
+ * below it. An SS burst every 20 ms is in a 10.33 ms capture about half the time, so a park without one is
+ * no evidence against: a pending candidate goes after kNrPendMiss such parks, a named one after
+ * kNrNamedMiss. Named "NR" on two parks with the same SS_REF and PSS index. An LTE PSS in a park on it, or
+ * an LTE candidate pending or named within kDssKhz (a DSS carrier's NR overlay: the carrier is LTE, with an
+ * NR note), keeps the name away. */
+constexpr uint32_t kDssKhz = 9000;    /* an LTE carrier's half width at most (20 MHz: +-9 MHz occupied) */
+constexpr uint8_t kNrPendMiss = 5;    /* parks without the SS block before a pending NR candidate goes */
+constexpr uint8_t kNrNamedMiss = 6;   /* ... and a named one */
+constexpr uint32_t kNrRefreshS = 20;  /* a named NR candidate is parked again (its SS block is in half the parks) */
+constexpr uint32_t kNrRetryS = 8;     /* ... and sooner after a park without it */
+
+inline bool nr_raster_ok(uint32_t ss_khz, uint32_t lo_khz, uint32_t hi_khz) {
+    if (ss_khz < 1850 || ss_khz >= 3000000) return false;
+    const uint32_t m = (ss_khz - 50) % 1200;
+    if (m != 0 && m != 100 && m != 200) return false;
+    /* the SS block: subcarriers 0..239, SS_REF its 120th */
+    return ss_khz >= lo_khz + 1800 && ss_khz + 1785 <= hi_khz;
+}
+
+/* An LTE candidate pending or named within kDssKhz of f: an NR SS block there may be a DSS carrier's. */
+inline bool lte_near(const Table& lte, uint32_t f_khz) {
+    for (size_t i = 0; i < lte.n; i++)
+        if ((lte.c[i].state == PENDING || lte.c[i].state == NAMED) && dist(lte.c[i].f_khz, f_khz) <= kDssKhz) return true;
+    return false;
+}
+
+/* The NR candidate at ss_khz (exactly), else a new IDLE one there (full: in place of the IDLE one parked
+ * longest ago; none IDLE: -1). */
+inline int adopt_nr(Table& t, uint8_t r, uint32_t ss_khz) {
+    for (size_t i = 0; i < t.n; i++)
+        if (t.c[i].rule == r && t.c[i].f_khz == ss_khz) return static_cast<int>(i);
+    int at = -1;
+    if (t.n < kMaxCand) {
+        at = t.n++;
+    } else {
+        for (size_t i = 0; i < t.n; i++)
+            if (t.c[i].state == IDLE && (at < 0 || t.c[i].last_s < t.c[at].last_s)) at = static_cast<int>(i);
+        if (at < 0) return -1;
+    }
+    uint8_t slot = 0;
+    for (bool clash = true; clash; slot++) {
+        clash = false;
+        for (size_t i = 0; i < t.n; i++) clash = clash || (static_cast<int>(i) != at && t.c[i].slot == slot);
+        if (!clash) break;
+    }
+    Cand& c = t.c[at];
+    c = Cand{};
+    c.f_khz = ss_khz;
+    c.rule = r;
+    c.slot = slot;
+    return at;
+}
+
+/* An NR candidate to park now (-1 none): a pending one, then a named one due (kNrRefreshS since its last
+ * park, kNrRetryS after a park without its SS block). */
+inline int pick_due_nr(const Table& t, uint32_t now_s) {
+    for (size_t i = 0; i < t.n; i++)
+        if (t.c[i].state == PENDING) return static_cast<int>(i);
+    for (size_t i = 0; i < t.n; i++) {
+        const Cand& c = t.c[i];
+        if (c.state != NAMED) continue;
+        const uint32_t age = c.last_s ? now_s - c.last_s : 0xFFFFFFFFu;
+        if (age >= kNrRefreshS || (c.misses && age >= kNrRetryS)) return static_cast<int>(i);
+    }
+    return -1;
+}
+
+enum NrSeen : uint8_t {
+    NR_NONE = 0, /* no SS block in this park's capture (not evidence against) */
+    NR_SEEN = 1, /* an SS block on the raster at ss_khz with this PSS index */
+    NR_LTE = 2,  /* an LTE PSS in the park: the carrier is LTE (or DSS) */
+};
+
+/* A park's outcome for NR candidate c (the one parked, or the one adopted at ss_khz). Returns the new state;
+ * named_now: the second agreeing park. pad[0] holds "the pending place moved once". */
+inline uint8_t verdict_nr(Cand& c, uint8_t seen, uint8_t root, uint32_t ss_khz, uint32_t now_s, bool& named_now) {
+    named_now = false;
+    c.last_s = now_s ? now_s : 1;
+    const bool same = seen == NR_SEEN && c.root == root && c.f_khz == ss_khz;
+    if (seen == NR_LTE) {
+        c.state = IDLE;
+        c.misses = 0;
+        c.pad[0] = 0;
+    } else if (seen == NR_SEEN && c.state == IDLE) {
+        c.state = PENDING;
+        c.misses = 0;
+        c.pad[0] = 0;
+        c.root = root;
+        c.f_khz = ss_khz;
+    } else if (same) {
+        if (c.state == PENDING) named_now = true;
+        c.state = NAMED;
+        c.misses = 0;
+    } else if (seen == NR_SEEN && c.state == PENDING && !c.pad[0]) {
+        c.pad[0] = 1; /* another SS block (another cell's index, another raster point): pending there once */
+        c.misses = 0;
+        c.root = root;
+        c.f_khz = ss_khz;
+    } else if (seen == NR_SEEN && c.state == PENDING) {
+        c.state = IDLE;
+        c.misses = 0;
+        c.pad[0] = 0;
+    } else if (c.state != IDLE) {
+        /* no SS block in this capture (or a named one's park showed another): counted */
+        if (++c.misses >= (c.state == NAMED ? kNrNamedMiss : kNrPendMiss)) {
+            c.state = IDLE;
+            c.misses = 0;
+            c.pad[0] = 0;
+        }
+    }
+    return c.state;
+}
+
 }  // namespace ltecand
 }  // namespace sigdet
 

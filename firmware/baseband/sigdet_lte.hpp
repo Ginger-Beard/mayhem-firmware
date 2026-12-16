@@ -82,9 +82,12 @@ class Analyser {
     Analyser(const Analyser&) = delete;
     Analyser& operator=(const Analyser&) = delete;
 
-    /* A new park of park_samples (at least the capture); the templates are made on the first one. */
-    void begin(uint32_t park_samples) {
+    /* A new park of park_samples (at least the capture); the templates are made on the first one (and again
+     * after an NR search, which borrows one of them). nr: after the LTE keys, search the capture for an NR
+     * (15 kHz SCS) SS block when key A holds. */
+    void begin(uint32_t park_samples, bool nr = false) {
         if (!ready_) make_zc();
+        nr_req_ = nr;
         park_ = park_samples < kCapture ? static_cast<uint32_t>(kCapture) : park_samples;
         total_ = 0;
         n_ = 0;
@@ -164,14 +167,14 @@ class Analyser {
                 pass1_block(static_cast<size_t>(idx_));
                 if (++idx_ >= static_cast<int>(kBlocks - 1)) {
                     pick_candidates();
-                    stage_ = ncand_ ? kStPass2 : kStDone;
+                    stage_ = ncand_ ? kStPass2 : lte_end();
                     cand_ = 0;
                 }
                 return stage_ == kStDone;
             case kStPass2:
                 pass2(cand_);
                 if (++cand_ >= ncand_) {
-                    stage_ = (res_.key_b && res_.key_a) ? kStRefine : kStDone;
+                    stage_ = (res_.key_b && res_.key_a) ? kStRefine : lte_end();
                     idx_ = -kAliasSc;
                     ref_best_ = -1.0f;
                 }
@@ -180,8 +183,27 @@ class Analyser {
                 refine(idx_);
                 if (++idx_ > kAliasSc) {
                     finish_refine();
-                    stage_ = kStDone;
+                    stage_ = lte_end();
                 }
+                return stage_ == kStDone;
+            case kStNrTmpl:
+                nr_tmpl();
+                stage_ = kStNrPass1;
+                idx_ = 0;
+                return false;
+            case kStNrPass1:
+                nr_pass1_block(static_cast<size_t>(idx_));
+                if (++idx_ >= static_cast<int>(kBlocks - 1)) {
+                    nr_pick();
+                    stage_ = ncand_ ? kStNrPass2 : kStDone;
+                    cand_ = 0;
+                    nr_best_p1_ = -1.0f;
+                    nr_best_pat_ = -1.0f;
+                }
+                return stage_ == kStDone;
+            case kStNrPass2:
+                nr_pass2(cand_);
+                if (++cand_ >= ncand_) stage_ = kStDone;
                 return stage_ == kStDone;
             case kStDone:
             default:
@@ -198,6 +220,9 @@ class Analyser {
                            kStPass1,
                            kStPass2,
                            kStRefine,
+                           kStNrTmpl,
+                           kStNrPass1,
+                           kStNrPass2,
                            kStDone };
     struct Peak {
         float v{0.0f};
@@ -665,24 +690,292 @@ class Analyser {
     }
     void refine(int d) {
         const float f = win_f_ + 15000.0f * static_cast<float>(d);
+        ref_v_[d + kAliasSc] = -1.0f;
         if (f > 330000.0f || f < -330000.0f) return;
         make_q(res_.root, f, q_);
         for (int32_t t = win_t_ - 70; t <= win_t_ + 70; t++) {
             if (!on_grid(t)) continue; /* an alias's window is off the real symbol (key A holds: the grid is real) */
             const float v = corr2(t, q_);
+            if (v > ref_v_[d + kAliasSc]) ref_v_[d + kAliasSc] = v;
             if (v > ref_best_) {
                 ref_best_ = v;
                 ref_f_ = f;
             }
         }
     }
+    /* An LTE carrier's centre is on the 100 kHz raster (to within the receiver's error, far under 7.5 kHz): the
+     * place is the move with the highest correlation among those within 7.5 kHz of a raster point that reach
+     * half the best move's. An alias 3 subcarriers off (45 kHz, seen on the air beside the true centre) is
+     * never on it; none on it: the best move, as before. A move of 7 or 13 subcarriers lands 5 kHz from a
+     * raster point: as before, the correlation decides. */
     void finish_refine() {
         if (ref_best_ <= 0.0f) return;
+        float pick_v = 0.5f * ref_best_;
+        for (int i = 0; i <= 2 * kAliasSc; i++) {
+            if (ref_v_[i] < pick_v) continue;
+            const float f = win_f_ + 15000.0f * static_cast<float>(i - kAliasSc);
+            float e = f - 100000.0f * static_cast<float>(ms::iround(f / 100000.0f));
+            if (e < 0.0f) e = -e;
+            if (e > 7500.0f) continue;
+            pick_v = ref_v_[i];
+            ref_f_ = f;
+        }
         /* the raster centre nearest the PSS (|offset| < 50 kHz: the receiver's error is far less) */
         const int k = ms::iround(ref_f_ / 100000.0f);
         res_.raster = static_cast<int8_t>(k < -kRasterMax - 1 ? -kRasterMax - 1 : (k > kRasterMax + 1 ? kRasterMax + 1 : k));
         res_.cfo_10hz = static_cast<int16_t>(ms::iround((ref_f_ - 100000.0f * static_cast<float>(res_.raster)) / 10.0f));
     }
+
+
+    /* ---------------------------------------------------------- NR, 15 kHz SCS
+     * An NR SS block (38.211 7.4.3): the PSS on subcarriers 56..182 of its 240, i.e. -64..+62 around SS_REF
+     * (subcarrier 120, 38.104 5.4.3), a length-127 BPSK m-sequence, the three N_ID_2 its cyclic shifts by 43;
+     * the SSS (BPSK, the product of two m-sequences) on the same subcarriers two symbols later. Below 3 GHz the
+     * sync raster is N x 1200 kHz + 50 / 150 / 250 kHz: every SS_REF is 50 kHz off the 100 kHz raster the parks
+     * sit on. The search, after the LTE keys and only when key A holds (NR 15 kHz has LTE's slot timing):
+     *  - pass 1 as LTE's, on the borrowed sums: SS_REF at centre + 100 kHz j + 50 kHz (j -3..2), each +-2 whole
+     *    subcarriers (the raster check: a PSS is only found at 0), 3 roots, the central +-32 subcarriers;
+     *  - pass 2 (the kMaxCands best): fine frequency and timing on the subcarriers inside the passband, the
+     *    roots' differential patterns there, and the symbol two later equalised by this one (Y' conj(H)): an SSS
+     *    is BPSK there, fills the subcarriers (a sparse data symbol's few QPSK values can look BPSK), and is not
+     *    the PSS again.
+     * An m-sequence moved by whole subcarriers does not match itself; a root moved by 43 subcarriers (645 kHz)
+     * matches another root, 45 kHz off the raster: not searched, and never at offset 0. Kept: the root. */
+    static constexpr int kNrRasLo = -3;
+    static constexpr int kNrNumRas = 6; /* SS_REF -250..+250 kHz: a scan 600 kHz apart covers every raster point */
+    static constexpr int kNrSc = 2;
+    static constexpr int kNrNumSc = 2 * kNrSc + 1;
+    static constexpr int kNrRoots = 3;
+    static constexpr int kNrHyps = kNrNumRas * kNrNumSc * kNrRoots;
+    static_assert(kNrHyps <= kHyps, "the NR pass borrows the LTE pass-1 sums");
+    static_assert(kNrRoots < kRoots, "the NR pass 2 template borrows the last LTE root's");
+    static constexpr float kNrEdgeHz = 720000.0f; /* the passband used (the gateware's chain is flat to +-0.77 MHz) */
+    static constexpr int32_t kNrSssLag = 274;     /* two symbols of 128 + 9 (no long CP inside an SS block) */
+
+    /* the PSS of N_ID_2 r at index n (0..126): 1 - 2 x((n + 43 r) mod 127) */
+    float nr_d(int r, int n) const {
+        int m = n + 43 * r;
+        if (m >= 127) m -= 127;
+        if (m >= 127) m -= 127;
+        return nrx_[m] ? -1.0f : 1.0f;
+    }
+    int nr_n_of(int j) const { return ms::iround((100000.0f * static_cast<float>(j) + 50000.0f - fa_) / 15000.0f); }
+    float nr_f(int j, int c) const { return fa_ + 15000.0f * static_cast<float>(nr_n_of(j) + c); }
+
+    SIGDET_MS_COLD void nr_tmpl() {
+        /* the m-sequence x(i + 7) = x(i + 4) + x(i) mod 2, x(0..6) = 0 1 1 0 1 1 1 */
+        static constexpr uint8_t x0[7] = {0, 1, 1, 0, 1, 1, 1};
+        for (int i = 0; i < 7; i++) nrx_[i] = x0[i];
+        for (int i = 0; i + 7 < 127; i++) nrx_[i + 7] = static_cast<uint8_t>((nrx_[i + 4] + nrx_[i]) & 1);
+        ready_ = false; /* pss_[kRoots - 1] is borrowed in pass 2: the next park makes the LTE templates again */
+        const float w = ms::kTwoPi * frac_ / static_cast<float>(kSampleRate);
+        for (int r = 0; r < kNrRoots; r++) {
+            /* the PSS at SS_REF = 0 Hz (subcarrier n - 64), unit energy, turned by frac_ as LTE's */
+            for (auto& z : work_) z = cpx{0.0f, 0.0f};
+            for (int n = 0; n < 127; n++) work_[(n - 64 + 128) & 127] = cpx{nr_d(r, n), 0.0f};
+            fft_.run(work_, 128, true);
+            const float g = 1.0f / std::sqrt(127.0f * 128.0f);
+            for (size_t n = 0; n < kBlock; n++) {
+                const float a = w * static_cast<float>(n);
+                work_[n] = ms::cmul(ms::cscale(work_[n], g), cpx{ms::fcos(a), ms::fsin(a)});
+            }
+            fft_.run(work_, 256, false);
+            for (int j = 0; j < 128; j++) {
+                const cpx p = work_[(j - 64 + 256) & 255];
+                tmpl_[r][j] = cpx{p.re, -p.im};
+            }
+        }
+        for (auto& h : hyp_) h = Hyp{};
+        res_.nr_done = 1;
+    }
+
+    void nr_pass1_block(size_t b) {
+        const size_t t0 = b * kBlock;
+        for (size_t n = 0; n < 256; n++) work_[n] = y(t0 + n);
+        fft_.run(work_, 256, false);
+        for (int jj = 0; jj < kNrNumRas; jj++) {
+            const int n0 = nr_n_of(jj + kNrRasLo);
+            for (int c = -kNrSc; c <= kNrSc; c++) {
+                const int m = b0_ + 2 * (n0 + c);
+                for (int r = 0; r < kNrRoots; r++) {
+                    const cpx* T = tmpl_[r];
+                    for (int j = 0; j < 128; j++) prod_[j] = ms::cmul(work_[(m + j - 64 + 512) & 255], T[j]);
+                    fft_.run(prod_, 128, true);
+                    Hyp& h = hyp_[(jj * kNrNumSc + (c + kNrSc)) * kNrRoots + r];
+                    float s = 0.0f, best = 0.0f;
+                    int bi = 0;
+                    for (int i = 0; i < 64; i++) {
+                        const float v = ms::cmag2(prod_[i]);
+                        s += v;
+                        if (v > best) {
+                            best = v;
+                            bi = i;
+                        }
+                    }
+                    h.sum += s;
+                    add_peak(h, best, static_cast<int32_t>(t0 + 2 * static_cast<size_t>(bi)));
+                }
+            }
+        }
+    }
+
+    void nr_pick() {
+        ncand_ = 0;
+        for (int hi = 0; hi < kNrHyps; hi++) {
+            const Hyp& h = hyp_[hi];
+            if (!hcount_ || h.sum <= 0.0f) continue;
+            const float mean = h.sum / static_cast<float>(hcount_);
+            for (const Peak& p : h.top) {
+                if (p.t < 0) continue;
+                const float pmr = p.v / mean;
+                if (pmr < kPass1Min) continue;
+                const int hk = hi / kNrRoots;
+                const Cand c{static_cast<int8_t>(hk / kNrNumSc + kNrRasLo), static_cast<int8_t>(hk % kNrNumSc - kNrSc), static_cast<uint8_t>(hi % kNrRoots), p.t, pmr};
+                int at = ncand_;
+                while (at > 0 && cands_[at - 1].pmr < pmr) at--;
+                if (at >= kMaxCands) continue;
+                for (int j = (ncand_ < kMaxCands ? ncand_ : kMaxCands - 1); j > at; j--) cands_[j] = cands_[j - 1];
+                cands_[at] = c;
+                if (ncand_ < kMaxCands) ncand_++;
+            }
+        }
+        res_.nr_cands = static_cast<uint8_t>(ncand_);
+    }
+
+    /* q[n] = conj(p[n]) e^{-j 2 pi f n / fs} of a borrowed template p */
+    void make_q_from(const cpx* p, float f_hz, cpx* q) const {
+        const float w = -ms::kTwoPi * f_hz / static_cast<float>(kSampleRate);
+        const cpx step{ms::fcos(w), ms::fsin(w)};
+        cpx rot{1.0f, 0.0f};
+        for (size_t n = 0; n < kBlock; n++) {
+            q[n] = ms::cmul(cpx{p[n].re, -p[n].im}, rot);
+            rot = ms::cmul(rot, step);
+        }
+    }
+
+    /* Root r's differential pattern, coherence-free, on work_'s subcarriers n_lo..n_hi of the PSS (bin n - 64) */
+    void nr_pattern(int r, int n_lo, int n_hi, float& diff, float& flat) const {
+        float e = 0.0f, e2 = 0.0f, de = 0.0f;
+        cpx d{0.0f, 0.0f}, prev{0.0f, 0.0f};
+        for (int n = n_lo; n <= n_hi; n++) {
+            const cpx z = ms::cscale(work_[(n - 64 + 128) & 127], nr_d(r, n));
+            const float m = ms::cmag2(z);
+            e += m;
+            e2 += m * m;
+            if (n > n_lo) {
+                d = ms::cadd(d, ms::cmulc(prev, z));
+                de += 0.5f * (ms::cmag2(prev) + m);
+            }
+            prev = z;
+        }
+        const float k = static_cast<float>(n_hi - n_lo + 1);
+        flat = e2 > 0.0f ? e * e / (k * e2) : 0.0f;
+        diff = de > 0.0f ? ms::cmag(d) / de : 0.0f;
+    }
+
+    void nr_pass2(int ci) {
+        const Cand& c = cands_[ci];
+        const float fr = 100000.0f * static_cast<float>(c.raster) + 50000.0f; /* the raster point */
+        const float fc = nr_f(c.raster, c.cfo);
+        /* the PSS subcarriers inside the passband */
+        int n_lo = 127, n_hi = -1;
+        for (int n = 0; n < 127; n++) {
+            const float f = fc + 15000.0f * static_cast<float>(n - 64);
+            if (f >= -kNrEdgeHz && f <= kNrEdgeHz) {
+                if (n < n_lo) n_lo = n;
+                n_hi = n;
+            }
+        }
+        const int vis = n_hi >= n_lo ? n_hi - n_lo + 1 : 0;
+        if (vis < 2) return;
+        /* this root's template on those subcarriers (unit energy), in the borrowed pss_[kRoots - 1] */
+        cpx* p = pss_[kRoots - 1];
+        for (auto& z : work_) z = cpx{0.0f, 0.0f};
+        for (int n = n_lo; n <= n_hi; n++) work_[(n - 64 + 128) & 127] = cpx{nr_d(c.root, n), 0.0f};
+        fft_.run(work_, 128, true);
+        const float g = 1.0f / std::sqrt(static_cast<float>(vis) * 128.0f);
+        for (size_t n = 0; n < kBlock; n++) p[n] = ms::cscale(work_[n], g);
+        /* the fine frequency and the peak at the full rate */
+        float p1 = -1.0f, fbest = fc;
+        int32_t t1 = c.t;
+        for (int s = -6; s <= 6; s++) {
+            const float f = fc + 1250.0f * static_cast<float>(s);
+            make_q_from(p, f, q_);
+            int32_t at = c.t;
+            const float v = best_near(c.t, 3, q_, &at);
+            if (v > p1) {
+                p1 = v;
+                fbest = f;
+                t1 = at;
+            }
+        }
+        /* the patterns at the peak: this root and the other two */
+        window_spectrum(t1, fbest);
+        float d1 = 0.0f, f1 = 0.0f, other = 0.0f;
+        for (int r = 0; r < kNrRoots; r++) {
+            float d, fl;
+            nr_pattern(r, n_lo, n_hi, d, fl);
+            if (r == c.root) {
+                d1 = d;
+                f1 = fl;
+            } else if (d > other) {
+                other = d;
+            }
+        }
+        /* the SSS: the symbol two later, equalised by this one (H = Y d), must be BPSK (|sum W^2| / sum |W|^2
+         * near 1; QPSK / QAM data or an empty symbol are not) and not the PSS again (|sum W d| / sum |W|) */
+        float sss = 0.0f, rep = 1.0f, sflat = 0.0f;
+        if (inside(t1 + kNrSssLag)) {
+            for (int n = n_lo; n <= n_hi; n++) prod_[n] = ms::cscale(work_[(n - 64 + 128) & 127], nr_d(c.root, n)); /* H */
+            window_spectrum(t1 + kNrSssLag, fbest);
+            cpx s2{0.0f, 0.0f}, sd{0.0f, 0.0f};
+            float e2 = 0.0f, e1 = 0.0f, ye = 0.0f, ye2 = 0.0f;
+            for (int n = n_lo; n <= n_hi; n++) {
+                const cpx yv = work_[(n - 64 + 128) & 127];
+                const float m = ms::cmag2(yv);
+                ye += m;
+                ye2 += m * m;
+                const cpx w = ms::cmulc(yv, prod_[n]); /* Y' conj(H) */
+                s2 = ms::cadd(s2, ms::cmul(w, w));
+                e2 += ms::cmag2(w);
+                sd = ms::cadd(sd, ms::cscale(w, nr_d(c.root, n)));
+                e1 += ms::cmag(w);
+            }
+            sss = e2 > 0.0f ? ms::cmag(s2) / e2 : 0.0f;
+            rep = e1 > 0.0f ? ms::cmag(sd) / e1 : 1.0f;
+            sflat = ye2 > 0.0f ? ye * ye / (static_cast<float>(vis) * ye2) : 0.0f;
+        }
+        const uint16_t a1 = milli(d1), ao = milli(other), af = milli(f1), as = milli(sss), ar = milli(rep), asf = milli(sflat);
+        const bool pass = a1 >= kNrPssMilli && 10u * a1 >= kNrOtherX10 * static_cast<uint32_t>(ao) && af >= kNrFlatMilli &&
+                          as >= kNrSssMilli && ar <= kNrRepMilli && asf >= kNrSflatMilli && vis >= kNrVisMin;
+        /* reported: of those that pass, the highest correlation peak; none passing, the best pattern */
+        if (pass) {
+            if (res_.nr_pass && p1 <= nr_best_p1_) return;
+            nr_best_p1_ = p1;
+        } else {
+            if (res_.nr_pass || d1 <= nr_best_pat_) return;
+            nr_best_pat_ = d1;
+        }
+        const int16_t cfo = static_cast<int16_t>(ms::iround((fbest - fr) / 10.0f));
+        res_.nr_pass = pass ? 1 : 0;
+        res_.nr_root = c.root;
+        res_.nr_raster = c.raster;
+        res_.nr_sc = c.cfo;
+        res_.nr_vis = static_cast<uint8_t>(vis);
+        res_.nr_cfo_10hz = cfo;
+        res_.nr_pss_milli = a1;
+        res_.nr_other_milli = ao;
+        res_.nr_flat_milli = af;
+        res_.nr_sss_milli = as;
+        res_.nr_rep_milli = ar;
+        res_.nr_sflat_milli = asf;
+        res_.nr_pmr_x10 = x10(c.pmr);
+        /* on the sync raster: the hypothesis at the raster point itself, the fine frequency within the receiver's error */
+        res_.nr_key = (pass && c.cfo == 0 && cfo <= kNrCfoMax10Hz && cfo >= -kNrCfoMax10Hz) ? 1 : 0;
+    }
+
+    /* the LTE keys are complete: the NR search (asked for, key A holds), else done */
+    Stage lte_end() const { return (nr_req_ && res_.key_a) ? kStNrTmpl : kStDone; }
 
     static uint16_t x10(float v) {
         const float s = v * 10.0f;
@@ -719,6 +1012,7 @@ class Analyser {
     int32_t win_t_{0};
     float ref_best_{-1.0f};
     float ref_f_{0.0f};
+    float ref_v_[2 * kAliasSc + 1]{}; /* each move's best correlation on the grid (-1: outside the search) */
     uint32_t slot_at_{0}; /* key A's best slot alignment (the park's sample index mod 960) */
     uint32_t hcount_{0};   /* pass-1 correlation values each hypothesis summed */
     size_t n_{0};      /* stored */
@@ -733,6 +1027,10 @@ class Analyser {
     int cand_{0};
     Stage stage_{kStCapture};
     bool ready_{false};
+    bool nr_req_{false};
+    float nr_best_p1_{-1.0f};
+    float nr_best_pat_{-1.0f};
+    uint8_t nrx_[127]{}; /* the NR PSS m-sequence x(0..126) */
 };
 
 }  // namespace lte

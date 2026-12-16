@@ -110,7 +110,7 @@ void SigdetOfdmProcessor::apply_config() {
     lte_analysing_ = false;
     if (req_mode_ == SignatureDetectConfigMessage::MODE_LTE) {
         const uint32_t ms = req_ms_ ? req_ms_ : 100;
-        lte_.begin(ms * (sigdet::lte::kSampleRate / 1000));
+        lte_.begin(ms * (sigdet::lte::kSampleRate / 1000), (req_flags_ & SignatureDetectConfigMessage::FLAG_NR15) != 0);
         lte_cycles_ = 0;
         tag_ = req_channel_;
         settle_left_ = settle_buffers;
@@ -215,6 +215,7 @@ void SigdetOfdmProcessor::on_message(const Message* const message) {
             baseband_thread.set_sampling_rate(m.sampling_rate ? m.sampling_rate : fs);
             req_mode_ = m.mode;
             req_channel_ = m.channel;
+            req_flags_ = m.flags;
             req_ms_ = m.vfy_ms;
             __asm__ volatile("" ::: "memory"); /* every req_ field written before the flag */
             config_pending_ = true;

@@ -40,6 +40,8 @@
  *   candidate centre at 0 Hz (the M0 tunes target = centre + fs/4); vfy_ms
  *   of park (the key A sums), the first 10.33 ms stored for key B; then the
  *   analysis one step per DMA buffer; one SignatureDetectLteMessage, idle.
+ *   FLAG_NR15: the analysis also searches the capture for an NR (15 kHz SCS)
+ *   SS block after the LTE keys when key A holds (~1 s more).
  *   A park during which a DMA buffer was lost reports drops (no name).
  * - MODE_WOFDM (sigdet_wofdm.hpp): 20 Msps with the channel centre at 0 Hz
  *   for vfy_ms; a burst gate every sample, a burst's preamble analysed
@@ -73,6 +75,7 @@ class SigdetOfdmProcessor : public BasebandProcessor {
     volatile bool config_pending_{false};
     uint8_t req_mode_{SignatureDetectConfigMessage::MODE_IDLE};
     uint8_t req_channel_{0};
+    uint8_t req_flags_{0};
     uint16_t req_ms_{0};
 
     uint8_t mode_{SignatureDetectConfigMessage::MODE_IDLE};

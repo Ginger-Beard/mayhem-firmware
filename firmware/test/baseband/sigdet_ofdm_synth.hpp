@@ -225,6 +225,93 @@ inline std::vector<cd> nr(const NrParams& p, Rng& rng) {
     return out;
 }
 
+/* NR SSS d_SSS(n), n = 0..126 (38.211 7.4.2.3) */
+inline int nr_sss(int nid1, int nid2, int n) {
+    static int x0[127], x1[127];
+    static bool made = false;
+    if (!made) {
+        for (int i = 0; i < 7; i++) x0[i] = x1[i] = i == 0 ? 1 : 0;
+        for (int i = 0; i + 7 < 127; i++) {
+            x0[i + 7] = (x0[i + 4] + x0[i]) % 2;
+            x1[i + 7] = (x1[i + 1] + x1[i]) % 2;
+        }
+        made = true;
+    }
+    const int m0 = 15 * (nid1 / 112) + 5 * nid2, m1 = nid1 % 112;
+    return (1 - 2 * x0[(n + m0) % 127]) * (1 - 2 * x1[(n + m1) % 127]);
+}
+
+/* NR downlink with SS bursts to 38.211 / 38.213: numerology mu (0: 15, 1: 30 kHz), normal CP (the long CP every
+ * 0.5 ms), nrb RBs centred at 0 Hz (subcarrier k at k x SCS, k = -6 nrb .. 6 nrb - 1). The SS block: 240
+ * subcarriers around SS_REF = ss_k x SCS (its subcarrier 120); symbol 0 the PSS on 56..182 (the rest empty),
+ * symbol 1 PBCH, symbol 2 the SSS on 56..182 with PBCH on 0..47 / 192..239 (48..55, 183..191 empty), symbol 3
+ * PBCH (QPSK, its DM-RS included). Bursts every period_ms from t_burst_ms (a half frame's start), the blocks
+ * of nssb candidate positions in use: case A (mu 0) and C (mu 1) {2, 8} + 14 n, case B (mu 1, case_b) {4, 8,
+ * 16, 20} + 28 n. The other resource elements carry QPSK at load (0: the SS bursts alone). */
+struct NrSsbParams {
+    int mu = 0;
+    int nrb = 52;
+    double load = 0.5;
+    int ss_k = 0;           /* SS_REF's subcarrier (of mu) from the carrier centre */
+    int nid1 = 17, nid2 = 0;
+    double period_ms = 20;  /* 0: no SS blocks */
+    double t_burst_ms = 0;  /* the first burst's half-frame start */
+    int nssb = 4;           /* positions in use, from the first */
+    bool case_b = false;
+    double ms = 21.0;
+};
+inline std::vector<cd> nr_ssb(const NrSsbParams& p, Rng& rng) {
+    std::vector<cd> out;
+    const size_t n = 2048 >> p.mu;
+    const int per_half_ms = 7 << p.mu;            /* symbols in 0.5 ms */
+    const int per_half_frame = 10 * per_half_ms;  /* symbols in 5 ms */
+    const int half = 6 * p.nrb;
+    const int total = static_cast<int>(p.ms / 0.5 + 1) * per_half_ms;
+    /* the SS block's first symbols in a half frame */
+    std::vector<int> first;
+    for (int k = 0; k < 4 && static_cast<int>(first.size()) < p.nssb; k++) {
+        if (p.case_b) {
+            for (int s : {4, 8, 16, 20})
+                if (static_cast<int>(first.size()) < p.nssb) first.push_back(s + 28 * k);
+        } else {
+            for (int s : {2, 8})
+                if (static_cast<int>(first.size()) < p.nssb) first.push_back(s + 14 * k);
+        }
+    }
+    const int sym_burst0 = static_cast<int>(std::lround(p.t_burst_ms / 0.5)) * per_half_ms;
+    const int sym_period = static_cast<int>(std::lround(p.period_ms / 0.5)) * per_half_ms;
+    for (int s = 0; s < total; s++) {
+        const int l = s % per_half_ms;
+        const size_t cp = (144 >> p.mu) + (l == 0 ? 16 : 0);
+        int ssb_sym = -1; /* 0..3 inside an SS block */
+        if (p.period_ms > 0 && s >= sym_burst0) {
+            const int in = (s - sym_burst0) % sym_period;
+            if (in < per_half_frame)
+                for (int f : first)
+                    if (in >= f && in < f + 4) ssb_sym = in - f;
+        }
+        std::vector<std::pair<int, cd>> sc;
+        const int ssb_lo = p.ss_k - 120; /* the SS block's subcarrier 0 */
+        for (int k = -half; k < half; k++) {
+            const int i = k - ssb_lo;
+            if (ssb_sym >= 0 && i >= 0 && i < 240) {
+                if (ssb_sym == 0) {
+                    if (i >= 56 && i <= 182) sc.push_back({k, cd{static_cast<double>(nr_pss(p.nid2, i - 56)), 0.0}});
+                } else if (ssb_sym == 2) {
+                    if (i >= 56 && i <= 182) sc.push_back({k, cd{static_cast<double>(nr_sss(p.nid1, p.nid2, i - 56)), 0.0}});
+                    else if (i < 48 || i > 191) sc.push_back({k, rng.qpsk()});
+                } else {
+                    sc.push_back({k, rng.qpsk()});
+                }
+                continue;
+            }
+            if (p.load > 0 && rng.uniform() < p.load) sc.push_back({k, rng.qpsk()});
+        }
+        ofdm_symbol(out, sc, n, cp);
+    }
+    return out;
+}
+
 /* windowed-sinc resampler: x at fs_in to fs_out, low-pass at cutoff (Hz) */
 inline std::vector<cd> resample(const std::vector<cd>& x, double fs_in, double fs_out, double cutoff, int half_taps = 48) {
     std::vector<cd> y;

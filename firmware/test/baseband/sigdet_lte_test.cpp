@@ -29,7 +29,18 @@
  * carriers, pulse trains (bursts a little longer than 66.7 us among them),
  * NR at 15 / 30 / 60 kHz (an SS block at the centre every 5 ms included),
  * LTE without its sync signals (the uplink's CP), 802.11a/g OFDM, DECT and
- * BLE GFSK. SIGDET_LTE_LONG=1 runs ten times the trials. */
+ * BLE GFSK. SIGDET_LTE_LONG=1 runs ten times the trials.
+ *
+ * NR at 15 kHz SCS (the same park with the NR search asked for): SS bursts to
+ * 38.211 / 38.213 (case A, PSS / PBCH / SSS / PBCH, 1..4 blocks every 20 ms)
+ * on carriers of 5..40 MHz, the SS block at raster points -250..+250 kHz from
+ * the park's centre, idle to fully loaded, multipath, +-2 kHz of receiver error:
+ * named with the right PSS index and raster point from 0 dB in-band SNR up;
+ * never named: a capture between SS bursts, LTE (idle included, with or
+ * without its PSS), NR at 30 kHz SCS (cases B and C), an SS block one
+ * subcarrier off the raster, Wi-Fi, GFSK, noise, CW, gated carriers; LTE with
+ * an NR SS block in the same slice (DSS) stays LTE with an NR note. The NR
+ * search leaves every LTE result as it was. */
 
 #include "sigdet_lte.hpp"
 #include "sigdet_ofdm_synth.hpp"
@@ -59,14 +70,15 @@ Analyser& analyser() {
     return *a;
 }
 
-Result run(const std::vector<int8_t>& iq, size_t start) {
+Result run(const std::vector<int8_t>& iq, size_t start, bool nr = false) {
     Analyser& a = analyser();
-    a.begin(kParkSamples);
+    a.begin(kParkSamples, nr);
+    REQUIRE(2 * (start + kParkSamples + 2048) <= iq.size());
     size_t pos = 2 * start;
     while (!a.feed(iq.data() + pos, 2048)) pos += 2 * 2048;
     int steps = 0;
     while (!a.step()) steps++;
-    CHECK(steps < 400);
+    CHECK(steps < (nr ? 600 : 400));
     return a.result();
 }
 
@@ -363,4 +375,287 @@ TEST_CASE("lte: carriers edge to edge: the sweep's centres miss them, the line's
     CHECK(j == 2);
     for (uint32_t k = 0; k < kMaxCand; k++) u.c[k].state = NAMED;
     CHECK(adopt(u, 0, 2195000) == -1);
+}
+
+/* ------------------------------------------------------------------------------------------- NR, 15 kHz SCS */
+namespace {
+
+constexpr double kNrGenMs = 85.0; /* a 50 ms park from up to 30 ms in */
+
+/* a capture (10.33 ms from start) that holds the burst at burst_ms + 20 ms */
+size_t start_with_burst(double burst_ms, Rng& rng) {
+    return static_cast<size_t>((burst_ms + 20.0 - 0.2 - 9.0 * rng.uniform()) * 1920.0);
+}
+
+bool same_lte(const Result& a, const Result& b) {
+    bool same = a.samples == b.samples && a.drops == b.drops && a.clip == b.clip && a.level_cdb == b.level_cdb;
+    for (size_t k = 0; k < sigdet::lte::kNumLags; k++) same = same && a.acf_milli[k] == b.acf_milli[k];
+    return same && a.cp_milli == b.cp_milli && a.cp_pk_x10 == b.cp_pk_x10 && a.cp_win == b.cp_win && a.key_a == b.key_a &&
+           a.key_b == b.key_b && a.root == b.root && a.raster == b.raster && a.cfo_10hz == b.cfo_10hz && a.pmr1_x10 == b.pmr1_x10 &&
+           a.pss1_milli == b.pss1_milli && a.pss2_milli == b.pss2_milli && a.other_milli == b.other_milli &&
+           a.coh_milli == b.coh_milli && a.flat_milli == b.flat_milli && a.cands == b.cands && a.cfo_a_hz == b.cfo_a_hz;
+}
+
+}  // namespace
+
+TEST_CASE("nr15: the SS block's PSS and SSS to 38.211") {
+    /* the m-sequences' first values (x(0..6) given, the recursions), the three PSS 43 apart */
+    CHECK(nr_pss(0, 0) == 1);
+    CHECK(nr_pss(0, 1) == -1);
+    CHECK(nr_pss(1, 0) == nr_pss(0, 43));
+    CHECK(nr_pss(2, 0) == nr_pss(0, 86));
+    int sum = 0;
+    for (int n = 0; n < 127; n++) sum += nr_pss(0, n);
+    CHECK(sum == -1); /* an m-sequence: one more -1 than +1 */
+    for (int n = 0; n < 127; n++) CHECK((nr_sss(0, 0, n) == 1 || nr_sss(0, 0, n) == -1));
+}
+
+TEST_CASE("nr15: named at the sync raster points, any load, PSS index, multipath and receiver error") {
+    int named = 0, n = 0;
+    for (int s = 0; s < trials(12); s++) {
+        Rng rng(7000 + s);
+        NrSsbParams p;
+        p.ms = kNrGenMs;
+        p.mu = 0;
+        p.nrb = (s % 3 == 0) ? 25 : (s % 3 == 1 ? 52 : 106);
+        p.load = (s % 5) * 0.25;
+        p.nid2 = s % 3;
+        p.nid1 = (53 * s) % 336;
+        p.ss_k = static_cast<int>(rng() % 41) - 20;
+        if (p.nrb == 25) p.ss_k = static_cast<int>(rng() % 11) - 5;
+        p.period_ms = 20;
+        p.t_burst_ms = 1 + (rng() % 8);
+        p.nssb = 1 + static_cast<int>(rng() % 4);
+        const int j = static_cast<int>(rng() % 6) - 3; /* SS_REF = centre + 100 kHz j + 50 kHz */
+        const double cfo = (rng.uniform() * 2 - 1) * 2000;
+        auto x = nr_ssb(p, rng);
+        if (s & 1) x = multipath(x, 3.0, rng);
+        const double snr = 23 * rng.uniform();
+        const auto iq = front(x, (100e3 * j + 50e3) - p.ss_k * 15e3 + cfo, snr, 8 + 30 * rng.uniform(), rng);
+        const Result r = run(iq, start_with_burst(p.t_burst_ms, rng), true);
+        n++;
+        CHECK_FALSE(sigdet::lte::is_lte(r));
+        if (sigdet::lte::is_nr15(r)) {
+            named++;
+            CHECK(r.nr_root == p.nid2);
+            CHECK(r.nr_raster == j);
+            CHECK(r.nr_sc == 0);
+        } else {
+            MESSAGE("missed: seed " << s << " a=" << int(r.key_a) << " pass=" << int(r.nr_pass) << " key=" << int(r.nr_key) << " pss " << r.nr_pss_milli << " sss " << r.nr_sss_milli << " snr " << snr);
+        }
+    }
+    CHECK(named >= n - n / 10); /* >= 90 % at 0..23 dB */
+}
+
+TEST_CASE("nr15: never named without an SS block in the capture, nor on anything else") {
+    int names = 0, total = 0;
+    auto check = [&](const char* what, const Result& r) {
+        total++;
+        if (sigdet::lte::is_nr15(r)) {
+            names++;
+            MESSAGE("wrong NR name: " << what);
+        }
+    };
+    const int t = trials(2);
+    for (int s = 0; s < t; s++) {
+        Rng rng(8000 + s);
+        {   /* the SS bursts every 20 ms, the capture between them */
+            NrSsbParams p;
+            p.ms = kNrGenMs;
+            p.nrb = 52;
+            p.load = 0.5;
+            p.nid2 = s % 3;
+            p.t_burst_ms = 1 + (rng() % 8);
+            const auto iq = front(nr_ssb(p, rng), (static_cast<int>(rng() % 6) - 3) * 100e3 + 50e3, 15, 25, rng);
+            check("NR15, the capture between bursts", run(iq, static_cast<size_t>((p.t_burst_ms + 21.9) * 1920), true));
+        }
+        {
+            LteParams p;
+            p.ms = kGenMs;
+            p.nid2 = s % 3;
+            p.nrb = 50;
+            p.load = 0.5;
+            check("LTE", run(front(lte(p, rng), (static_cast<int>(rng() % 7) - 3) * 100e3, 15, 25, rng), rng() % 8000, true));
+            p.load = 0;
+            check("LTE idle", run(front(lte(p, rng), 0, 10, 25, rng), rng() % 8000, true));
+            p.sync = false;
+            p.load = 0.5;
+            check("LTE without PSS/SSS", run(front(lte(p, rng), 0, 20, 25, rng), rng() % 8000, true));
+        }
+        for (int cb = 0; cb < 2; cb++) { /* NR at 30 kHz: cases C and B, the SS block every 5 ms */
+            NrSsbParams p;
+            p.ms = kGenMs;
+            p.mu = 1;
+            p.nrb = 51;
+            p.load = rng.uniform();
+            p.nid2 = s % 3;
+            p.ss_k = static_cast<int>(rng() % 21) - 10;
+            p.period_ms = 5;
+            p.case_b = cb != 0;
+            check("NR30 SS blocks", run(front(nr_ssb(p, rng), (static_cast<int>(rng() % 6) - 3) * 100e3 + 50e3 - p.ss_k * 30e3, 15, 25, rng), rng() % 8000, true));
+        }
+        {   /* an SS block whose PSS sits one subcarrier off the raster (the older generator's mapping): found, never on it */
+            NrParams p;
+            p.ms = kGenMs;
+            p.mu = 0;
+            p.nrb = 52;
+            p.load = 0.1;
+            p.ssb_ms = 5;
+            p.nid2 = s % 3;
+            const Result r = run(front(nr(p, rng), (static_cast<int>(rng() % 6) - 3) * 100e3 + 50e3, 25, 25, rng), rng() % 8000, true);
+            CHECK(r.nr_key == 0);
+            check("NR15, PSS off the raster", r);
+        }
+        {
+            std::vector<cd> x(static_cast<size_t>(kGenMs * 30720), cd{0, 0});
+            add_noise(x, 1, rng);
+            check("noise", run(to_int8(fpga_to_192(x), 4 + 25 * rng.uniform(), rng), rng() % 8000, true));
+        }
+        check("cw", run(front(gated(kGenMs, 1, 1, (rng.uniform() * 2 - 1) * 600e3, rng), 0, 40, 25, rng), rng() % 8000, true));
+        check("gated 40 us / 1 ms", run(front(gated(kGenMs, 40e-6, 1e-3, 1e3, rng), 0, 30, 25, rng), rng() % 8000, true));
+        check("bursts 70 us / 5 ms", run(front(gated(kGenMs, (67 + 12 * rng.uniform()) * 1e-6, 5e-3, 2e3, rng), 0, 30, 25, rng), rng() % 8000, true));
+        check("Wi-Fi OFDM", run(front(wifi_ofdm(kGenMs, 0.5, rng), (rng.uniform() * 2 - 1) * 8e6, 20, 25, rng), rng() % 8000, true));
+        check("DECT GFSK", run(front(gfsk_bursts(kGenMs, 1.152e6, 0.5, 424, 10e-3 / 12, rng), 0, 20, 25, rng), rng() % 8000, true));
+        check("BLE GFSK", run(front(gfsk_bursts(kGenMs, 1e6, 0.5, 300, 0.6e-3, rng), 0, 20, 25, rng), rng() % 8000, true));
+    }
+    CHECK(total == t * 14);
+    CHECK(names == 0);
+}
+
+TEST_CASE("nr15: a DSS carrier (LTE and an NR SS block in one slice) is LTE, with the NR note, never NR") {
+    int lte_named = 0, notes = 0;
+    for (int s = 0; s < trials(4); s++) {
+        Rng rng(8500 + s);
+        LteParams lp;
+        lp.ms = kNrGenMs;
+        lp.nid2 = s % 3;
+        lp.nrb = 50;
+        lp.load = 0.3;
+        NrSsbParams np;
+        np.ms = kNrGenMs;
+        np.load = 0;
+        np.nid2 = (s + 1) % 3;
+        np.period_ms = 20;
+        np.t_burst_ms = 1 + (rng() % 8);
+        auto a = lte(lp, rng);
+        auto b = nr_ssb(np, rng);
+        shift(b, 100e3 * (static_cast<int>(rng() % 6) - 3) + 50e3, kFsGen);
+        for (size_t i = 0; i < a.size() && i < b.size(); i++) a[i] += b[i] * 0.7;
+        const Result r = run(front(a, 0, 15, 25, rng), start_with_burst(np.t_burst_ms, rng), true);
+        CHECK_FALSE(sigdet::lte::is_nr15(r));
+        lte_named += sigdet::lte::is_lte(r) ? 1 : 0;
+        notes += sigdet::lte::nr15_with_lte(r) ? 1 : 0;
+        CHECK((!sigdet::lte::nr15_with_lte(r) || sigdet::lte::is_lte(r)));
+    }
+    CHECK(lte_named == trials(4));
+    MESSAGE("DSS: LTE named " << lte_named << ", NR note " << notes);
+}
+
+TEST_CASE("nr15: the NR search leaves every LTE result as it was") {
+    static const int nrbs[6] = {6, 15, 25, 50, 75, 100};
+    for (int s = 0; s < trials(6); s++) {
+        Rng rng(8700 + s);
+        LteParams p;
+        p.ms = kGenMs;
+        p.nid2 = s % 3;
+        p.nrb = nrbs[s % 6];
+        p.load = (s % 5) * 0.25;
+        p.tdd = (s % 4) == 3;
+        const auto iq = front(lte(p, rng), ((s % 7) - 3) * 100e3 + (rng.uniform() * 2 - 1) * 6000, 3 + 17 * rng.uniform(), 25, rng);
+        const size_t st = rng() % 8000;
+        const Result a = run(iq, st, false);
+        const Result b = run(iq, st, true);
+        CHECK(same_lte(a, b));
+        CHECK(a.nr_done == 0);
+    }
+}
+
+/* On the air (700 MHz, v31) a confirming park placed an LTE carrier 3 subcarriers (45 kHz) off: a Zadoff-Chu
+ * alias that also lands on key A's symbol grid. An LTE centre is on the 100 kHz raster: of the moves within
+ * half the best, the one on it is the place. Here a copy of the cell 45 kHz up, as strong, makes that alias. */
+TEST_CASE("lte: a whole-subcarrier alias as strong as the cell does not move the centre off the raster") {
+    int named = 0;
+    for (int s = 0; s < trials(6); s++) {
+        Rng rng(4400 + 3 * s);
+        LteParams p;
+        p.ms = kGenMs;
+        p.nid2 = 0;
+        p.nrb = 25;
+        p.load = 0.3;
+        auto x = lte(p, rng);
+        auto y = x;
+        shift(y, 45e3, kFsGen);
+        for (size_t i = 0; i < x.size(); i++) x[i] = x[i] * 0.8 + y[i];
+        shift(x, (rng.uniform() * 2 - 1) * 1500, kFsGen);
+        const double ps = mean_power(fpga_to_192(x));
+        add_noise(x, ps / 100 * 16.0, rng);
+        const Result r = run(to_int8(fpga_to_192(x), 25, rng), rng() % 8000);
+        if (!sigdet::lte::is_lte(r)) continue;
+        named++;
+        CHECK(r.raster == 0);
+        CHECK(r.cfo_10hz <= 750);
+        CHECK(r.cfo_10hz >= -750);
+    }
+    CHECK(named >= trials(6) / 2);
+}
+
+TEST_CASE("nr15: the sync raster, the NR candidates and their two-park name") {
+    using namespace sigdet::ltecand;
+    /* N x 1200 kHz + 50 / 150 / 250 kHz below 3 GHz; the SS block inside the line's span */
+    const uint32_t lo = 1900000, hi = 2000000;
+    CHECK(nr_raster_ok(1620 * 1200 + 50, lo, hi));
+    CHECK(nr_raster_ok(1620 * 1200 + 150, lo, hi));
+    CHECK(nr_raster_ok(1620 * 1200 + 250, lo, hi));
+    CHECK_FALSE(nr_raster_ok(1620 * 1200 + 350, lo, hi));
+    CHECK_FALSE(nr_raster_ok(1620 * 1200 + 1150, lo, hi));
+    CHECK_FALSE(nr_raster_ok(1620 * 1200 + 70, lo, hi));
+    CHECK_FALSE(nr_raster_ok(1584 * 1200 + 50, lo, hi)); /* its SS block reaches below lo */
+    CHECK_FALSE(nr_raster_ok(2600 * 1200 + 50, 3000000, 3200000)); /* above 3 GHz: the 1.44 MHz raster, not built */
+    /* a park's SS block: adopted, pending; parks without one (half the parks at 20 ms) are no evidence against */
+    Table t{};
+    const uint32_t ss = 1620 * 1200 + 150;
+    const int i = adopt_nr(t, 0, ss);
+    REQUIRE(i == 0);
+    bool nn = false;
+    verdict_nr(t.c[i], NR_SEEN, 2, ss, 100, nn);
+    CHECK(t.c[i].state == PENDING);
+    CHECK(pick_due_nr(t, 101) == i);
+    verdict_nr(t.c[i], NR_NONE, 0, 0, 104, nn);
+    verdict_nr(t.c[i], NR_NONE, 0, 0, 108, nn);
+    CHECK(t.c[i].state == PENDING);
+    verdict_nr(t.c[i], NR_SEEN, 2, ss, 112, nn);
+    CHECK(t.c[i].state == NAMED);
+    CHECK(nn);
+    /* named: due again after kNrRefreshS, sooner after a park without it; kNrNamedMiss such parks drop it */
+    CHECK(pick_due_nr(t, 112 + kNrRefreshS - 1) == -1);
+    CHECK(pick_due_nr(t, 112 + kNrRefreshS) == i);
+    verdict_nr(t.c[i], NR_NONE, 0, 0, 140, nn);
+    CHECK(pick_due_nr(t, 140 + kNrRetryS) == i);
+    for (int k = 1; k < kNrNamedMiss; k++) verdict_nr(t.c[i], NR_NONE, 0, 0, 150 + k, nn);
+    CHECK(t.c[i].state == IDLE);
+    /* a pending one: another SS block once moves it, twice drops it; kNrPendMiss parks without drop it */
+    const int j = adopt_nr(t, 0, ss + 1200);
+    REQUIRE(j == 1);
+    verdict_nr(t.c[j], NR_SEEN, 1, ss + 1200, 200, nn);
+    verdict_nr(t.c[j], NR_SEEN, 0, ss + 1200, 204, nn);
+    CHECK(t.c[j].state == PENDING);
+    CHECK(t.c[j].root == 0);
+    verdict_nr(t.c[j], NR_SEEN, 1, ss + 1200, 208, nn);
+    CHECK(t.c[j].state == IDLE);
+    CHECK_FALSE(nn);
+    verdict_nr(t.c[j], NR_SEEN, 1, ss + 1200, 210, nn);
+    for (int k = 0; k < kNrPendMiss; k++) verdict_nr(t.c[j], NR_NONE, 0, 0, 212 + k, nn);
+    CHECK(t.c[j].state == IDLE);
+    /* an LTE PSS in a park on it: the carrier is LTE */
+    verdict_nr(t.c[j], NR_SEEN, 1, ss + 1200, 300, nn);
+    verdict_nr(t.c[j], NR_LTE, 0, 0, 304, nn);
+    CHECK(t.c[j].state == IDLE);
+    /* DSS: an LTE candidate pending or named within kDssKhz */
+    Table l{};
+    const int c = adopt(l, 0, ss + 5000);
+    CHECK_FALSE(lte_near(l, ss)); /* idle */
+    l.c[c].state = PENDING;
+    CHECK(lte_near(l, ss));
+    CHECK_FALSE(lte_near(l, ss + 5000 + kDssKhz + 100));
+    CHECK(t.c[0].slot != t.c[1].slot);
 }

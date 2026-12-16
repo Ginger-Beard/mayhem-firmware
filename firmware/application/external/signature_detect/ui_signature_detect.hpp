@@ -493,6 +493,11 @@ class SignatureDetectView : public View {
     bool lte_scan_turn_{false};  /* turns alternate: the sweep's candidates, a scan point */
     bool lte_scan_park_{false};  /* the park in progress is a scan point (no candidate yet) */
     uint8_t lte_park_rule_{0};   /* the park's line */
+    /* NR (15 kHz SCS) SS blocks on lines with nr=15 (sigdet_lte_cand.hpp verdict_nr): their own table */
+    sigdet::ltecand::Table nr_tab_{};
+    int8_t nr_cur_{-1};          /* the park in progress is on this NR candidate (-1 none) */
+    uint8_t nr_slot_{0};
+    uint32_t nr_parks_{0}, nr_key_{0}, nr_seen_{0}, nr_named_{0}, nr_dss_{0}, nr_offr_{0};
 #if SIGDET_DEBUG
     /* test builds: an LTE line's dump= (each park's capture to the card) */
     bool lte_dump_park_{false};
@@ -1024,7 +1029,9 @@ class SignatureDetectView : public View {
     void on_lte(const SignatureDetectLteMessage& message);
     void end_lte();
     void lte_dwell(uint8_t band);
-    void lte_row(const sigdet::lte::Result& r, uint32_t f_khz, uint32_t ms, const char* verdict);
+    void lte_row(const sigdet::lte::Result& r, uint32_t f_khz, uint32_t ms, const char* verdict, const char* nr_verdict = nullptr);
+    const char* nr_end();
+    void nr_dss_drop(uint32_t f_khz);
 #if SIGDET_DEBUG
     void lte_dump();
 #endif

@@ -282,9 +282,27 @@ LTE  LTE parks (HackRF Pro, up to 2 lines a class):
      energy spread over the 62, and again 5 ms later. Both keys on two parks
      (the same root) name "LTE" (class CELL) at the centre the PSS was found
      on; three parks without both drop it. Kept of the cell: the PSS root
-     index (one of three) only; no SSS, MIB, timing or cell identity. NR is
-     not named (no second key fits: its SS block sits anywhere on a 1.44 MHz
-     raster). One LTE row a park (measurements only).
+     index (one of three) only; no SSS, MIB, timing or cell identity. One LTE
+     row a park (measurements only).
+     nr=15 (default off): every park of the line also looks for an NR SS
+     block at 15 kHz SCS (bands below 3 GHz) when key A holds (~1 s more a
+     park): (B') the NR PSS (a length-127 m-sequence, one of three) at a
+     point 50 kHz off the park's 100 kHz raster within +-250 kHz, on the
+     subcarriers inside the 1.92 Msps passband (~95 of 127), its phase pattern
+     there and the other two's not, exactly on that point (not a subcarrier
+     beside it, within 4 kHz), and the symbol two later an SSS (BPSK on the
+     same subcarriers, spread over them, not the PSS again; never decoded).
+     The SS_REF must lie on the sync raster (N x 1200 kHz + 50 / 150 / 250
+     kHz) with the SS block inside lo..hi; no LTE PSS in the park, and no LTE
+     carrier pending or named within 9 MHz (a DSS carrier is LTE: its entry
+     then shows "+ NR SS block (DSS)"). Two parks with the same SS_REF and
+     PSS index name "NR" (class CELL) at the SS_REF. An SS burst every 20 ms
+     is in the 10.33 ms capture about half the time: a park without it is no
+     evidence against (5 such parks drop a pending one, 6 a named one; a
+     named one is parked again every 20 s). Not named: SS blocks off the
+     sync raster (non-standalone / secondary cells may sit anywhere on the
+     channel raster), NR at 30 kHz SCS, NR above 3 GHz. Kept: the PSS index
+     and that it is 15 kHz; no SSS sequence, PBCH, MIB or cell identity.
 WLAN Wi-Fi OFDM parks (HackRF Pro, up to 3 lines a class):
        WLAN,f=2437,ms=200,every=15
      f the 20 MHz channel's centre (MHz), ms 50..1000 (200), every 5..50 s

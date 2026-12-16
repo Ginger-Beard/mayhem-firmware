@@ -98,11 +98,51 @@ struct Result {
     int16_t cfo_a_hz{0};    /* key A's fold phase as an offset, modulo 15 kHz (+-7.5 kHz) */
     uint16_t pad2{0};
     uint32_t cycles{0}; /* M4 cycles of the analysis */
+    /* NR at 15 kHz SCS (parks with the NR search asked for, after the LTE keys, when key A holds); kept of
+     * the cell: its PSS index (N_ID_2, one of three) and that the SS block is 15 kHz. No SSS sequence, PBCH,
+     * MIB, timing or identity: the SSS is only tested for being BPSK on the PSS's subcarriers. */
+    uint8_t nr_done{0};       /* the NR search ran */
+    uint8_t nr_key{0};        /* B': below (nr_pss .. nr_vis) and on the sync raster (nr_sc 0, |nr_cfo| small) */
+    uint8_t nr_root{kNoRoot}; /* N_ID_2 of the best NR PSS candidate */
+    int8_t nr_raster{0};      /* its SS_REF: the park's centre + 100 kHz x nr_raster + 50 kHz */
+    int8_t nr_sc{0};          /* its whole-subcarrier offset from that raster point (0: on it) */
+    uint8_t nr_vis{0};        /* PSS subcarriers inside the park's passband */
+    int16_t nr_cfo_10hz{0};   /* the found frequency less the raster point (+ 15 kHz x nr_sc), 10 Hz */
+    uint16_t nr_pss_milli{0}; /* the root's differential pattern on the visible PSS subcarriers, x 1000 */
+    uint16_t nr_other_milli{0}; /* the best other root's */
+    uint16_t nr_flat_milli{0};  /* the energy spread over the visible subcarriers */
+    uint16_t nr_sss_milli{0};   /* the symbol two later (the SSS), equalised by the PSS: BPSK coherence, x 1000 */
+    uint16_t nr_rep_milli{0};   /* that symbol's match to the PSS itself (a repeated symbol is no SSS) */
+    uint16_t nr_sflat_milli{0}; /* that symbol's energy spread over the visible subcarriers (a sparse symbol is no SSS) */
+    uint16_t nr_pmr_x10{0};     /* pass 1: the candidate's correlation peak / mean, x 10 */
+    uint8_t nr_cands{0};
+    uint8_t nr_pass{0};         /* the reported candidate passed the pattern / SSS tests (nr_key: and on the raster) */
 };
 
 /* LTE is named on both keys and a whole capture. */
 inline bool is_lte(const Result& r) {
     return r.drops == 0 && r.samples && r.key_a && r.key_b && r.root < 3; /* root 3: a mirrored 25 (diagnostic) */
+}
+
+/* NR (15 kHz SCS) keys B' (sigdet_lte.hpp's NR pass; host tested in sigdet_lte_test.cpp) */
+constexpr uint16_t kNrPssMilli = 600;   /* the PSS's differential pattern on the visible subcarriers */
+constexpr uint16_t kNrOtherX10 = 20;    /* 2 x the best other root's */
+constexpr uint16_t kNrFlatMilli = 250;  /* the energy spread over them */
+constexpr uint16_t kNrSssMilli = 500;   /* the SSS symbol's BPSK coherence on them */
+constexpr uint16_t kNrRepMilli = 500;   /* at most: that symbol's match to the PSS (a repeat) */
+constexpr uint16_t kNrSflatMilli = 400; /* that symbol's energy spread (>= ~38 subcarriers: a few data subcarriers' QPSK
+                                         * line up as BPSK by chance) */
+constexpr uint8_t kNrVisMin = 60;       /* PSS subcarriers inside the passband, at least */
+constexpr int16_t kNrCfoMax10Hz = 400;  /* on the raster: within 4 kHz of the raster point (the receiver's error) */
+
+/* An NR park result: B' with key A, no LTE PSS in the same park (LTE and NR exclude each other; a DSS carrier
+ * shows the LTE PSS and is LTE), a whole capture. The M0 then checks the SS_REF against the sync raster. */
+inline bool is_nr15(const Result& r) {
+    return r.drops == 0 && r.samples && r.key_a && !r.key_b && r.nr_done && r.nr_key && r.nr_root < 3;
+}
+/* The NR keys held but the park also found an LTE PSS: the DSS note on an LTE result, never an NR name. */
+inline bool nr15_with_lte(const Result& r) {
+    return r.drops == 0 && r.samples && r.key_a && r.key_b && r.nr_done && r.nr_key && r.nr_root < 3;
 }
 
 }  // namespace lte
