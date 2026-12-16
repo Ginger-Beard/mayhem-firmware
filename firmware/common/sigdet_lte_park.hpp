@@ -116,7 +116,7 @@ struct Result {
     uint16_t nr_sflat_milli{0}; /* that symbol's energy spread over the visible subcarriers (a sparse symbol is no SSS) */
     uint16_t nr_pmr_x10{0};     /* pass 1: the candidate's correlation peak / mean, x 10 */
     uint8_t nr_cands{0};
-    uint8_t nr_pass{0};
+    uint8_t nr_pass{0};         /* the reported candidate passed the pattern / SSS tests (nr_key: and on the raster) */
     /* NR at 30 kHz SCS (FLAG_NR30 parks: the park centred on a sync raster point; the nr_ fields above are then
      * the 30 kHz search's, nr_raster 0): key A' from the stored capture (lag 64, the 30 kHz slot's 14 CP windows) */
     uint8_t nr_scs{0};          /* 15 or 30: which search filled the nr_ fields (0: none) */
@@ -126,7 +126,7 @@ struct Result {
     uint16_t a30_cp_milli{0};
     uint16_t a30_pk_x10{0};
     int16_t a30_cfo_hz{0};      /* A' fold phase as an offset modulo 30 kHz */
-    uint16_t a30_pad2{0};         /* the reported candidate passed the pattern / SSS tests (nr_key: and on the raster) */
+    uint16_t a30_pad2{0};
 };
 
 /* LTE is named on both keys and a whole capture. */
@@ -157,12 +157,13 @@ constexpr uint8_t kN3VisMin = 40;
 inline bool is_nr15(const Result& r) {
     return r.drops == 0 && r.samples && r.key_a && !r.key_b && r.nr_done && r.nr_scs == 15 && r.nr_key && r.nr_root < 3;
 }
-/* The NR keys held but the park also found an LTE PSS: the DSS note on an LTE result, never an NR name. */
+/* NR at 30 kHz SCS: A' (the 30 kHz CP), B' at the park's centre, no LTE PSS, a whole capture. */
 inline bool is_nr30(const Result& r) {
     return r.drops == 0 && r.samples && r.a30_key && !r.key_b && r.nr_done && r.nr_scs == 30 && r.nr_key && r.nr_root < 3;
 }
+/* The NR (15 kHz) keys held but the park also found an LTE PSS: the DSS note on an LTE result, never an NR name. */
 inline bool nr15_with_lte(const Result& r) {
-    return r.drops == 0 && r.samples && r.key_a && r.key_b && r.nr_done && r.nr_key && r.nr_root < 3;
+    return r.drops == 0 && r.samples && r.key_a && r.key_b && r.nr_done && r.nr_scs == 15 && r.nr_key && r.nr_root < 3;
 }
 
 }  // namespace lte

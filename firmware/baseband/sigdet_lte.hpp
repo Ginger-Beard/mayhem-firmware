@@ -1029,15 +1029,21 @@ class Analyser {
     static constexpr uint16_t kN3W0[kN3Win] = {64, 134, 202, 271, 339, 408, 476, 545, 613, 682, 750, 819, 887, 956};
     static constexpr uint8_t kN3WL[kN3Win] = {6, 4, 5, 4, 5, 4, 5, 4, 5, 4, 5, 4, 5, 4};
 
+    /* the fold_ array holds floats here (memcpy, as key_a: no int32 / float aliasing) */
+    float n3_get(size_t i) const {
+        float v;
+        std::memcpy(&v, &fold_[i], sizeof(float));
+        return v;
+    }
+    void n3_put(size_t i, float v) { std::memcpy(&fold_[i], &v, sizeof(float)); }
     void n3_fold() {
-        float* F = reinterpret_cast<float*>(fold_);
-        for (size_t i = 0; i < 2 * kSlot; i++) F[i] = 0.0f;
+        for (size_t i = 0; i < 2 * kSlot; i++) n3_put(i, 0.0f);
         float e = 0.0f;
         uint32_t ph = kN3Sym % kSlot;
         for (size_t n = kN3Sym; n < kCapture; n++) {
             const cpx a = y(n), b = y(n - kN3Sym);
-            F[2 * ph] += a.re * b.re + a.im * b.im;
-            F[2 * ph + 1] += a.im * b.re - a.re * b.im;
+            n3_put(2 * ph, n3_get(2 * ph) + a.re * b.re + a.im * b.im);
+            n3_put(2 * ph + 1, n3_get(2 * ph + 1) + a.im * b.re - a.re * b.im);
             e += ms::cmag2(a);
             if (++ph == kSlot) ph = 0;
         }
@@ -1045,17 +1051,16 @@ class Analyser {
         /* prefix sums in place */
         float re = 0.0f, im = 0.0f;
         for (size_t i = 0; i < kSlot; i++) {
-            re += F[2 * i];
-            im += F[2 * i + 1];
-            F[2 * i] = re;
-            F[2 * i + 1] = im;
+            re += n3_get(2 * i);
+            im += n3_get(2 * i + 1);
+            n3_put(2 * i, re);
+            n3_put(2 * i + 1, im);
         }
     }
     cpx n3_win(uint32_t a, uint32_t len) const {
-        const float* F = reinterpret_cast<const float*>(fold_);
         a %= kSlot;
         const uint32_t e = a + len;
-        auto at = [&](uint32_t i) { return i ? cpx{F[2 * (i - 1)], F[2 * (i - 1) + 1]} : cpx{0.0f, 0.0f}; };
+        auto at = [&](uint32_t i) { return i ? cpx{n3_get(2 * (i - 1)), n3_get(2 * (i - 1) + 1)} : cpx{0.0f, 0.0f}; };
         if (e <= kSlot) return ms::csub(at(e), at(a));
         return ms::cadd(ms::csub(at(kSlot), at(a)), at(e - kSlot));
     }

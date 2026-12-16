@@ -5285,7 +5285,7 @@ void SignatureDetectView::end_lte() {
         }
         row = true;
     }
-    /* NR (nr=15 lines): the verdict on the NR candidate parked or found */
+    /* NR (nr=15 / nr=30 lines): the verdict on the NR candidate parked or found */
     const char* nr_verdict = row ? nr_end() : nullptr;
     if (row) {
         if (lte_done_)
@@ -5321,7 +5321,7 @@ void SignatureDetectView::nr_dss_drop(uint32_t f_khz) {
     }
 }
 
-/* An LTE park of an nr=15 line is over (lte_res_, lte_f_khz_, nr_cur_): the NR outcome on the NR candidate
+/* An LTE park of an nr=15 / nr=30 line is over (lte_res_, lte_f_khz_, nr_cur_): the NR outcome on the NR candidate
  * parked (nr_cur_) or on the one the SS block found belongs to; the name on the list. Returns the row's NR
  * verdict, nullptr when the line has no nr=. */
 const char* SignatureDetectView::nr_end() {
@@ -5365,8 +5365,10 @@ const char* SignatureDetectView::nr_end() {
     /* an SS block another live candidate holds: the evidence is that one's (never two names for one SS_REF);
      * the candidate parked, if another, had no SS block of its own in this park */
     int holder = -1;
+    /* lines of the same SCS only (an nr=15 and an nr=30 line over one span keep their own candidates) */
+    auto same_kind = [&](uint8_t rr) { return rr < cls.nlte && cls.lte[rr].nr == rule.nr; };
     for (size_t q = 0; seen && q < nr_tab_.n; q++)
-        if (nr_tab_.c[q].state != sigdet::ltecand::IDLE && nr_tab_.c[q].f_khz == ss && (holder < 0 || static_cast<int>(q) == nr_cur_)) holder = static_cast<int>(q);
+        if (nr_tab_.c[q].state != sigdet::ltecand::IDLE && nr_tab_.c[q].f_khz == ss && same_kind(nr_tab_.c[q].rule) && (holder < 0 || static_cast<int>(q) == nr_cur_)) holder = static_cast<int>(q);
     if (cur_ok && holder >= 0 && holder != nr_cur_) {
         bool nn = false;
         sigdet::ltecand::Cand& o = nr_tab_.c[nr_cur_];
@@ -5380,7 +5382,7 @@ const char* SignatureDetectView::nr_end() {
     } else if (cur_ok) {
         k = nr_cur_;
     } else if (seen) {
-        k = holder >= 0 ? holder : sigdet::ltecand::adopt_nr(nr_tab_, lte_park_rule_, ss);
+        k = holder >= 0 ? holder : sigdet::ltecand::adopt_nr(nr_tab_, lte_park_rule_, ss, same_kind);
     }
     const char* v = dss ? "dss" : (keys && !raster ? "off-raster" : (seen ? "seen" : "-"));
     if (k < 0) return v;

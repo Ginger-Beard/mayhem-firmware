@@ -357,12 +357,13 @@ inline bool lte_near(const Table& lte, uint32_t f_khz) {
     return false;
 }
 
-/* The NR candidate at ss_khz (exactly, any line's: one candidate an SS_REF), else a new IDLE one there (full:
+/* The NR candidate at ss_khz (exactly, any line's of the same SCS, same_kind(rule): one candidate an SS_REF), else a new IDLE one there (full:
  * in place of the IDLE one parked longest ago; none IDLE: -1). */
-inline int adopt_nr(Table& t, uint8_t r, uint32_t ss_khz) {
+template <typename SameKind>
+inline int adopt_nr(Table& t, uint8_t r, uint32_t ss_khz, SameKind same_kind) {
     int idle = -1;
     for (size_t i = 0; i < t.n; i++) {
-        if (t.c[i].f_khz != ss_khz) continue;
+        if (t.c[i].f_khz != ss_khz || !same_kind(t.c[i].rule)) continue;
         if (t.c[i].state != IDLE) return static_cast<int>(i); /* a live one first */
         if (idle < 0) idle = static_cast<int>(i);
     }
@@ -449,6 +450,14 @@ inline uint8_t verdict_nr(Cand& c, uint8_t seen, uint8_t root, uint32_t ss_khz, 
     return c.state;
 }
 
+}  // namespace ltecand
+}  // namespace sigdet
+
+namespace sigdet {
+namespace ltecand {
+inline int adopt_nr(Table& t, uint8_t r, uint32_t ss_khz) {
+    return adopt_nr(t, r, ss_khz, [](uint8_t) { return true; });
+}
 }  // namespace ltecand
 }  // namespace sigdet
 
