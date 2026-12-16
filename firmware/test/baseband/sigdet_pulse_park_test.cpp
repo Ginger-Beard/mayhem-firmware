@@ -248,3 +248,25 @@ TEST_CASE("pulse: a radar train gives its PRI and width; noise, a gated carrier 
         MESSAGE("DME on CW: X " << res.dme_x << " of 330");
     }
 }
+
+TEST_CASE("pulse: noise-like bursts (OFDM) never give a PRI longer than the park or of 0 us") {
+    /* Bursts whose envelope fluctuates (an OFDM frame, ~400 us, Rayleigh
+     * amplitude): a fragment's half-amplitude leading edge can lie before the
+     * previous fragment's, and that interval must not wrap to ~2^30 us. */
+    Rng r{11};
+    Scene sc(200000);
+    for (double t0 = 1000; t0 < 199000; t0 += 5000.0) {
+        for (double t = t0; t < t0 + 400; t += 0.05) {
+            const double amp = 14.0 * std::abs(cplx{r.normal(1.0), r.normal(1.0)});
+            sc.pulse(t, 0.05, amp);
+        }
+    }
+    const auto res = run(sc.render(r, 4));
+    MESSAGE("OFDM-like bursts: pulses " << res.pulses << " kept " << res.kept << " pri " << res.pri_us[0] << "x" << res.pri_n[0] << " / "
+                                        << res.pri_us[1] << "x" << res.pri_n[1] << " / " << res.pri_us[2] << "x" << res.pri_n[2]);
+    CHECK(res.pulses > 40);
+    for (int k = 0; k < 3; k++) {
+        CHECK(res.pri_us[k] <= 200000);
+        if (res.pri_n[k]) CHECK(res.pri_us[k] >= 40);
+    }
+}

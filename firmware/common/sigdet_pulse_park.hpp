@@ -408,13 +408,16 @@ class Analyser {
     }
 
     /* The three commonest intervals between successive kept pulses of 40 us
-     * or more, grouped within 2 us of the first of each group. */
+     * or more, grouped within 2 us of the first of each group. A pulse's
+     * half-amplitude leading edge can lie before the previous pulse's (the
+     * fragments of a burst whose envelope fluctuates, OFDM): that interval
+     * is negative and is skipped (it wrapped to ~2^30 us before). */
     void pri() {
         const size_t k = res_.kept;
         for (size_t i = 0; i + 1 < k; i++) {
-            const uint32_t d = keep_[i + 1] - keep_[i];
+            const int32_t d = static_cast<int32_t>(keep_[i + 1] - keep_[i]);
             if (d < 160) continue;
-            const uint32_t us = (d + 2) / 4;
+            const uint32_t us = (static_cast<uint32_t>(d) + 2) / 4;
             int slot = -1;
             for (int j = 0; j < kPriSlots && slot < 0; j++)
                 if (pri_n_[j] && (us + 2 >= pri_us_[j] && us <= pri_us_[j] + 2)) slot = j;
