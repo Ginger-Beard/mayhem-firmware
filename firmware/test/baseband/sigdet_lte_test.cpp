@@ -918,7 +918,7 @@ TEST_CASE("nr30: the 30 kHz search leaves every LTE result as it was") {
         LteParams p;
         p.ms = kGenMs;
         p.nid2 = s % 3;
-        p.nrb = 25 + 25 * s;
+        p.nrb = 25 + 25 * (s % 3); /* 25, 50, 75 (SIGDET_LTE_LONG=1 runs s to 29) */
         p.load = 0.3;
         const auto iq = front(lte(p, rng), ((s % 7) - 3) * 100e3, 12, 25, rng);
         const size_t st = rng() % 8000;
