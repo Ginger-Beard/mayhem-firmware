@@ -54,6 +54,9 @@ constexpr uint32_t kHeldKhz = 450;    /* ... and this close to one whose PSS was
 constexpr int16_t kOccCdb = 800;      /* occupied: 8 dB over the band's floor */
 constexpr uint8_t kUnseenDrop = 6;    /* dwells without it before an unnamed candidate goes */
 constexpr uint32_t kRefreshS = 40;    /* a named carrier is parked again within this (a listed entry lasts 60 s) */
+constexpr uint32_t kAliasKhz = 950;   /* a PSS alias lies within 60 subcarriers (900 kHz) of its carrier, its place rounded to
+                                       * the park's 100 kHz grid; two LTE carriers are never this close (the narrowest
+                                       * occupies 1.08 MHz) */
 constexpr size_t kMaxPer = 9;         /* centres a run gives at most */
 
 enum State : uint8_t {
@@ -266,6 +269,22 @@ inline int adopt(Table& t, uint8_t r, uint32_t located_khz) {
     c.slot = slot;
     if (t.cursor >= t.n) t.cursor = 0;
     return at;
+}
+
+/* A park on candidate i found an LTE PSS (root) at f_khz that another candidate already named holds: the same
+ * carrier (within 100 kHz), or a Zadoff-Chu alias of it (the same root within kAliasKhz: the analyser's refinement
+ * finds the carrier itself when it is on the park's symbol grid; this covers the parks where it is not). Candidate
+ * i then only follows it, never a second name. What this can cost: nothing real (two LTE carriers' centres are at
+ * least 1.08 MHz apart); but an alias named first (in no park on the carrier's symbol grid) would keep the
+ * carrier's own name away until the alias's refresh parks find the carrier. */
+inline bool named_elsewhere(const Table& t, int i, uint8_t root, uint32_t f_khz) {
+    for (size_t k = 0; k < t.n; k++) {
+        const Cand& c = t.c[k];
+        if (static_cast<int>(k) == i || c.state != NAMED) continue;
+        const uint32_t d = dist(c.f_khz, f_khz);
+        if (d <= 100 || (c.root == root && d <= kAliasKhz)) return true;
+    }
+    return false;
 }
 
 /* A park's verdict on candidate i: lte (both keys), its root and where the PSS was (located_khz). Returns

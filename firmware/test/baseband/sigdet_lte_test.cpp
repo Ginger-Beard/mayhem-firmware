@@ -604,6 +604,105 @@ TEST_CASE("lte: a whole-subcarrier alias as strong as the cell does not move the
     CHECK(named >= trials(6) / 2);
 }
 
+/* On the air (v33) a scan park 0.7 MHz above a named carrier found the carrier's PSS root 37 subcarriers
+ * (555 kHz) above it, 45 kHz off the raster, and a park 0.6 MHz above agreed: a second "LTE" at the wrong
+ * frequency. The root's sequence moved by d subcarriers matches itself moved in time by (u d mod 63) / 63 of
+ * a symbol: roots 29 / 34 at d = +-37 (u d = -+2 mod 63: 4 samples, inside the cyclic prefix), root 25 at
+ * d = +-33, +-40, +-47, +-53 among others; the pattern test, normalised by the window's own energy, passes on
+ * the ~10..30 subcarriers still in common while the carrier's own PSS lies outside the park's +-300 kHz search.
+ * Here the M0's sequence (a scan park, adopt, the parks on the pending place, verdict) beside a carrier at
+ * 2000.0 MHz, every root, the carrier 0.6..0.9 MHz from the scan park on either side: named at the carrier
+ * or not at all, never elsewhere. */
+TEST_CASE("lte: parks beside a carrier (its Zadoff-Chu aliases in the park): named at the carrier or not at all") {
+    using namespace sigdet::ltecand;
+    constexpr uint32_t kCarrier = 2000000; /* kHz */
+    static const int offs[4] = {-900, -600, 700, 800}; /* the carrier from the scan park (kHz) */
+    int right = 0, wrong = 0, alias_first = 0, n = 0;
+    for (int s = 0; s < trials(24); s++) {
+        Rng rng(4700 + s);
+        LteParams p;
+        p.ms = kGenMs;
+        p.nid2 = s % 3;
+        p.nrb = (s / 3) % 2 ? 50 : 25;
+        p.load = (s / 6) % 2 ? 0.5 : 0.1;
+        auto x = lte(p, rng);
+        const int off = offs[(s / 12 + s) % 4];
+        const double err = (rng.uniform() * 2 - 1) * 1500;
+        auto park = [&](uint32_t centre) {
+            return run(front(x, (static_cast<double>(kCarrier) - static_cast<double>(centre)) * 1e3 + err, 20, 25, rng), rng() % 8000);
+        };
+        Table t{};
+        uint32_t centre = static_cast<uint32_t>(static_cast<int32_t>(kCarrier) - off);
+        Result r = park(centre);
+        n++;
+        if (!sigdet::lte::is_lte(r)) continue;
+        uint32_t at = static_cast<uint32_t>(static_cast<int32_t>(centre) + 100 * r.raster);
+        if (at != kCarrier) alias_first++;
+        const int k = adopt(t, 0, at);
+        REQUIRE(k == 0);
+        bool nn = false;
+        uint32_t now = 100;
+        verdict(t.c[k], true, r.root, at, now, nn);
+        for (int q = 0; q < 4 && t.c[k].state == PENDING; q++) {
+            REQUIRE(pick_due(t, ++now) == k);
+            centre = t.c[k].f_khz;
+            r = park(centre);
+            at = static_cast<uint32_t>(static_cast<int32_t>(centre) + 100 * r.raster);
+            verdict(t.c[k], sigdet::lte::is_lte(r), r.root, at, now, nn);
+        }
+        if (t.c[k].state != NAMED) continue;
+        CHECK(t.c[k].root == p.nid2);
+        if (t.c[k].f_khz == kCarrier) {
+            right++;
+        } else {
+            wrong++;
+            MESSAGE("named off the carrier: seed " << s << " root " << p.nid2 << " park " << off << " kHz away, named " << static_cast<int32_t>(t.c[k].f_khz - kCarrier) << " kHz from it");
+        }
+    }
+    MESSAGE("beside a carrier: " << right << " named at it, " << wrong << " elsewhere, of " << n << " (" << alias_first << " first parks placed elsewhere)");
+    CHECK(wrong == 0);
+    CHECK(right >= n / 2);
+}
+
+/* The naming rule's raster: a result 45 kHz off the 100 kHz raster (the alias above) names nothing. */
+TEST_CASE("lte: a centre off the 100 kHz raster is not named") {
+    Result r;
+    r.samples = 96000;
+    r.key_a = 1;
+    r.key_b = 1;
+    r.root = 2;
+    r.cfo_10hz = -4514;
+    CHECK_FALSE(sigdet::lte::is_lte(r));
+    r.cfo_10hz = 500; /* 5 kHz: a 13-subcarrier alias's place (the next park's search reaches the carrier) */
+    CHECK(sigdet::lte::is_lte(r));
+    r.cfo_10hz = -sigdet::lte::kRasterTol10Hz;
+    CHECK(sigdet::lte::is_lte(r));
+    r.cfo_10hz = sigdet::lte::kRasterTol10Hz + 1;
+    CHECK_FALSE(sigdet::lte::is_lte(r));
+}
+
+/* A park that finds a PSS another candidate's named carrier holds: within 100 kHz (any root) the same carrier;
+ * the same root within kAliasKhz (60 subcarriers, rounded to the park's grid) its alias; never a second name. */
+TEST_CASE("lte: a PSS within an alias's reach of a named carrier with its root is that carrier's") {
+    using namespace sigdet::ltecand;
+    Table t{};
+    const uint32_t f[2] = {2000000, 2010000};
+    merge(t, 0, f, 2);
+    REQUIRE(t.n == 2);
+    bool nn = false;
+    verdict(t.c[0], true, 2, 2000000, 10, nn);
+    verdict(t.c[0], true, 2, 2000000, 14, nn);
+    REQUIRE(t.c[0].state == NAMED);
+    CHECK(named_elsewhere(t, 1, 2, 2000600)); /* 37 subcarriers, on the park's grid */
+    CHECK(named_elsewhere(t, 1, 2, 1999100)); /* 60 */
+    CHECK(named_elsewhere(t, 1, 0, 2000100)); /* the same carrier, whatever the root */
+    CHECK_FALSE(named_elsewhere(t, 1, 1, 2000600)); /* another root: not an alias of it */
+    CHECK_FALSE(named_elsewhere(t, 1, 2, 2001100)); /* farther than any alias: another carrier */
+    CHECK_FALSE(named_elsewhere(t, 0, 2, 2000600)); /* the named candidate itself */
+    t.c[0].state = PENDING;
+    CHECK_FALSE(named_elsewhere(t, 1, 2, 2000600)); /* only a named one holds its aliases */
+}
+
 TEST_CASE("nr15: the sync raster, the NR candidates and their two-park name") {
     using namespace sigdet::ltecand;
     /* N x 1200 kHz + 50 / 150 / 250 kHz below 3 GHz; the SS block inside the line's span */

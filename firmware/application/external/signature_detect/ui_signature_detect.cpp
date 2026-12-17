@@ -5233,10 +5233,8 @@ void SignatureDetectView::end_lte() {
         const bool lte = lte_done_ && sigdet::lte::is_lte(r);
         if (lte) lte_both_++;
         const uint32_t located = static_cast<uint32_t>(static_cast<int32_t>(lte_f_khz_) + 100 * r.raster);
-        /* the same carrier already named under another candidate: this one only follows it */
-        bool dup = false;
-        for (size_t k = 0; lte && k < lte_tab_.n; k++)
-            dup = dup || (static_cast<int>(k) != i && lte_tab_.c[k].state == sigdet::ltecand::NAMED && sigdet::ltecand::dist(lte_tab_.c[k].f_khz, located) <= 100);
+        /* the same carrier (or a Zadoff-Chu alias of it) already named under another candidate: this one only follows it */
+        const bool dup = lte && sigdet::ltecand::named_elsewhere(lte_tab_, i, r.root, located);
         bool named_now = false;
         const bool was_named = c.state == sigdet::ltecand::NAMED;
         const uint8_t st = sigdet::ltecand::verdict(c, lte && !dup, r.root, located, now_s(), named_now);

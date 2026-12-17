@@ -70,6 +70,8 @@ constexpr uint16_t kPss1Milli = 600;    /* B: the root's phase pattern at the pe
 constexpr uint16_t kPss2Milli = 500;    /* B: and 5 ms away */
 constexpr uint16_t kOtherX10 = 20;      /* B: the root's pattern 2 x the best other root's */
 constexpr uint16_t kFlatMilli = 250;    /* B: the energy spread over the 62 subcarriers (1: flat, 1/62: one) */
+constexpr int16_t kRasterTol10Hz = 750; /* named: the centre within 7.5 kHz of the 100 kHz raster (the analyser's own
+                                         * "on the raster"; the receiver's error is far less) */
 
 struct Result {
     uint32_t samples{0};   /* the park's */
@@ -85,8 +87,8 @@ struct Result {
     uint8_t key_b{0};
     uint8_t root{kNoRoot}; /* N_ID_2 (0, 1, 2 = ZC roots 25, 29, 34) of the best PSS candidate; 3: root 38, i.e. a
                             * root 25 seen through a mirrored spectrum (a receiver fault, never named) */
-    int8_t raster{0};      /* its centre: the park's centre + raster x 100 kHz */
-    int16_t cfo_10hz{0};   /* that candidate's offset from its raster centre, 10 Hz units (+-50 kHz: the receiver's and the cell's error) */
+    int8_t raster{0};      /* its centre: the park's centre + raster x 100 kHz (-10..10: the refinement reaches past the search) */
+    int16_t cfo_10hz{0};   /* that candidate's offset from its raster centre, 10 Hz units (+-50 kHz; a carrier's: the receiver's and the cell's error) */
     uint16_t pmr1_x10{0};  /* pass 1: its correlation peak / mean, x 10 */
     uint16_t pss1_milli{0}; /* differential match of its root at the peak, x 1000 */
     uint16_t pss2_milli{0}; /* the same 5 ms away */
@@ -129,9 +131,13 @@ struct Result {
     uint16_t a30_pad2{0};
 };
 
-/* LTE is named on both keys and a whole capture. */
+/* LTE is named on both keys, a whole capture and a centre on the 100 kHz raster (every E-UTRA band's channel
+ * raster, 36.101 5.7.2): a Zadoff-Chu alias d whole subcarriers off a carrier (15 kHz d) lies 10..50 kHz off it
+ * unless d = 0 or +-7 mod 20 (0 or 5 kHz off: left to the analyser's refinement, which looks for the carrier
+ * itself, and to the M0's rule that a named carrier holds its aliases, sigdet_lte_cand.hpp named_elsewhere). */
 inline bool is_lte(const Result& r) {
-    return r.drops == 0 && r.samples && r.key_a && r.key_b && r.root < 3; /* root 3: a mirrored 25 (diagnostic) */
+    return r.drops == 0 && r.samples && r.key_a && r.key_b && r.root < 3 && /* root 3: a mirrored 25 (diagnostic) */
+           r.cfo_10hz <= kRasterTol10Hz && r.cfo_10hz >= -kRasterTol10Hz;
 }
 
 /* NR (15 kHz SCS) keys B' (sigdet_lte.hpp's NR pass; host tested in sigdet_lte_test.cpp) */

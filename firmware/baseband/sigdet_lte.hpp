@@ -40,7 +40,9 @@
  *  - pass 2, one candidate a step (the kMaxCands highest peak / mean): the
  *    peak at the full rate with a fine frequency search (+-7.5 kHz in
  *    1.25 kHz), the window's FFT128 there and 5 ms away, the roots' phase
- *    patterns on the 62 subcarriers.
+ *    patterns on the 62 subcarriers;
+ *  - both keys: the refinement, one whole-subcarrier move a step (121): where
+ *    the PSS really is when the one found is a Zadoff-Chu alias (refine()).
  * Memory ~62 KB (capture 39,680, fold 7,680, templates 12,288, work 3 KB).
  * Cycles (estimated; measured on the device in Result::cycles): pass 1
  * ~0.3 M a block, ~45 M in all; pass 2 ~0.2 M a candidate. */
@@ -707,12 +709,25 @@ class Analyser {
         res_.key_b = pass ? 1 : 0;
     }
     /* A Zadoff-Chu sequence moved by whole subcarriers matches a time-moved copy of itself, so the pattern
-     * test can pass at a hypothesis some subcarriers off the carrier's centre. Where the PSS is: of the whole-
-     * subcarrier moves of the passing peak's frequency within the search (+-kAliasSc), the one with the
-     * highest correlation at a window start within +-70 samples that lies on key A's symbol grid (an alias
-     * is the sequence moved in time: its window is off the real symbols). One move a step; the root is
-     * unchanged; only when key A holds. */
-    static constexpr int kAliasSc = 22; /* +-330 kHz */
+     * test can pass at a hypothesis some subcarriers off the carrier's centre. The PSS's sequence (length 63,
+     * root u) moved by d subcarriers matches it moved in time by m / 63 of a symbol, m = u d mod 63 (|m| <
+     * 32): where m is small the window stays inside the cyclic prefix and the alias passes on the 62 - |d|
+     * subcarriers that still overlap. The pattern test is normalised by the window's own energy, so the
+     * subcarriers that do not overlap (the PSS's guard, an idle cell's empty ones) barely count: with the
+     * carrier's own PSS outside the park's search, an alias with ~10 subcarriers in common is found and
+     * named by two parks (host: roots 29 / 34 at d = +-37 (m = -+2, 45 kHz off the raster) and +-50, root 25
+     * at d = +-33, +-40, +-47, +-53; d = +-13 and +-20 lie within a park's search of the carrier).
+     * Where the PSS is: of the whole-subcarrier moves of the passing peak's frequency (+-kAliasSc: every d with
+     * any overlap, the moved centre inside +-kAliasEdgeHz), the one with the highest correlation at a window
+     * start within +-70 samples that lies on key A's symbol grid (an alias is the sequence moved in time: its
+     * window is off the real symbols; the carrier's own PSS, even partly outside the passband, holds every
+     * subcarrier the alias holds, at the right time). One move a step; the root is unchanged; only when key A
+     * holds. A park confirming a candidate is centred within 50 kHz of it: a carrier up to 60 subcarriers
+     * (900 kHz) away is in reach. */
+    static constexpr int kAliasSc = 60;                 /* +-900 kHz */
+    static constexpr float kAliasEdgeHz = 950000.0f;    /* a move beyond the 960 kHz Nyquist is another one 1.92 MHz away */
+    static constexpr int kRefRasterMax = 10;            /* the refined centre: the park's +-10 x 100 kHz */
+    static_assert(kAliasEdgeHz < 0.5f * kSampleRate, "the moves stay inside the capture's band");
     /* A window start on key A's symbol grid: the useful part of one of the slot's seven symbols (+-2). */
     bool on_grid(int32_t t) const {
         for (int l = 0; l < 7; l++) {
@@ -726,7 +741,7 @@ class Analyser {
     void refine(int d) {
         const float f = win_f_ + 15000.0f * static_cast<float>(d);
         ref_v_[d + kAliasSc] = -1.0f;
-        if (f > 330000.0f || f < -330000.0f) return;
+        if (f > kAliasEdgeHz || f < -kAliasEdgeHz) return;
         make_q(res_.root, f, q_);
         for (int32_t t = win_t_ - 70; t <= win_t_ + 70; t++) {
             if (!on_grid(t)) continue; /* an alias's window is off the real symbol (key A holds: the grid is real) */
@@ -740,9 +755,9 @@ class Analyser {
     }
     /* An LTE carrier's centre is on the 100 kHz raster (to within the receiver's error, far under 7.5 kHz): the
      * place is the move with the highest correlation among those within 7.5 kHz of a raster point that reach
-     * half the best move's. An alias 3 subcarriers off (45 kHz, seen on the air beside the true centre) is
-     * never on it; none on it: the best move, as before. A move of 7 or 13 subcarriers lands 5 kHz from a
-     * raster point: as before, the correlation decides. */
+     * half the best move's. An alias 37 subcarriers off (45 kHz from a raster point, seen on the air) is never
+     * on it; none on it: the best move, as before (is_lte then names nothing). A move of 7 or 13 subcarriers
+     * lands 5 kHz from a raster point, one of 20 or 40 on one: as before, the correlation decides. */
     void finish_refine() {
         if (ref_best_ <= 0.0f) return;
         float pick_v = 0.5f * ref_best_;
@@ -757,7 +772,7 @@ class Analyser {
         }
         /* the raster centre nearest the PSS (|offset| < 50 kHz: the receiver's error is far less) */
         const int k = ms::iround(ref_f_ / 100000.0f);
-        res_.raster = static_cast<int8_t>(k < -kRasterMax - 1 ? -kRasterMax - 1 : (k > kRasterMax + 1 ? kRasterMax + 1 : k));
+        res_.raster = static_cast<int8_t>(k < -kRefRasterMax ? -kRefRasterMax : (k > kRefRasterMax ? kRefRasterMax : k));
         res_.cfo_10hz = static_cast<int16_t>(ms::iround((ref_f_ - 100000.0f * static_cast<float>(res_.raster)) / 10.0f));
     }
 
