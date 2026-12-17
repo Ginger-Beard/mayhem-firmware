@@ -347,6 +347,12 @@ constexpr uint8_t kNrNamedMiss = 6;   /* ... and a named one */
 constexpr uint32_t kNrRefreshS = 30;  /* a named NR candidate is parked again (its SS block is in half the parks) */
 constexpr uint32_t kNrRetryS = 20;    /* ... and sooner after a park without it (never more than one park in a few:
                                        * the scan and the LTE candidates keep their turns) */
+/* A named NR candidate's list entry is refreshed by every park that leaves it named, its SS block caught or not
+ * (a park without it is no evidence against): parked at least every kNrRefreshS, it outlives no entry. Refreshed
+ * only when the SS block was caught, two parks in a row without it (~50-60 s with the other turns) outlasted the
+ * entry's kListS: it lapsed and was announced again at the next sighting while the candidate stayed named. */
+constexpr uint32_t kListS = 60; /* a list entry not refreshed for this long expires (sigdet_model.hpp kExpireSeconds) */
+static_assert(kNrRefreshS < kListS, "a named NR candidate is parked again within its list entry's life");
 
 inline bool nr_raster_ok(uint32_t ss_khz, uint32_t lo_khz, uint32_t hi_khz) {
     if (ss_khz < 1850 || ss_khz >= 3000000) return false;

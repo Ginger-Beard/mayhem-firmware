@@ -52,6 +52,7 @@
 #include "../../application/external/signature_detect/sigdet_lte_cand.hpp"
 #include "doctest.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <memory>
 #include <vector>
@@ -773,6 +774,44 @@ TEST_CASE("nr15: the sync raster, the NR candidates and their two-park name") {
     t.c[j].f_khz = ss + 2400;
     t.c[j].state = PENDING;
     CHECK(adopt_nr(t, 0, ss + 2400) == j);
+}
+
+/* A named NR candidate's list entry (60 s, sigdet_model.hpp) is refreshed by every park that leaves it named: an
+ * SS burst every 20 ms is in a 10.33 ms capture about half the time, so sightings alone can be more than 60 s
+ * apart while the candidate stays named (seen on the air: the entry lapsed and was announced again about once a
+ * minute). Parks when due (pick_due_nr), each taking 5 s with another line's park between NR parks; the SS block
+ * caught in about half of them, at most three misses in a row. */
+TEST_CASE("nr15: a named candidate's list entry outlives the parks that miss its SS burst") {
+    using namespace sigdet::ltecand;
+    Table t{};
+    const uint32_t ss = 1620 * 1200 + 150;
+    const int i = adopt_nr(t, 0, ss);
+    REQUIRE(i == 0);
+    bool nn = false;
+    verdict_nr(t.c[i], NR_SEEN, 1, ss, 100, nn);
+    verdict_nr(t.c[i], NR_SEEN, 1, ss, 106, nn);
+    REQUIRE(t.c[i].state == NAMED);
+    Rng rng(9900);
+    uint32_t now = 106, seen_at = 106, parked_at = 106, max_seen = 0, max_parked = 0;
+    int misses = 0;
+    while (now < 106 + 7200) {
+        now += 5; /* another line's turn */
+        if (pick_due_nr(t, now) != i) continue;
+        now += 5; /* the park */
+        const bool caught = misses >= 3 || (rng() & 1);
+        misses = caught ? 0 : misses + 1;
+        verdict_nr(t.c[i], caught ? NR_SEEN : NR_NONE, 1, caught ? ss : 0, now, nn);
+        REQUIRE(t.c[i].state == NAMED);
+        max_parked = std::max(max_parked, now - parked_at);
+        parked_at = now; /* the entry is refreshed: the park left it named */
+        if (caught) {
+            max_seen = std::max(max_seen, now - seen_at);
+            seen_at = now;
+        }
+    }
+    MESSAGE("named NR: sightings up to " << max_seen << " s apart, parks up to " << max_parked << " s apart");
+    CHECK(max_seen > kListS); /* refreshed only on a sighting, the entry would lapse */
+    CHECK(max_parked < kListS);
 }
 
 /* ------------------------------------------------------------------------------------------- NR, 30 kHz SCS */

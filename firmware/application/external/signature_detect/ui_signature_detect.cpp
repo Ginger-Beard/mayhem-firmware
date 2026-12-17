@@ -5393,21 +5393,21 @@ const char* SignatureDetectView::nr_end() {
     if (st == sigdet::ltecand::NAMED) {
         if (named_now) nr_named_++;
         v = named_now ? "NR" : (same ? "NR (again)" : "NR (kept)");
-        if (same || named_now) {
-            const int32_t db = r.level_cdb / 100;
-            if (Entity* x = tracker_.ingest_pattern(mac, static_cast<int8_t>(db < -127 ? -127 : (db > 0 ? 0 : db)), now_s())) {
-                x->pat = 0xFC; /* not a pattern table entry: an NR SS block found by an LTE line's park */
-                x->freq_khz = c.f_khz;
-                x->rate10 = static_cast<uint16_t>(c.root | (scs30 ? 0x100u : 0u)); /* the detail view's PSS index (N_ID_2); bit 8: 30 kHz */
-                memset(x->label, 0, sizeof(x->label));
-                const char* l = "NR";
-                for (size_t q = 0; l[q] && q + 1 < sizeof(x->label); q++) x->label[q] = l[q];
-                memset(x->cls, 0, sizeof(x->cls));
-                const char* cl = "CELL";
-                for (size_t q = 0; cl[q] && q + 1 < sizeof(x->cls); q++) x->cls[q] = cl[q];
-                tracker_.announce(*x, now_s());
-                list_.set_dirty();
-            }
+        /* every park that leaves it named refreshes the entry, its SS block caught or not (sigdet_lte_cand.hpp kListS) */
+        static_assert(sigdet::ltecand::kListS == kExpireSeconds, "the NR refresh is timed against the list's expiry");
+        const int32_t db = r.level_cdb / 100;
+        if (Entity* x = tracker_.ingest_pattern(mac, static_cast<int8_t>(db < -127 ? -127 : (db > 0 ? 0 : db)), now_s())) {
+            x->pat = 0xFC; /* not a pattern table entry: an NR SS block found by an LTE line's park */
+            x->freq_khz = c.f_khz;
+            x->rate10 = static_cast<uint16_t>(c.root | (scs30 ? 0x100u : 0u)); /* the detail view's PSS index (N_ID_2); bit 8: 30 kHz */
+            memset(x->label, 0, sizeof(x->label));
+            const char* l = "NR";
+            for (size_t q = 0; l[q] && q + 1 < sizeof(x->label); q++) x->label[q] = l[q];
+            memset(x->cls, 0, sizeof(x->cls));
+            const char* cl = "CELL";
+            for (size_t q = 0; cl[q] && q + 1 < sizeof(x->cls); q++) x->cls[q] = cl[q];
+            tracker_.announce(*x, now_s());
+            list_.set_dirty();
         }
     } else {
         if (st == sigdet::ltecand::PENDING) v = "pending";
